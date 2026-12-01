@@ -187,42 +187,55 @@ def save_env(name: str, save_dir: Path, source: Path, *, full: bool = False) -> 
 
 
 def tar_zst(source: Path, dest: Path, *, arcname: str) -> None:
-    """Stream tar | zstd into dest. Raises LabError if either process fails."""
+    """Stream tar | zstd into dest. Raises LabError if either process fails.
+
+    Both stderr streams go to temporary files, not pipes: nobody reads them
+    while the pipeline runs, and tar warnings (sockets, changed files) on a
+    large environment fill a 64 KiB pipe and deadlock tar against zstd.
+    """
     dest.parent.mkdir(parents=True, exist_ok=True)
-    try:
-        with dest.open("wb") as out:
+    with (
+        dest.open("wb") as out,
+        tempfile.TemporaryFile() as tar_err,
+        tempfile.TemporaryFile() as zstd_err,
+    ):
+        try:
             tar = subprocess.Popen(
                 ["tar", "-C", str(source.parent), "-cf", "-", arcname],
                 stdout=subprocess.PIPE,
-                stderr=subprocess.PIPE,
+                stderr=tar_err,
             )
-            try:
-                zstd = subprocess.Popen(
-                    ["zstd", "-T0", "-"],
-                    stdin=tar.stdout,
-                    stdout=out,
-                    stderr=subprocess.PIPE,
-                )
-            except FileNotFoundError as exc:
-                tar.kill()
-                tar.wait()
-                raise LabError(
-                    "zstd not found — cannot pack environment",
-                    hint="Install zstd or save without --full",
-                ) from exc
-            if tar.stdout is not None:
-                tar.stdout.close()
-            zstd.communicate()
-            tar.communicate()
-    except FileNotFoundError as exc:
-        raise LabError(
-            "tar not found — cannot pack environment",
-            hint="Install tar or save without --full",
-        ) from exc
-    if tar.returncode not in (0, None):
-        raise LabError("Failed to compress environment pack")
-    if zstd.returncode not in (0, None):
-        raise LabError("Failed to compress environment pack")
+        except FileNotFoundError as exc:
+            raise LabError(
+                "tar not found — cannot pack environment",
+                hint="Install tar or save without --full",
+            ) from exc
+        try:
+            zstd = subprocess.Popen(
+                ["zstd", "-T0", "-"],
+                stdin=tar.stdout,
+                stdout=out,
+                stderr=zstd_err,
+            )
+        except FileNotFoundError as exc:
+            tar.kill()
+            tar.wait()
+            raise LabError(
+                "zstd not found — cannot pack environment",
+                hint="Install zstd or save without --full",
+            ) from exc
+        if tar.stdout is not None:
+            tar.stdout.close()
+        zstd.wait()
+        tar.wait()
+        failed = tar_err if tar.returncode not in (0, None) else None
+        if failed is None and zstd.returncode not in (0, None):
+            failed = zstd_err
+        if failed is not None:
+            failed.seek(0)
+            detail = failed.read()[-2000:].decode("utf-8", "replace").strip()
+            msg = "Failed to compress environment pack"
+            raise LabError(f"{msg}\n{detail}" if detail else msg)
 
 
 def resolve_save_dir(name: str, save_root: Path, from_path: Path | None) -> Path:
@@ -337,7 +350,7 @@ def _unpack_env(packed: Path, target: Path) -> None:
         zstd = subprocess.Popen(
             ["zstd", "-d", "-c", str(packed)],
             stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,  # never read: a PIPE could fill and block
         )
     except FileNotFoundError as exc:
         raise LabError(

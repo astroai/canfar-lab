@@ -26,7 +26,6 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
 
-from canfar_lab.desk.agents_page import load_agents_html
 from canfar_lab.errors import LabError
 
 DOCK_ASSET = Path(__file__).resolve().parent.parent / "data" / "desk" / "dock.html"
@@ -170,27 +169,12 @@ class _DeskHandler(BaseHTTPRequestHandler):
         with contextlib.suppress(ValueError):
             path = urlsplit(self.path).path
         if path.startswith("/__desk/"):
-            if path == "/__desk/agents" and self.command == "GET":
-                self._agents_page()
-                return
             self._desk(path)
             return
         if (self.headers.get("Upgrade") or "").lower() == "websocket":
             self._upgrade()
             return
         self._relay()
-
-    def _agents_page(self) -> None:
-        body = load_agents_html().encode("utf-8")
-        self.send_response(200)
-        self.send_header("Content-Type", "text/html; charset=utf-8")
-        self.send_header("Content-Length", str(len(body)))
-        self.send_header("Cache-Control", "no-store")
-        self.send_header("Connection", "close")
-        self.end_headers()
-        if self.command != "HEAD":
-            self.wfile.write(body)
-        self.close_connection = True
 
     def _desk(self, path: str) -> None:
         if not self._authorized():

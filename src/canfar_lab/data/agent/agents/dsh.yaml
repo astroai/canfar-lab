@@ -10,6 +10,12 @@ install:
   # Not pinned. `next` is the channel the newest release ships on (npm
   # `latest` lags it); `canfar lab studio --install-dsh` picks the newest tag.
   source: "@deepseek-ai/dsh@next"
+  # npm >= 11.21 skips unlisted install scripts (prebuilt binaries, native modules).
+  allow_scripts:
+  - '@deepseek-ai/dsh-subprocess-local'
+  - 'koffi'
+  - 'node-pty'
+  - 'protobufjs'
 config:
   path: "~/.dsh/settings.yaml"
   format: yaml

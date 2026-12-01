@@ -11,6 +11,10 @@ tags:
 install:
   method: npm
   source: "@augmentcode/auggie@latest"
+  # npm >= 11.21 skips unlisted install scripts (prebuilt binaries, native modules).
+  allow_scripts:
+  - 'koffi'
+  - 'node-pty'
 config:
   path: ~/.augment/settings.json
   format: json

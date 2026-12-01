@@ -378,7 +378,7 @@ def register(app: typer.Typer) -> None:
             bool, typer.Option("--json", help="Machine-readable output.")
         ] = False,
     ) -> None:
-        """Save the current project, or list snapshots.
+        """Save the project environment (lockfiles, not code), or list snapshots.
 
         Examples:
             canfar lab save

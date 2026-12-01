@@ -346,7 +346,67 @@ def test_npm_install_environ_silences_update_notifier(
     )
     env = install_mod.npm_install_environ()
     assert env["NPM_CONFIG_UPDATE_NOTIFIER"] == "false"
-    assert env["NPM_CONFIG_DANGEROUSLY_ALLOW_ALL_SCRIPTS"] == "true"
+    # A blanket env allow would override the per-package --allow-scripts list.
+    assert "NPM_CONFIG_DANGEROUSLY_ALLOW_ALL_SCRIPTS" not in env
+
+
+def test_npm_global_install_cmd_uses_per_package_allow_list(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from canfar_lab.agent import install as install_mod
+
+    monkeypatch.setattr(install_mod, "_npm_version_tuple", lambda: (11, 21))
+    cmd = install_mod.npm_global_install_cmd(
+        tmp_path / "prefix", "cline@latest", allow_scripts=["cline", "protobufjs", "cline"]
+    )
+    assert "--allow-scripts=cline,protobufjs" in cmd
+    assert "--dangerously-allow-all-scripts" not in cmd
+    assert cmd[-1] == "cline@latest"
+    # Reviewed tree with no install scripts: no flag at all.
+    bare = install_mod.npm_global_install_cmd(tmp_path / "p", "x@1", allow_scripts=[])
+    assert not any(arg.startswith(("--allow-scripts", "--dangerously")) for arg in bare)
+
+
+def test_npm_allow_scripts_flag_not_sent_to_old_npm(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """npm < 11.16 has no allowScripts policy (and runs every script)."""
+    from canfar_lab.agent import install as install_mod
+
+    monkeypatch.setattr(install_mod, "_npm_version_tuple", lambda: (11, 15))
+    cmd = install_mod.npm_global_install_cmd(
+        tmp_path / "p", "cline@latest", allow_scripts=["cline"]
+    )
+    assert not any(arg.startswith("--allow-scripts") for arg in cmd)
+
+
+def test_every_bundled_npm_agent_reviews_its_install_scripts() -> None:
+    """npm >= 11.21 skips unlisted install scripts: each npm agent must say
+    which packages need theirs (an empty list is a reviewed answer)."""
+    from canfar_lab.agent.registry_store import load_registry
+
+    for agent in load_registry():
+        install = agent["install"]
+        if install["method"] == "npm":
+            assert isinstance(install.get("allow_scripts"), list), agent["id"]
+
+
+def test_verify_runs_catches_a_shim_whose_binary_was_never_fetched(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from canfar_lab.agent.install_fetch import _verify_runs
+    from canfar_lab.errors import LabError
+
+    monkeypatch.delenv("CANFAR_LAB_PROBE_VERSION", raising=False)
+    shim = tmp_path / "agent"
+    shim.write_text("#!/bin/sh\necho 'binary missing: run postinstall' >&2\nexit 1\n")
+    shim.chmod(0o755)
+    with pytest.raises(LabError, match="does not run"):
+        _verify_runs({"id": "fake", "binary": str(shim)})
+    ok = tmp_path / "ok"
+    ok.write_text('#!/bin/sh\n[ "$1" = -v ] && echo 1.2.3\n')
+    ok.chmod(0o755)
+    _verify_runs({"id": "fake", "binary": str(ok), "version": {"args": ["-v"]}})
 
 
 def test_cursor_tool_and_binary() -> None:

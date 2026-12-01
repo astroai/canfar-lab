@@ -39,6 +39,12 @@ if [[ -n "${_canfar_lab_cli:-}" ]]; then
     eval "$("${_canfar_lab_cli}" env export --no-ensure)" || {
         echo "canfar lab env export failed — session paths may be incomplete" >&2
     }
+    # --no-ensure names TMPDIR without creating it. Only contributed-session
+    # startups create it; headless jobs and a new cache root do not, and a
+    # missing TMPDIR breaks mktemp, pip and IRAF (tmp$). One mkdir, no walk.
+    if [[ -n "${TMPDIR:-}" ]] && ! { mkdir -p "${TMPDIR}" 2>/dev/null && [[ -w "${TMPDIR}" ]]; }; then
+        export TMPDIR=/tmp
+    fi
     astroai_boot_log "profile:env export done"
 else
     echo "canfar-lab: command not found — session paths may be incomplete" >&2

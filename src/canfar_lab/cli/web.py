@@ -1,4 +1,4 @@
-"""``canfar lab web``: serve the Lab tab (agents, save/restore, cluster)."""
+"""``canfar lab web``: serve the Settings tab (keys, agents, code, cluster)."""
 
 from __future__ import annotations
 

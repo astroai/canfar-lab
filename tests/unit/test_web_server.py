@@ -227,7 +227,9 @@ def test_token_file_is_private(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) 
     assert server_mod.resolve_token(path) == TOKEN
     assert path.read_text().strip() == TOKEN
     assert path.stat().st_mode & 0o777 == 0o600
-    monkeypatch.delenv("CANFAR_LAB_WEB_TOKEN")
+    import os
+
+    assert "CANFAR_LAB_WEB_TOKEN" not in os.environ  # child jobs never see it
     assert len(server_mod.resolve_token(None)) > 30
 
 
@@ -321,3 +323,35 @@ def test_restart_needs_image_support(
     monkeypatch.setenv("CANFAR_LAB_RESTART_FILE", str(flag))
     status, body, _ = _req(lab, "POST", "/api/workspace/restart")
     assert status == 200 and flag.is_file()
+
+
+def test_wrong_token_says_how_to_get_in(lab: server_mod.LabServer) -> None:
+    status, body, _ = _req(lab, "GET", "/api/state", token="wrong")
+    assert status == 401 and "?token=" in body["hint"]
+
+
+def test_non_ascii_token_is_a_401_not_a_crash(lab: server_mod.LabServer) -> None:
+    # hmac.compare_digest raises TypeError on non-ASCII str; that dropped the connection.
+    assert _req(lab, "GET", "/?token=%C3%A9t%C3%A9", token=None)[0] == 401
+    assert server_mod._same("été", TOKEN) is False
+    assert server_mod._same(TOKEN, TOKEN) is True
+
+
+def test_sse_bad_from_is_400(lab: server_mod.LabServer) -> None:
+    job = lab.runner.start("t", "test", lambda _j: {"ok": True})
+    lab.runner.wait(job, timeout=5)
+    status, body, _ = _req(lab, "GET", f"/api/jobs/{job.id}/events?from=abc")
+    assert status == 400 and "line numbers" in body["error"]
+
+
+def test_unreadable_project_does_not_break_state(
+    lab: server_mod.LabServer, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from canfar_lab.session import snapshots
+
+    def _denied(_src: Path) -> list[dict[str, Any]]:
+        raise PermissionError(13, "Permission denied", "/scratch/src/theirs/.git")
+
+    monkeypatch.setattr(snapshots, "repo_summary", _denied)
+    status, body, _ = _req(lab, "GET", "/api/state")
+    assert status == 200 and body["code"]["repos"] == []

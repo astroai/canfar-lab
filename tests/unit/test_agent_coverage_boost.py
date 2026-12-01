@@ -256,8 +256,12 @@ def test_curl_pipe_bash_streams_installer_lines(
                 return b"Installing deps...\n"
             return b""
 
+        def close(self) -> None:
+            pass
+
     class _FakeProc:
         returncode = 0
+        pid = -1
         stdin = _FakeStdin()
         stdout = _FakeStdout()
 

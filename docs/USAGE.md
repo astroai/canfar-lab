@@ -55,8 +55,9 @@ flowchart TB
 
 ### Notebook-first
 
-1. [Science Portal](https://www.canfar.net/science-portal) → **notebook** or **marimo**.
-2. Jupyter: `/opt/astroai/notebooks/starter.ipynb` (kernel: `canfar lab kernel ensure`).
+1. [Science Portal](https://www.canfar.net/science-portal) → **CANFAR Studio**
+   (`images.canfar.net/astroai/studio`), then the **JupyterLab** or **marimo** tab.
+2. Jupyter: `/opt/astroai/notebooks/starter.ipynb`.
 3. Marimo: `$WORK/notebooks/starter.py`.
 4. `canfar lab status` for paths and quotas.
 5. Keep results with `canfar data` or `vcp`. There is no `canfar lab` VOSpace wrapper.
@@ -164,7 +165,7 @@ vcp ./local.fits vos:…
 ## Ray cluster and jobs
 
 Usual path: one autoscaling manager, then a job with `--cpus`. Same as
-AstroAI hub **Start batch compute**.
+Studio **⚙ Settings → Cluster → Start a cluster**.
 
 ```bash
 canfar lab cluster start                # autoscaling head; Ray adds workers on demand
@@ -194,9 +195,10 @@ More: [containers RAY.md](https://github.com/astroai/canfar-containers/blob/main
 
 ```bash
 canfar login
-canfar create --name demo terminal
+canfar create --name demo contributed images.canfar.net/astroai/studio:latest
 canfar ps
-canfar lab open <session-id>
+canfar open <session-id>             # in a browser
+canfar lab open jupyter              # inside a session: a tab's URL
 canfar delete <session-id>
 cadcget …
 vls vos:…
@@ -220,7 +222,8 @@ vls vos:…
 | Start Ray cluster | `canfar lab cluster start` |
 | Is the cluster up? | `canfar lab cluster status` |
 | Run a job | `canfar lab run SCRIPT --cpus N` |
-| Jupyter kernel | `canfar lab kernel ensure` |
+| Studio tab URL | `canfar lab open [chat\|terminal\|jupyter\|marimo\|vscode\|settings\|FILE]` |
+| Studio on a laptop | `canfar lab studio` |
 | Agents | `canfar lab agent setup` / `install` / `verify` |
 
 Flags: [cli.md](cli.md).

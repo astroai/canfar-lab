@@ -1,7 +1,7 @@
-"""help command: aggregate of every command's --help output.
+"""help command: aggregate of every visible command's --help output.
 
 `canfar lab help` is the CLI equivalent of running `--help` on the app and
-every subcommand, in registration order. `--command <path>` (or `-c`) shows a
+every visible subcommand, in registration order. `--command <path>` (or `-c`) shows a
 single command's help; interactive terminals page the full dump through
 `less` when available.
 """
@@ -51,7 +51,8 @@ def _command_paths(app: typer.Typer) -> list[tuple[str, ...]]:
 
 def _render(app: typer.Typer, path: tuple[str, ...]) -> str | None:
     runner = CliRunner()
-    result = runner.invoke(app, [*path, "--help"])
+    # Usage lines read "canfar lab agent list", not the Typer app name "lab".
+    result = runner.invoke(app, [*path, "--help"], prog_name="canfar lab")
     if result.exit_code != 0:
         return None
     return result.output.rstrip()
@@ -134,9 +135,13 @@ def _emit(text: str) -> None:
 
 
 def print_all_help(app: typer.Typer) -> None:
-    """Print --help for the app and every subcommand, in registration order."""
+    """Print --help for the app and every visible subcommand, in registration order.
+
+    Hidden commands (old names such as ``desk``, plumbing such as ``web``) stay
+    out of the dump; ``help -c <path>`` still shows them.
+    """
     chunks: list[str] = []
-    for path in _command_paths(app):
+    for path in [(), *_visible_command_paths(app)]:
         rendered = _render(app, path)
         if rendered is None:
             continue

@@ -78,6 +78,14 @@ def test_status_human(capsys) -> None:
     assert "othergroup" in full
 
 
+def test_status_human_says_when_sessions_cannot_be_listed(capsys) -> None:
+    ui.status_human([], [], None, [], [], canfar_auth="cadc", canfar_sessions=None)
+    out = _combined(capsys)
+    assert "canfar-lab" in out and "canfar login" in out
+    ui.status_human([], [], None, [], [], canfar_auth="cadc", canfar_sessions=["s1 Running"])
+    assert "canfar login" not in _combined(capsys)
+
+
 def test_print_helpers(capsys) -> None:
     ui.print_error("bad\n  hint `cmd`")
     ui.print_ok("good `cmd`")

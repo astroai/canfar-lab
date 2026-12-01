@@ -337,7 +337,7 @@ def cmd_run(
 ) -> None:
     """Run a Python script on the Ray cluster and wait until it finishes.
 
-    Does not start workers. Use `cluster start` first.
+    Does not start workers. Use `canfar lab cluster start` first.
 
     Extra arguments after the script go to the script
     (`canfar lab run train.py --epochs 2`).

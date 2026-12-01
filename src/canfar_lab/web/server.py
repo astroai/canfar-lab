@@ -64,6 +64,15 @@ MAX_BODY = 64 * 1024
 SSE_HEARTBEAT_SEC = 15.0
 AGENT_VERBS = ("install", "update", "remove", "setup", "clean-home", "rehome")
 LOOPBACK = {"127.0.0.1", "::1", "::ffff:127.0.0.1"}
+TOKEN_HINT = (
+    "In CANFAR Studio, open the ⚙ Settings tab. On this computer, open the "
+    "?token= link that `canfar lab web` printed."
+)
+
+
+def _same(given: str, token: str) -> bool:
+    """Constant-time compare; non-ASCII input is simply wrong, not a crash."""
+    return hmac.compare_digest(given.encode("utf-8", "replace"), token.encode("utf-8", "replace"))
 
 
 # --------------------------------------------------------------------------
@@ -99,7 +108,12 @@ def code_state(*, with_repos: bool = True) -> dict[str, Any]:
     entries: list[str] = []
     if src.is_dir():
         entries = sorted(p.name for p in src.iterdir() if not p.name.startswith("."))
-    repos = snapshots.repo_summary(src) if with_repos and src.is_dir() else []
+    repos: list[dict[str, Any]] = []
+    if with_repos and src.is_dir():
+        # One unreadable folder (someone else's, a broken mount) must not take
+        # the whole Settings page down.
+        with contextlib.suppress(OSError):
+            repos = snapshots.repo_summary(src)
     by_path = {r["path"]: r for r in repos}
     projects = [
         {"name": name, "git": name in by_path, **(by_path.get(name) or {})} for name in entries
@@ -490,7 +504,7 @@ class LabHandler(BaseHTTPRequestHandler):
     def _token_ok(self) -> bool:
         token = self.lab.token
         auth = self.headers.get("Authorization") or ""
-        if auth.startswith("Bearer ") and hmac.compare_digest(auth[7:].strip(), token):
+        if auth.startswith("Bearer ") and _same(auth[7:].strip(), token):
             return True
         cookie = SimpleCookie()
         try:
@@ -498,14 +512,14 @@ class LabHandler(BaseHTTPRequestHandler):
         except Exception:  # noqa: BLE001 — malformed cookie header
             return False
         morsel = cookie.get(COOKIE)
-        return morsel is not None and hmac.compare_digest(morsel.value, token)
+        return morsel is not None and _same(morsel.value, token)
 
     def _authorize(self, write: bool) -> bool:
         if self.client_address[0] not in LOOPBACK:
             self._error(HTTPStatus.FORBIDDEN, "Loopback only.")
             return False
         if not self._token_ok():
-            self._error(HTTPStatus.UNAUTHORIZED, "Missing or wrong Settings token.")
+            self._error(HTTPStatus.UNAUTHORIZED, "Missing or wrong Settings token.", TOKEN_HINT)
             return False
         if write and self.headers.get(WRITE_HEADER) != "1":
             self._error(HTTPStatus.FORBIDDEN, f"Writes need the {WRITE_HEADER} header.")
@@ -561,8 +575,8 @@ class LabHandler(BaseHTTPRequestHandler):
             self._error(HTTPStatus.NOT_FOUND, "Not found.")
 
     def _token_login(self, token: str) -> None:
-        if self.client_address[0] not in LOOPBACK or not hmac.compare_digest(token, self.lab.token):
-            self._error(HTTPStatus.UNAUTHORIZED, "Wrong Settings token.")
+        if self.client_address[0] not in LOOPBACK or not _same(token, self.lab.token):
+            self._error(HTTPStatus.UNAUTHORIZED, "Wrong Settings token.", TOKEN_HINT)
             return
         cookie = f"{COOKIE}={token}; Path=/; HttpOnly; SameSite=Strict"
         self._send(
@@ -623,8 +637,11 @@ class LabHandler(BaseHTTPRequestHandler):
         if found is None:
             self._error(HTTPStatus.NOT_FOUND, "No such job.")
             return
-        start = self.headers.get("Last-Event-ID") or (query.get("from") or ["0"])[0]
-        index = int(start) + 1 if self.headers.get("Last-Event-ID") else int(start or 0)
+        last_id = (self.headers.get("Last-Event-ID") or "").strip()
+        start = last_id or (query.get("from") or ["0"])[0]
+        if not start.isdigit():
+            raise LabError("'from' and Last-Event-ID must be line numbers.")
+        index = int(start) + 1 if last_id else int(start)
         self.send_response(HTTPStatus.OK)
         self.send_header("Content-Type", "text/event-stream")
         self.send_header("Cache-Control", "no-store")
@@ -765,7 +782,8 @@ class LabHandler(BaseHTTPRequestHandler):
 
 def resolve_token(token_file: Path | None) -> str:
     """``$CANFAR_LAB_WEB_TOKEN`` or a fresh random token; written to *token_file* (0600)."""
-    token = os.environ.get("CANFAR_LAB_WEB_TOKEN", "").strip() or secrets.token_urlsafe(32)
+    # Popped: installer jobs (npm postinstall, curl | bash) must not inherit it.
+    token = os.environ.pop("CANFAR_LAB_WEB_TOKEN", "").strip() or secrets.token_urlsafe(32)
     if token_file is not None:
         token_file.parent.mkdir(parents=True, exist_ok=True)
         fd = os.open(token_file, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)

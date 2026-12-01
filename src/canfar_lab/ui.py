@@ -99,7 +99,7 @@ def status_human(
     *,
     full: bool = False,
 ) -> None:
-    console.print(f"[bold]astroai {display_version()}[/bold]  status\n")
+    console.print(f"[bold]canfar-lab {display_version()}[/bold]  status\n")
     if resources:
         mem = resources.get("mem_pct")
         cpu = resources.get("cpu_pct")
@@ -260,6 +260,9 @@ def status_human(
         console.print("\n[bold]CANFAR Active Sessions (canfar ps)[/bold]")
         for line in canfar_sessions:
             console.print(f"  {line}")
+    elif canfar_auth and canfar_sessions is None:
+        console.print("")
+        print_hint("  Could not list your sessions (`canfar ps` failed). Log in: `canfar login`")
     if not full:
         console.print("")
         print_hint("  More: `canfar lab status --all`  ·  free home space: `canfar lab clean`")

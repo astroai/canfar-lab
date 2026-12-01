@@ -42,6 +42,14 @@ def _validate(data: dict[str, Any], source: Path) -> dict[str, Any]:
             f"Agent {data['id']} install.method=gh-release requires "
             f"install.repo and install.asset in {source.name}"
         )
+    for key in ("allow_scripts", "npm_allow_scripts"):
+        value = install.get(key)
+        if value is not None and not (
+            isinstance(value, list) and all(isinstance(item, str) for item in value)
+        ):
+            raise LabError(
+                f"Agent {data['id']} install.{key} must be a list of strings in {source.name}"
+            )
     if data.get("config") and not data["config"].get("path"):
         raise LabError(f"Agent {data['id']} config requires config.path in {source.name}")
     return data

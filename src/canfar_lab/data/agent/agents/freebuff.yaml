@@ -10,6 +10,8 @@ tags:
 install:
   method: npm
   source: freebuff@latest
+  # Reviewed: no install scripts in the dependency tree.
+  allow_scripts: []
 config:
   path: "~/.config/freebuff/astroai-notes.md"
   format: markdown

@@ -74,16 +74,16 @@ def test_cluster_help_start_status_stop() -> None:
 def test_help_single_command() -> None:
     result = runner.invoke(app, ["help", "--command", "agent"])
     assert result.exit_code == 0
-    assert "Usage: lab agent" in result.output
+    assert "Usage: canfar lab agent" in result.output
     # Scoped: agent group help shows agent subcommands, not save/resume ones.
     assert "plugins" in result.output
-    assert "Usage: lab save" not in result.output
+    assert "Usage: canfar lab save" not in result.output
 
 
 def test_help_single_nested_command() -> None:
     result = runner.invoke(app, ["help", "-c", "agent list"])
     assert result.exit_code == 0
-    assert "Usage: lab agent list" in result.output
+    assert "Usage: canfar lab agent list" in result.output
 
 
 def test_help_unknown_command() -> None:
@@ -135,7 +135,7 @@ def test_help_json_unknown_command() -> None:
 def test_default_banner(lab_home: Path) -> None:
     result = runner.invoke(app, [])
     assert result.exit_code == 0
-    assert "astroai" in result.output.lower() or "work" in result.output.lower()
+    assert "canfar-lab" in result.output and "kernel" not in result.output
 
 
 @patch("canfar_lab.cli.banner.cwd_arc_project")

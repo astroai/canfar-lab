@@ -149,7 +149,11 @@ def test_bundle_is_in_default_setup_and_registry(tmp_path: Path, monkeypatch) ->
     assert _read(tmp_path)["mcp"]["astroai"]["command"] == list(CMD)
     agent = get_registry_agent("openscience")
     assert agent is not None
-    assert agent["install"] == {"method": "npm", "source": "@synsci/openscience@2.0.143"}
+    assert agent["install"] == {
+        "method": "npm",
+        "source": "@synsci/openscience@2.0.143",
+        "allow_scripts": ["@synsci/openscience"],
+    }
 
 
 def test_every_bundled_skill_has_frontmatter() -> None:

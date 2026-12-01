@@ -19,7 +19,7 @@ from pathlib import Path
 from typing import Any
 
 from canfar_lab.config.settings import get_settings
-from canfar_lab.desk import agents_page, apps
+from canfar_lab.desk import apps
 from canfar_lab.desk import state as state_mod
 from canfar_lab.errors import LabError
 from canfar_lab.session_urls import contrib_url
@@ -133,9 +133,6 @@ class DeskActions:
             "open_terminal": self.open_terminal,
             "cluster": self.cluster,
             "login": self.login,
-            "agents_state": self.agents_state,
-            "agents_key": self.agents_key,
-            "agents_setup": self.agents_setup,
         }
         handler = handlers.get(str(action))
         if handler is None:
@@ -312,23 +309,6 @@ class DeskActions:
             target, str(getattr(self.settings, "apps_terminal", "auto"))
         )
         return {"ok": True, "path": str(target), "opened": description}
-
-    def agents_state(self, payload: dict[str, Any]) -> dict[str, Any]:
-        return agents_page.snapshot(self.home)
-
-    def agents_key(self, payload: dict[str, Any]) -> dict[str, Any]:
-        try:
-            return agents_page.change_key(
-                self.home, str(payload.get("key") or ""), payload.get("value")
-            )
-        except LabError as exc:
-            return {"ok": False, "error": exc.message, "hint": exc.hint}
-
-    def agents_setup(self, payload: dict[str, Any]) -> dict[str, Any]:
-        try:
-            return agents_page.setup_agent(self.home, str(payload.get("id") or ""))
-        except LabError as exc:
-            return {"ok": False, "error": exc.message, "hint": exc.hint}
 
     def login(self, payload: dict[str, Any]) -> dict[str, Any]:
         description = apps.open_terminal(

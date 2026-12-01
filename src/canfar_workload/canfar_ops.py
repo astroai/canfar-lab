@@ -36,24 +36,28 @@ class CanfarOps:
         return Session()
 
     def auth_status(self) -> AuthStatus:
-        config = Configuration()
+        try:
+            config = Configuration()
+        except Exception as exc:  # noqa: BLE001 — unreadable/too-new config.yaml
+            return AuthStatus(authenticated=False, message=str(exc).strip() or repr(exc))
         idp = config.active.authentication
         server = config.active.server
         if not idp:
             return AuthStatus(
                 authenticated=False,
-                message="No CANFAR authentication configured. Run: canfar auth login",
+                message="No CANFAR authentication configured. Run: canfar login",
             )
-        try:
-            config.get_credential(idp)
-        except KeyError:
+        # canfar>=1.5 keeps credentials in ``Configuration.authentication`` keyed
+        # by IDP (``get_credential`` is gone).
+        if idp not in (getattr(config, "authentication", None) or {}):
             return AuthStatus(
                 authenticated=False,
                 idp=idp,
-                message=f"No saved credentials for IDP '{idp}'. Run: canfar auth login",
+                message=f"No saved credentials for IDP '{idp}'. Run: canfar login",
             )
         try:
-            self._fresh_session().fetch(view="all")
+            # ``Session.fetch`` takes no ``view``; the caller's own catalog proves auth.
+            self._fresh_session().fetch()
         except Exception as exc:  # noqa: BLE001 — surface to UI
             return AuthStatus(
                 authenticated=False,
@@ -77,15 +81,15 @@ class CanfarOps:
         replicas: int = 1,
     ) -> list[SessionLaunch]:
         session = self._fresh_session()
-        if not _registry_configured(session):
+        credential = _registry_credential(session, image)
+        if credential is None:
+            host = registry_host(image)
             raise RuntimeError(
-                "Harbor registry credentials required for headless worker launches. "
-                "Run: canfar config set registry.username <user> && "
-                "canfar config set registry.secret <secret> "
+                f"Harbor registry credentials required for headless worker launches "
+                f"({host}). Run: canfar registry login {host} "
                 "or set CANFAR_REGISTRY__USERNAME/SECRET in the manager session."
             )
-        registry_env = _registry_env()
-        merged_env = dict(registry_env)
+        merged_env = _registry_env(credential)
         if env:
             merged_env.update(env)
         create_error: Exception | None = None
@@ -103,6 +107,8 @@ class CanfarOps:
                     args=args,
                     env=merged_env or None,
                     replicas=replicas,
+                    # canfar>=1.6 sends X-Skaha-Registry-Auth only for private launches.
+                    private=True,
                 )
                 or []
             )
@@ -270,25 +276,49 @@ class CanfarOps:
             return False
 
 
-def _registry_env() -> dict[str, str]:
-    """Harbor pull credentials for headless worker launches."""
-    registry = Configuration().registry
-    out: dict[str, str] = {}
-    if registry.username:
-        out["CANFAR_REGISTRY__USERNAME"] = registry.username
-    if registry.secret:
-        out["CANFAR_REGISTRY__SECRET"] = registry.secret
-    if registry.url:
-        out["CANFAR_REGISTRY__URL"] = str(registry.url)
-    return out
+_DEFAULT_REGISTRY_HOST = "images.canfar.net"
 
 
-def _registry_configured(session: Session) -> bool:
-    registry = Configuration().registry
-    if registry.username and registry.secret:
-        return True
-    registry = session.config.registry
-    return bool(registry.username and registry.secret)
+def registry_host(image: str) -> str:
+    """Container Registry ``host[:port]`` an image reference names.
+
+    Mirrors the canfar client: the first path segment is a host when it holds
+    ``.`` or ``:`` or is ``localhost``; otherwise the image lives on the
+    CANFAR registry.
+    """
+    first, sep, _rest = image.strip().partition("/")
+    if sep and ("." in first or ":" in first or first == "localhost"):
+        return first.lower()
+    return _DEFAULT_REGISTRY_HOST
+
+
+def _registry_credential(session: Session, image: str) -> Any:
+    """Saved (or ``CANFAR_REGISTRY__*``) credential for the image's registry host.
+
+    canfar>=1.6 keys credentials by host (``registries``) and dropped the single
+    ``registry`` block; ``Configuration.registry_credential`` also falls back to
+    the ``CANFAR_REGISTRY__USERNAME/SECRET`` environment.
+    """
+    host = registry_host(image)
+    for config in (session.config, Configuration()):
+        lookup = getattr(config, "registry_credential", None)
+        if lookup is None:
+            continue
+        credential = lookup(host)
+        if credential is not None:
+            return credential
+    return None
+
+
+def _registry_env(credential: Any) -> dict[str, str]:
+    """Harbor pull credentials forwarded to headless workers."""
+    secret = credential.secret
+    if hasattr(secret, "get_secret_value"):
+        secret = secret.get_secret_value()
+    return {
+        "CANFAR_REGISTRY__USERNAME": str(credential.username),
+        "CANFAR_REGISTRY__SECRET": str(secret),
+    }
 
 
 def parse_probe_logs(logs: str) -> dict[str, Any]:

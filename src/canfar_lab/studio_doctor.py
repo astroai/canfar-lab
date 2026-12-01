@@ -456,10 +456,10 @@ def doctor(
             else (
                 "API keys present but no provider ref in settings.yaml"
                 if available_keys
-                else "no API key found yet (models chosen in dsh Settings)"
+                else "no API key yet: add one in Studio ⚙ Settings → Keys"
             ),
             hint="`canfar lab studio --prepare` seeds credential refs from support.yaml; "
-            "choose provider/model in Settings → Models",
+            "pick the provider and model in Chat (its own settings → Models)",
         )
     )
     unserviceable = _unserviceable_routes()

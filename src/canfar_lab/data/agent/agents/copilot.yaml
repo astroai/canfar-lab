@@ -10,6 +10,8 @@ tags:
 install:
   method: npm
   source: '@github/copilot@latest'
+  # Reviewed: no install scripts in the dependency tree.
+  allow_scripts: []
 config:
   path: ~/.copilot/mcp-config.json
   format: json

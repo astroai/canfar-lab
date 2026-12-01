@@ -243,3 +243,18 @@ def test_hermes_config_seeded_from_arc_home(
     assert cfg.is_file()
     assert cfg.read_text(encoding="utf-8") == "provider: openai\n"
     assert env.exports()["HERMES_HOME"] == str(env.xdg_data_home / "hermes-home")
+
+
+def test_pythonpath_export_is_idempotent_across_nested_shells(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Re-sourcing the profile must not grow PYTHONPATH with duplicates."""
+    work, _scratch = _scratch_session(tmp_path, monkeypatch)
+    (work / ".canfar-lab").mkdir()
+    (work / ".canfar-lab" / "pythonpath").write_text("/a\n# note\n/b\n", encoding="utf-8")
+    monkeypatch.setenv("CANFAR_LAB_PYTHONPATH", "/x")
+    monkeypatch.setenv("PYTHONPATH", "/user")
+    first = resolve_session_env(ensure=False).exports()["PYTHONPATH"]
+    assert first == "/x:/a:/b:/user"
+    monkeypatch.setenv("PYTHONPATH", first)
+    assert resolve_session_env(ensure=False).exports()["PYTHONPATH"] == first

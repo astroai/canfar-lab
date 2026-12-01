@@ -265,10 +265,14 @@ def is_returning(
     keys: list[dict[str, Any]],
     snapshots: list[dict[str, Any]],
 ) -> bool:
-    """Anything left by an earlier session: a snapshot, a remembered agent, a key."""
+    """Anything left by an earlier session: a snapshot, a remembered agent, a key.
+
+    An agent that is merely installed does not count: the image ships some on
+    PATH, and a brand-new user would be greeted with "Welcome back".
+    """
     return bool(
         snapshots
-        or any(a["remembered"] or a["installed"] for a in agents)
+        or any(a.get("remembered") or a.get("signed_in") or a.get("home_copies") for a in agents)
         or any(k["present"] for k in keys)
     )
 

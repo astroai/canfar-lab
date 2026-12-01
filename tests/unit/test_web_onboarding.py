@@ -175,3 +175,13 @@ def test_returning_agents_are_got_ready_not_reinstalled() -> None:
     assert "latest version" in step["detail"] and "reinstall" not in step["detail"].lower()
     running = _step(_build(agents, job={"state": "running", "kind": "startup"}), "agents")
     assert running["detail"] == "Getting Claude ready (latest version)…"
+
+
+def test_image_installed_agents_do_not_make_a_new_user_returning() -> None:
+    """The Studio image ships agents on PATH: installed alone is not "welcome back"."""
+    agents = [_agent("opencode", installed=True), _agent("claude", installed=True)]
+    assert _build(agents, keys=[NO_STUDIO_KEY])["kind"] == "new"
+    signed = [_agent("claude", installed=True, signed_in=True)]
+    assert _build(signed, keys=[NO_STUDIO_KEY])["kind"] == "returning"
+    copies = [_agent("claude", home_copies=[{"path": "~/.local/bin/claude"}])]
+    assert _build(copies, keys=[NO_STUDIO_KEY])["kind"] == "returning"

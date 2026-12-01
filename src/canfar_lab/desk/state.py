@@ -11,7 +11,7 @@ from pathlib import Path
 from typing import Any
 
 from canfar_lab.dsh_release import installed_version
-from canfar_lab.session_urls import contrib_url, session_base_url
+from canfar_lab.session_urls import active_server, contrib_url, session_base_url
 from canfar_lab.sync import bus as bus_mod
 from canfar_lab.sync import clock
 
@@ -53,13 +53,7 @@ def studio_session(ops=None, *, name: str = "astroai-studio") -> dict[str, Any] 
     candidates.sort(key=lambda row: rank.get(str(row.get("status") or ""), 2))
     best = candidates[0]
     session_id = str(best.get("id") or "").strip()
-    server = None
-    try:
-        from canfar.models.config import Configuration
-
-        server = Configuration().active.server
-    except Exception:  # noqa: BLE001
-        server = None
+    server = active_server()
     url = contrib_url(session_id, server=server) if session_id else None
     return {
         "id": session_id or None,

@@ -9,6 +9,7 @@ import subprocess
 import sys
 import tarfile
 import zipfile
+from collections.abc import Sequence
 from pathlib import Path
 
 from canfar_lab.agent.install_bins import (
@@ -82,22 +83,44 @@ def _npm_version_tuple() -> tuple[int, int]:
         return (0, 0)
 
 
+#: First npm with the ``allowScripts`` policy (``--allow-scripts``,
+#: ``--dangerously-allow-all-scripts``). Older npm runs every install script
+#: and may reject the flags; npm >= 11.21 skips unlisted scripts by default.
+NPM_ALLOW_SCRIPTS_MIN = (11, 16)
+
+
 def npm_install_environ(extra: dict[str, str] | None = None) -> dict[str, str]:
-    """Session env for ``npm install -g`` agent installs."""
+    """Session env for ``npm install -g`` agent installs.
+
+    No ``NPM_CONFIG_DANGEROUSLY_ALLOW_ALL_SCRIPTS`` here: it overrides the
+    per-package ``--allow-scripts`` list built by :func:`npm_global_install_cmd`.
+    """
     merged = _session_environ(extra)
     merged.setdefault("NPM_CONFIG_UPDATE_NOTIFIER", "false")
-    merged.setdefault("NPM_CONFIG_DANGEROUSLY_ALLOW_ALL_SCRIPTS", "true")
     return merged
 
 
-def npm_global_install_cmd(prefix: Path, *packages: str) -> list[str]:
-    """Build ``npm install -g --prefix …`` argv for an intentional agent install."""
+def npm_global_install_cmd(
+    prefix: Path, *packages: str, allow_scripts: Sequence[str] | None = None
+) -> list[str]:
+    """Build ``npm install -g --prefix …`` argv for an intentional agent install.
+
+    ``allow_scripts`` names the packages in the agent's dependency tree whose
+    install scripts must run (prebuilt binaries, native modules); it comes from
+    ``install.allow_scripts`` in the agent YAML. ``None`` means the tree was
+    never reviewed: fall back to ``--dangerously-allow-all-scripts`` so the CLI
+    still works. Both flags are only passed to npm that knows them.
+    """
     if not packages:
         raise ValueError("npm_global_install_cmd requires at least one package")
     cmd = ["npm", "install", "-g", "--prefix", str(prefix)]
-    major, minor = _npm_version_tuple()
-    if (major, minor) >= (11, 16):
-        cmd.append("--dangerously-allow-all-scripts")
+    if _npm_version_tuple() >= NPM_ALLOW_SCRIPTS_MIN:
+        if allow_scripts is None:
+            cmd.append("--dangerously-allow-all-scripts")
+        else:
+            names = [str(name).strip() for name in allow_scripts if str(name).strip()]
+            if names:
+                cmd.append("--allow-scripts=" + ",".join(dict.fromkeys(names)))
     cmd.extend(packages)
     return cmd
 
@@ -175,6 +198,70 @@ def _raise_curl_install_failure(url: str, text: str) -> None:
     )
 
 
+def _stream_installer(
+    cmd: list[str], script: bytes, env: dict[str, str], budget: float
+) -> tuple[int, str, bool]:
+    """Run ``bash -s`` on *script*, echoing useful output live.
+
+    Returns ``(returncode, output, timed_out)``. The budget is enforced by a
+    watchdog that kills the installer's whole process group: ``wait(timeout)``
+    after the read loop would only start once the output pipe closes, so a
+    stalled installer (or a child holding stdout) used to hang forever.
+    """
+    import signal
+    import threading
+
+    proc = subprocess.Popen(
+        cmd,
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        env=env,
+        start_new_session=True,
+    )
+    timed_out = threading.Event()
+
+    def _kill_group() -> None:
+        with contextlib.suppress(OSError):
+            os.killpg(proc.pid, signal.SIGKILL)
+
+    def _expire() -> None:
+        timed_out.set()
+        _kill_group()
+
+    timer = threading.Timer(budget, _expire)
+    timer.daemon = True
+    timer.start()
+    chunks: list[bytes] = []
+    try:
+        assert proc.stdin is not None
+        with contextlib.suppress(BrokenPipeError):
+            proc.stdin.write(script)
+            proc.stdin.close()
+        assert proc.stdout is not None
+        for raw in iter(proc.stdout.readline, b""):
+            chunks.append(raw)
+            line = raw.decode(errors="replace").rstrip("\r\n")
+            if line and not _installer_noise(line):
+                sys.stderr.buffer.write(raw)
+                if not raw.endswith(b"\n"):
+                    sys.stderr.buffer.write(b"\n")
+                sys.stderr.buffer.flush()
+        proc.wait()
+    except BaseException:
+        # Own session: Ctrl-C no longer reaches the installer, so stop it here.
+        _kill_group()
+        with contextlib.suppress(OSError, subprocess.TimeoutExpired):
+            proc.wait(timeout=5)
+        raise
+    finally:
+        timer.cancel()
+        if proc.stdout is not None:
+            proc.stdout.close()
+    text = b"".join(chunks).decode(errors="replace").strip()
+    return proc.returncode, text, timed_out.is_set()
+
+
 def _curl_pipe_bash(
     url: str,
     *,
@@ -234,38 +321,13 @@ def _curl_pipe_bash(
             file=sys.stderr,
             flush=True,
         )
-        proc = subprocess.Popen(
-            cmd,
-            stdin=subprocess.PIPE,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.STDOUT,
-            env=merged,
-        )
-        assert proc.stdin is not None
-        proc.stdin.write(script)
-        proc.stdin.close()
-        assert proc.stdout is not None
-        chunks: list[bytes] = []
-        for raw in iter(proc.stdout.readline, b""):
-            chunks.append(raw)
-            line = raw.decode(errors="replace").rstrip("\r\n")
-            if line and not _installer_noise(line):
-                sys.stderr.buffer.write(raw)
-                if not raw.endswith(b"\n"):
-                    sys.stderr.buffer.write(b"\n")
-                sys.stderr.buffer.flush()
-        try:
-            proc.wait(timeout=bash_budget)
-        except subprocess.TimeoutExpired as exc:
-            proc.kill()
-            with contextlib.suppress(OSError, subprocess.TimeoutExpired):
-                proc.wait(timeout=5)
+        returncode, text, timed_out = _stream_installer(cmd, script, merged, bash_budget)
+        if timed_out:
             raise LabError(
                 f"Install timed out after {total}s running installer from {url}",
                 hint="Retry later or raise CANFAR_LAB_AGENT_INSTALL_TIMEOUT",
-            ) from exc
-        text = b"".join(chunks).decode(errors="replace").strip()
-        if proc.returncode != 0:
+            )
+        if returncode != 0:
             _raise_curl_install_failure(url, text)
         return
 
@@ -428,6 +490,27 @@ def _verify_cmd(cmd: str, *, extra_paths: list[Path] | None = None) -> None:
         if path.is_file() and os.access(path, os.X_OK):
             return
     raise LabError(f"{cmd} not found on PATH after install — open a new shell")
+
+
+def _verify_runs(agent: dict | str) -> None:
+    """Smoke-run the new CLI (``--version`` or the YAML ``version.args``).
+
+    A present npm shim is not a working CLI: npm >= 11.21 skips unlisted
+    install scripts, so a package whose postinstall fetches its real binary
+    installs "fine" and fails at first run. Same probe as ``agent verify``
+    (``CANFAR_LAB_PROBE_VERSION=0`` skips it).
+    """
+    from canfar_lab.agent.registry_probe import probe_agent_launch, probe_launch
+    from canfar_lab.agent.registry_store import get_registry_agent
+
+    record = agent if isinstance(agent, dict) else get_registry_agent(agent)
+    error = probe_agent_launch(record) if record else probe_launch(str(agent))
+    if error:
+        raise LabError(
+            f"Installed, but the CLI does not run: {error}",
+            hint="An npm install script may have been skipped (npm warns 'install-scripts'); "
+            "add the package to install.allow_scripts in the agent YAML.",
+        )
 
 
 def _require(cmd: str) -> None:

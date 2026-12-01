@@ -1,6 +1,10 @@
 # Desk & CANFAR sync — design proposal
 
 Status: draft for review · 2026-10-17
+
+> **Since then:** `canfar lab desk` became `canfar lab studio` (on a laptop it
+> serves the same dock, now titled **CANFAR**). `desk` still works as an old
+> name. Read `canfar lab desk` below as `canfar lab studio`.
 Scope: `astroai/canfar-lab` (CLI, sync engine, Desk cockpit) + `astroai/canfar-containers` (studio image)
 Related: [studio.md](studio.md) · [USAGE.md](USAGE.md) · [concurrency.md](concurrency.md) ·
 [canfar-containers docs/STUDIO.md](https://github.com/astroai/canfar-containers/blob/main/docs/STUDIO.md) ·

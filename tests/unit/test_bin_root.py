@@ -193,3 +193,42 @@ def test_settings_payload_has_key_names_not_secrets(
     assert payload["root"] == ROOT_SCRATCH
     assert payload["choice"] is True
     assert payload["default_root"] == ROOT_SCRATCH
+
+
+def test_exported_managed_bin_dir_does_not_pin_the_old_root(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The profile exports CANFAR_LAB_BIN_DIR=$SCRATCH/.local/bin; switching the
+    root to home must still move the bin dir (and the agent-env.sh export)."""
+    home, scratch = _session(tmp_path, monkeypatch, scratch=True)
+    assert scratch is not None
+    monkeypatch.setenv("CANFAR_LAB_BIN_DIR", str(scratch / ".local" / "bin"))
+    set_bin_root(home, ROOT_HOME)
+    assert user_bin_dir() == home / ".local" / "bin"
+    text = (home / ".canfar" / "lab" / "agent-env.sh").read_text(encoding="utf-8")
+    assert f"export CANFAR_LAB_BIN_DIR={home / '.local' / 'bin'}" in text
+    monkeypatch.setenv("CANFAR_LAB_BIN_DIR", str(home / ".local" / "bin"))
+    set_bin_root(home, ROOT_SCRATCH)
+    assert user_bin_dir() == scratch / ".local" / "bin"
+    # A drop dir must point at the scratch bin, not at the stale home export.
+    assert (home / ".kilo" / "bin").resolve() == (scratch / ".local" / "bin").resolve()
+
+
+def test_fast_io_hook_creates_tmpdir(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A new session's $SCRATCH is empty: the persisted TMPDIR must be created."""
+    import subprocess
+
+    home, scratch = _session(tmp_path, monkeypatch, scratch=True)
+    assert scratch is not None
+    monkeypatch.delenv("TMPDIR", raising=False)
+    write_bin_root(home, ROOT_SCRATCH)
+    assert sync_fast_io_env(home) == "updated"
+    hook = home / ".canfar" / "lab" / "agent-env.sh"
+    out = subprocess.run(
+        ["bash", "-c", f'source "{hook}"; printf %s "$TMPDIR"; test -d "$TMPDIR"'],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert out.returncode == 0, out.stderr
+    assert out.stdout.startswith(str(scratch))

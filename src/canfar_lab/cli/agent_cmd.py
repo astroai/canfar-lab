@@ -152,7 +152,7 @@ def agent_list_cmd(
 
 @agent_app.command("routers")
 def agent_routers_cmd(ctx: typer.Context) -> None:
-    """AstroAI-supported LLM routers (same key catalog as ``panel routers``)."""
+    """LLM routers you can use, and whether a key is set (as `studio review routers`)."""
     from canfar_lab.agent import review_bench as _rb
     from canfar_lab.agent.support import routers_status
 

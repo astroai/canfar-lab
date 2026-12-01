@@ -128,15 +128,13 @@ def user_bin_dir(work: Path, scratch: Path | None) -> Path:
     ``/arc/home`` (``~/.local/bin``) is NFS and too slow for agent CLI installs.
     Override with ``CANFAR_LAB_BIN_DIR``. Configs still live under ``$HOME``.
     """
-    for key in ("CANFAR_LAB_BIN_DIR",):
-        raw = os.environ.get(key, "").strip()
-        if raw:
-            path = Path(raw)
-            path.mkdir(parents=True, exist_ok=True)
-            return path
-    if scratch is not None:
-        from canfar_lab.agent.bin_root import ROOT_HOME, effective_root
+    from canfar_lab.agent.bin_root import ROOT_HOME, bin_dir_override, effective_root
 
+    override = bin_dir_override(Path.home(), scratch)
+    if override is not None:
+        override.mkdir(parents=True, exist_ok=True)
+        return override
+    if scratch is not None:
         if effective_root(Path.home(), scratch) == ROOT_HOME:
             path = Path.home() / ".local" / "bin"
             path.mkdir(parents=True, exist_ok=True)
@@ -331,8 +329,10 @@ def _pythonpath_extra(work: Path) -> str:
                 parts.append(line)
     existing = os.environ.get("PYTHONPATH", "").strip()
     if existing:
-        parts.append(existing)
-    return ":".join(parts)
+        parts.extend(p for p in existing.split(":") if p)
+    # The profile re-sources this export in every nested shell; the previous
+    # export is now ``existing``, so keep the first copy of each entry only.
+    return ":".join(dict.fromkeys(parts))
 
 
 def resolve_session_env(*, ensure: bool = True) -> SessionEnv:

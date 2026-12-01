@@ -11,6 +11,9 @@ tags: [agent, cli, open, science]
 install:
   method: npm
   source: "@synsci/openscience@2.0.143"
+  # npm >= 11.21 skips unlisted install scripts (prebuilt binaries, native modules).
+  allow_scripts:
+  - '@synsci/openscience'
 config:
   path: "~/.config/openscience/openscience.json"
   format: json

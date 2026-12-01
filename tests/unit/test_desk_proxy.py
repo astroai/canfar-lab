@@ -390,9 +390,9 @@ def test_desk_buttons_shape():
     assert labels["sync"] == "Sync to CANFAR"
     assert labels["launch-studio"] == "Launch Studio"
     dock = proxy.load_dock_html()
-    assert "AstroAI Desk" in dock
+    assert '<span class="ad-title">CANFAR</span>' in dock
     assert 'id="astroai-dock-handle"' in dock
-    assert ">Desk</button>" in dock
+    assert ">CANFAR</button>" in dock
 
 
 def test_html_injects_dock_when_disabled(backend):
@@ -418,13 +418,6 @@ def test_html_injects_dock_when_disabled(backend):
     assert "astroai-dock-config" in text
     assert '"enabled": false' in text
     assert "<b>dock</b>" in text
-
-
-def test_agents_page_is_local_html(cockpit):
-    status, _headers, body = _request(cockpit.port, "/__desk/agents")
-    assert status == 200
-    assert b"AstroAI Agents" in body
-    assert TOKEN.encode() not in body
 
 
 def test_build_dock_config_overrides_buttons():

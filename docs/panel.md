@@ -1,4 +1,4 @@
-# AstroAI Panel / Studio Team (`canfar lab studio review`)
+# Studio review (`canfar lab studio review`)
 
 ![AstroAI](../src/canfar_lab/data/brand/astroai-logo.png)
 

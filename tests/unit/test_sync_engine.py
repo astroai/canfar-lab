@@ -219,3 +219,31 @@ def test_clone_falls_back_fork_then_canonical(tmp_path, monkeypatch):
     assert "cloned astroai/one" in detail
     assert "tester/one.git" in calls[0][2]
     assert "git@github.com:astroai/one.git" in calls[1]
+
+
+def test_publish_secret_scan_sees_files_in_new_directories(tmp_path):
+    """``git status`` collapses an untracked dir to ``?? dir/``; the scan must
+    still see ``dir/.env`` before ``git add -A`` stages and pushes it."""
+    _origin, desk, _session = make_worktrees(tmp_path)
+    commit_file(desk, "a.txt", "a\n", "seed")
+    before = head_sha(desk)
+    (desk / "newpkg").mkdir()
+    (desk / "newpkg" / "code.py").write_text("x = 1\n", encoding="utf-8")
+    (desk / "newpkg" / ".env").write_text("SECRET=1\n", encoding="utf-8")
+
+    rec = _engine(tmp_path / "desk").publish().repos[0]
+    assert rec.status == "secret-scan"
+    assert "newpkg/.env" in rec.detail
+    assert head_sha(desk) == before
+
+
+def test_git_timeout_fails_the_repo_not_the_run(tmp_path, monkeypatch):
+    engine = _engine(tmp_path)
+
+    def _slow(*_a, **_k):
+        raise subprocess.TimeoutExpired(cmd="git fetch", timeout=1)
+
+    monkeypatch.setattr("canfar_lab.sync.engine.subprocess.run", _slow)
+    cp = engine._git(["fetch", "origin"], tmp_path)
+    assert cp.returncode == 124
+    assert "timed out" in cp.stderr

@@ -12,13 +12,15 @@ from typing import Annotated, Any, Literal
 
 import httpx
 import typer
-from typer.core import TyperGroup
+from typer.core import TyperArgument, TyperGroup
 
 from canfar_lab import ui
 from canfar_lab.cli.context import merge_opts
 from canfar_lab.config.settings import get_settings
 from canfar_lab.desk import serve as serve_mod
 from canfar_lab.errors import LabError
+
+_SUBCOMMAND = "canfar_lab.studio.subcommand"
 
 
 class _RepoOrSubcommand(TyperGroup):
@@ -32,9 +34,17 @@ class _RepoOrSubcommand(TyperGroup):
         if args and self.get_command(ctx, args[0]) is not None:
             super().parse_args(ctx, [])
             ctx._protected_args, ctx.args = args[:1], args[1:]
+            ctx.meta[_SUBCOMMAND] = True
             return ctx.args
         ctx.allow_interspersed_args = True
         return super().parse_args(ctx, args)
+
+    def get_params(self, ctx: Any) -> list[Any]:
+        # A subcommand's usage line is "studio review …", not "studio [repo] review …".
+        params = super().get_params(ctx)
+        if ctx.meta.get(_SUBCOMMAND):
+            return [p for p in params if not isinstance(p, TyperArgument)]
+        return params
 
 
 studio_app = typer.Typer(
@@ -528,7 +538,7 @@ def studio_main(
     ui.print_hint(f"CANFAR Studio ({resolved_profile}) → {url}  (repo {repo_path})")
     ui.print_hint(f"  dsh profile: {_sp.STUDIO_PROFILE_NAME} — state in {prep.get('state_root')}")
     if listen["desk"]:
-        ui.print_hint("  Click Desk (top right) to sync this repo with CANFAR or launch a session.")
+        ui.print_hint("  The CANFAR bar (top right) syncs this repo or launches a session.")
     ui.print_hint("  Team review: New session → preset «CANFAR Studio Team»")
     if with_team:
         ui.print_hint("  Agent Teams: ask for a team in the chat (roster + shared task board)")

@@ -173,7 +173,7 @@ def run_panel(
     dry_run: bool = False,
     ensure_credentials: bool = True,
 ) -> dict[str, Any]:
-    """Run (or plan, with ``dry_run``) a headless AstroAI Panel.
+    """Run (or plan, with ``dry_run``) a headless Studio review panel.
 
     Returns ``{"repo", "panel_id", "keys_present", "task", "report_dir"}``;
     with ``dry_run`` nothing executes. Importable from marimo notebooks

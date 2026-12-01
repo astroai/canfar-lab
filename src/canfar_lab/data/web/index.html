@@ -186,7 +186,7 @@
     <button role="tab" id="tab-cluster" aria-controls="panel-cluster" data-tab="cluster" aria-selected="false">Cluster</button>
   </nav>
 
-  <section id="panel-agents" data-panel="agents" role="tabpanel" aria-labelledby="tab-agents">
+  <section id="panel-agents" data-panel="agents" role="tabpanel" aria-labelledby="tab-agents" hidden>
     <p class="intro">Coding agents for the Terminal tab. They install on <code>$SCRATCH</code> (wiped at
       session end); the ones you installed come back at the latest version each session. Logins and settings
       stay in your home.</p>
@@ -503,11 +503,11 @@ function renderKeys(keys) {
       <div class="item-head"><span class="name">${esc(k.label)}</span>
         ${k.present ? '<span class="pill ok">Set</span>' : '<span class="pill">Not set</span>'}
         <form class="key-form" data-key="${esc(k.key)}">
-          <input type="password" autocomplete="off" placeholder="${k.present ? "Paste a new key to replace" : "Paste key"}" aria-label="${esc(k.key)}">
+          <input type="password" autocomplete="off" placeholder="${k.present ? "Paste a new key to replace" : "Paste key"}" aria-label="${esc(k.label)} key (${esc(k.key)})">
           <button class="primary" type="submit">Save</button>
           ${k.present ? `<button class="link danger" type="button" data-clear="${esc(k.key)}">Clear</button>` : ""}
         </form></div>
-      <div class="muted small"><code>${esc(k.key)}</code> · used by ${esc(k.used_by.join(", "))}${k.signup_url ? ` · <a href="${esc(k.signup_url)}" target="_blank" rel="noopener">get a key ↗</a>` : ""}${k.sources.includes("environment") ? " · also set in the environment" : ""}</div>
+      <div class="muted small"><code>${esc(k.key)}</code> · used by ${esc(k.used_by.join(", "))}${safeUrl(k.signup_url) ? ` · <a href="${esc(safeUrl(k.signup_url))}" target="_blank" rel="noopener">get a key ↗</a>` : ""}${k.sources.includes("environment") ? " · also set in the environment" : ""}</div>
     </div>`).join("");
 }
 
@@ -902,7 +902,12 @@ $("nav.tabs").addEventListener("keydown", (ev) => {  // arrow keys move between 
 async function refresh() {
   try {
     state = await api("GET", "state");
-  } catch (e) { lastStatus = ""; $("#headline").textContent = "Settings can't reach its server: " + e.message; return; }
+  } catch (e) {
+    lastStatus = "";
+    $("#headline").textContent = "Settings can't reach its server: " + e.message;
+    $("#steps").innerHTML = e.hint ? `<li class="muted small">${rich(e.hint)}</li>` : "";
+    return;
+  }
   const busy = !!(state.job && state.job.state === "running");
   renderHeader(state);
   renderStatus(state.onboarding, busy);

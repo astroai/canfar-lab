@@ -76,15 +76,34 @@ def effective_root(home: Path, scratch: Path | None) -> str:
     return read_bin_root(home) or ROOT_SCRATCH
 
 
-def managed_bin_dir(home: Path, scratch: Path | None) -> Path:
-    """Directory new CLIs land in. ``CANFAR_LAB_BIN_DIR`` wins."""
+def bin_dir_override(home: Path, scratch: Path | None) -> Path | None:
+    """A user-chosen ``CANFAR_LAB_BIN_DIR``, or ``None``.
+
+    The session profile and ``agent-env.sh`` export ``CANFAR_LAB_BIN_DIR`` with
+    the bin dir of the remembered root. When it still names one of the two
+    managed roots (``$SCRATCH/.local/bin`` or ``~/.local/bin``) it is our own
+    echo, not an override; honouring it would pin the old root after
+    ``agent install --root home|scratch``.
+    """
     raw = os.environ.get("CANFAR_LAB_BIN_DIR", "").strip()
-    if raw:
-        return Path(raw)
+    if not raw:
+        return None
+    path = Path(raw)
+    if scratch is not None:
+        norm = os.path.normpath(raw)
+        managed = (scratch / ".local" / "bin", home / ".local" / "bin")
+        if any(norm == os.path.normpath(str(item)) for item in managed):
+            return None
+    return path
+
+
+def managed_bin_dir(home: Path, scratch: Path | None) -> Path:
+    """Directory new CLIs land in. A user ``CANFAR_LAB_BIN_DIR`` wins."""
+    override = bin_dir_override(home, scratch)
+    if override is not None:
+        return override
     if scratch is not None and effective_root(home, scratch) == ROOT_SCRATCH:
         return scratch / ".local" / "bin"
-    if scratch is not None:
-        return home / ".local" / "bin"
     return home / ".local" / "bin"
 
 
@@ -228,6 +247,8 @@ def _render_fast_io() -> str:
         f"export UV_CACHE_DIR={_sh(str(env.uv_cache_dir))}",
         f"export PIP_CACHE_DIR={_sh(str(env.pip_cache_dir))}",
         f"export TMPDIR={_sh(str(env.tmpdir))}",
+        # $SCRATCH is empty in a new session: create TMPDIR or fall back to /tmp.
+        'mkdir -p -- "${TMPDIR}" 2>/dev/null || export TMPDIR=/tmp',
         f"export PUPPETEER_CACHE_DIR={_sh(str(env.xdg_cache_home / 'puppeteer'))}",
         'case ":${PATH}:" in',
         '  *":${CANFAR_LAB_BIN_DIR}:"*) ;;',

@@ -186,8 +186,8 @@ canfar lab clean --dry-run
 
 ### `canfar lab studio`
 
-AstroAI Studio — the browser coding portal built on DeepSeek Harness. Boots an
-AstroAI-owned dsh profile (`astroai`), not the shipped `web` profile, so the
+CANFAR Studio: Chat (dsh) in the browser. On a laptop it adds the CANFAR bar to
+sync code with a session. Boots its own dsh profile (`astroai`), not the shipped `web` profile, so the
 deployment adds the Agent Teams layers, routes session state off a
 quota-constrained `/arc` home, registers the managed preset root and mounts the
 `canfar lab mcp serve` server. Full guide: [studio.md](studio.md).
@@ -204,7 +204,7 @@ quota-constrained `/arc` home, registers the managed preset root and mounts the
 | `--mcp-bin PATH` | Pin the `canfar-lab` binary the Studio MCP row runs (remembered in `~/.canfar/lab/.env`) |
 | `--skills` | Print skills.sh / agentskills onboarding |
 | `--force` | Overwrite managed scaffolding |
-| `--dsh-version SPEC` | `pin\|alpha\|next\|latest\|newest\|<exact>` — resolved/reported; install with `--install-dsh` |
+| `--dsh-version SPEC` | `newest` (default) `\|next\|latest\|alpha\|<exact>` — resolved/reported; install with `--install-dsh` |
 | `--install-dsh` | npm-install the resolved dsh when missing/older |
 
 ```bash
@@ -249,9 +249,9 @@ pull manually.
 
 ### `canfar lab web`
 
-The Settings tab (gear icon) of the `astroai/dsh` image: coding agents
+The ⚙ Settings tab of the `astroai/studio` image: coding agents
 (install, update, remove, CANFAR MCP + skills, API keys by presence only),
-where code lives, save/restore of the code folder and the assistant's history
+where code lives, save/restore of the code folder and the Chat history
 to `/arc`, privacy of agent logins, cache location, and the Ray cluster. The
 page opens on a short checklist that tells a new user what to install and a
 returning user what to bring back. Loopback only; every request needs the
@@ -267,7 +267,7 @@ to `--token-file`). The image proxy sends it for you.
 | `--restore-code` | Allow restoring the latest snapshot at start into an empty scratch code folder (the user's "restore at start" setting decides) |
 
 ```bash
-canfar lab web --restore --restore-code    # what the dsh image runs
+canfar lab web --restore --restore-code    # what the Studio image runs
 ```
 
 While it runs, a code folder on `$SCRATCH` is snapshotted to `/arc`
@@ -326,8 +326,9 @@ in [desk-sync.md](desk-sync.md) §6.
 
 ### `canfar lab help`
 
-Print `--help` for the app and every subcommand — the aggregate of all help
-output in registration order.
+Print `--help` for the app and every visible subcommand, in registration
+order. Old names and plumbing (`desk`, `panel`, `workspace`, `web`, `env`,
+`kernel`) are left out; `help -c <name>` still shows them.
 
 ```bash
 canfar lab help                     # full dump (pages via less on a terminal)

@@ -34,6 +34,22 @@ def _expected_paths() -> list[tuple[str, ...]]:
     return paths
 
 
+def _expected_visible_paths() -> list[tuple[str, ...]]:
+    """Like _expected_paths, minus hidden commands and everything under them."""
+    root = get_command(app)
+    paths: list[tuple[str, ...]] = [()]
+
+    def walk(cmd: object, prefix: tuple[str, ...]) -> None:
+        for name, sub in (getattr(cmd, "commands", None) or {}).items():
+            if getattr(sub, "hidden", False):
+                continue
+            paths.append(prefix + (name,))
+            walk(sub, prefix + (name,))
+
+    walk(root, ())
+    return paths
+
+
 def test_command_paths_include_nested() -> None:
     paths = help_cmd._command_paths(app)
     assert () in paths
@@ -224,8 +240,8 @@ def test_aggregate_includes_every_registered_command() -> None:
 
     # Expected set is derived independently of the code under test, so a
     # regression in _command_paths (e.g. dropping a nested group) is caught.
-    expected = _expected_paths()
-    assert set(help_cmd._command_paths(app)) == set(expected)
+    assert set(help_cmd._command_paths(app)) == set(_expected_paths())
+    expected = _expected_visible_paths()
     assert expected, "no commands registered?"
 
     for path in expected:
@@ -250,7 +266,7 @@ def test_aggregate_output_order_matches_registration_order() -> None:
     # strictly after the previous one — this also guards against substring
     # collisions (a later chunk accidentally matching inside an earlier one).
     cursor = 0
-    for path in _expected_paths():
+    for path in _expected_visible_paths():
         label = " ".join(path) or "(root)"
         rendered = help_cmd._render(app, path)
         assert rendered, f"help render produced no output for: {label}"
@@ -260,3 +276,11 @@ def test_aggregate_output_order_matches_registration_order() -> None:
             f"(expected after offset {cursor})"
         )
         cursor = pos + len(rendered)
+
+
+def test_aggregate_leaves_out_hidden_commands_and_names_canfar_lab() -> None:
+    aggregate = _capture_aggregate()
+    assert "Usage: canfar lab studio" in aggregate
+    for old in ("desk", "panel", "kernel", "web", "workspace", "env"):
+        assert f"Usage: canfar lab {old} " not in aggregate, old
+    assert "Usage: canfar lab config workspace" in aggregate

@@ -267,27 +267,6 @@ def test_open_tool_jupyter_is_local(tmp_path, monkeypatch):
     assert opened == ["http://127.0.0.1:8888/lab"]
 
 
-def test_agents_setup_rejects_unknown_id(tmp_path):
-    out = _actions(tmp_path).agents_setup({"id": "emacs"})
-    assert out["ok"] is False
-    assert "Unknown agent" in out["error"]
-
-
-def test_agents_key_clears_without_echoing(tmp_path, monkeypatch):
-    seen: dict[str, str | None] = {}
-
-    def unset(home, name):
-        seen["name"] = name
-        return {"key": name, "present": False, "changed": True}
-
-    monkeypatch.setattr(actions_mod.agents_page, "unset_key", unset)
-    out = _actions(tmp_path).agents_key({"key": "OPENROUTER_API_KEY", "value": ""})
-    assert out["ok"] is True
-    assert out["present"] is False
-    assert seen["name"] == "OPENROUTER_API_KEY"
-    assert "value" not in out
-
-
 def test_open_tool_hub_still_needs_a_session(tmp_path, monkeypatch):
     monkeypatch.setattr(actions_mod.state_mod, "studio_session", lambda ops=None, name="x": None)
     out = _actions(tmp_path, ops_factory=None).open_tool({"tool": "hub"})
@@ -449,3 +428,24 @@ def test_sync_to_canfar_notes_ready_session(tmp_path):
     out = acts.sync_to_canfar({})
     assert out["session_ready"] is True
     assert "hint" not in out
+
+
+def test_session_urls_use_the_active_server_url_not_its_name(monkeypatch):
+    """canfar's ``active.server`` is a name ("canfar"); the host is in ``servers[name].url``."""
+    from types import SimpleNamespace
+
+    import canfar.models.config as canfar_config
+
+    from canfar_lab import session_urls
+
+    monkeypatch.delenv("CANFAR_LAB_SERVER", raising=False)
+    monkeypatch.delenv("CANFAR_LAB_SESSION_BASE_URL", raising=False)
+    fake = SimpleNamespace(
+        active=SimpleNamespace(server="canfar"),
+        servers={"canfar": SimpleNamespace(url="https://ws-uv.canfar.net/skaha")},
+    )
+    monkeypatch.setattr(canfar_config, "Configuration", lambda: fake)
+    assert session_urls.active_server() == "https://ws-uv.canfar.net/skaha"
+    assert session_urls.contrib_url("abc") == "https://workloads.canfar.net/session/contrib/abc"
+    assert session_urls.workloads_host("canfar") == "workloads.canfar.net"  # a bare name
+    assert session_urls.workloads_host("https://src.example.org/skaha") == "src.example.org"
