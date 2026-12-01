@@ -12,7 +12,7 @@ from canfar_lab.errors import LabError
 
 TOOLS = {
     "node": "Node.js + npm (baked into base image; pixi fallback)",
-    "cursor": "Cursor Agent (binary: agent)",
+    "cursor": "Grok Build, formerly Cursor Agent (binary: agent)",
     "claude": "Claude Code",
     "agy": "Antigravity CLI",
     "copilot": "GitHub Copilot CLI",

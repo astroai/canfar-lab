@@ -50,6 +50,11 @@ def _validate(data: dict[str, Any], source: Path) -> dict[str, Any]:
             raise LabError(
                 f"Agent {data['id']} install.{key} must be a list of strings in {source.name}"
             )
+    aliases = data.get("aliases")
+    if aliases is not None and not (
+        isinstance(aliases, list) and all(isinstance(item, str) and item for item in aliases)
+    ):
+        raise LabError(f"Agent {data['id']} aliases must be a list of names in {source.name}")
     if data.get("config") and not data["config"].get("path"):
         raise LabError(f"Agent {data['id']} config requires config.path in {source.name}")
     return data
@@ -93,7 +98,24 @@ def list_registry_agents(root: Path | None = None) -> list[dict[str, Any]]:
     return load_registry(root)
 
 
+def resolve_agent_id(name: str, root: Path | None = None) -> str:
+    """Registry id for *name*: the id itself, or an id whose ``aliases`` lists it.
+
+    Products get renamed (Cursor Agent is now Grok Build). The id stays stable
+    so saved setups and config paths keep working; the new name is an alias.
+    Unknown names come back unchanged.
+    """
+    for agent in load_registry(root):
+        if agent["id"] == name:
+            return name
+    for agent in load_registry(root):
+        if name in (agent.get("aliases") or []):
+            return str(agent["id"])
+    return name
+
+
 def get_registry_agent(agent_id: str, root: Path | None = None) -> dict[str, Any] | None:
+    agent_id = resolve_agent_id(agent_id, root)
     for agent in load_registry(root):
         if agent["id"] == agent_id:
             return agent

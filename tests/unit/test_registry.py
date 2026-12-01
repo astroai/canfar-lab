@@ -1352,3 +1352,30 @@ def test_cli_fix_config_clean_conflicts_with_agent(
     result = runner.invoke(app, ["agent", "verify", "--fix", "hermes", "--clean"])
     assert result.exit_code == 2  # typer usage error (BadParameter)
     assert "cannot be combined" in (result.stdout + result.stderr)
+
+
+def test_grok_build_is_an_alias_of_cursor():
+    """Cursor was renamed Grok Build: the new name resolves, the id stays."""
+    from canfar_lab.agent.registry_store import get_registry_agent, resolve_agent_id
+
+    assert resolve_agent_id("grok-build") == "cursor"
+    assert resolve_agent_id("cursor") == "cursor"
+    assert resolve_agent_id("no-such-agent") == "no-such-agent"
+    agent = get_registry_agent("grok-build")
+    assert agent is not None and agent["id"] == "cursor"
+    assert agent["binary"] == "agent"
+    assert "Grok Build" in agent["name"]
+
+
+def test_aliases_must_be_a_list_of_names(tmp_path):
+    from canfar_lab.agent.registry_store import load_registry
+
+    agents = tmp_path / "agents"
+    agents.mkdir()
+    (agents / "x.yaml").write_text(
+        "id: x\nname: X\nhomepage: https://x\nbinary: x\naliases: y\n"
+        "install: {method: curl, source: https://x/install}\n",
+        encoding="utf-8",
+    )
+    with pytest.raises(LabError, match="aliases"):
+        load_registry(tmp_path)

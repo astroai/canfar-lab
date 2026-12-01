@@ -13,7 +13,7 @@ canfar lab agent setup                    # on /arc — MCP + Cursor rules
 # CANFAR session prepare already installs these into ~/.agents/skills.
 # By hand: npx skills add opencadc/canfar --skill canfar
 canfar lab agent install kilo             # or goose, cline, opencode, codex, cursor, …
-canfar lab agent install cursor           # Cursor Agent CLI onto $SCRATCH
+canfar lab agent install grok-build       # Grok Build (ex-Cursor Agent) CLI onto $SCRATCH
 gh auth login
 ```
 

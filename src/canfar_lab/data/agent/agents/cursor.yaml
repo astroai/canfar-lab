@@ -1,10 +1,12 @@
-# Cursor Agent CLI — registry entry.
-# The on-disk binary remains `agent` (upstream name); the registry id is
-# `cursor` so it matches plugins/setup.
+# Grok Build (formerly Cursor Agent) CLI — registry entry.
+# Cursor was renamed Grok Build on 2026-11-30. The installer, the `agent` /
+# `cursor-agent` binaries and ~/.cursor config are unchanged, so the registry
+# id stays `cursor` (saved setups, plugin targets); `grok-build` is an alias.
 id: cursor
-name: Cursor Agent
+aliases: [grok-build]
+name: Grok Build (Cursor Agent)
 homepage: https://cursor.com
-summary: "Cursor's terminal coding agent CLI (binary name: agent)"
+summary: "Grok Build's terminal coding agent, formerly Cursor Agent (binary name: agent)"
 binary: agent
 tags: [agent, cli]
 install:
@@ -20,4 +22,4 @@ config:
 verify:
   - "agent --version"
 plugins: [skill, mcp, config, addon, rule]
-notes: "Upstream binary is `agent`. Chats/projects relocate to scratch; install with: canfar lab agent install cursor"
+notes: "Formerly Cursor Agent; upstream binary is still `agent`. Chats/projects relocate to scratch; install with: canfar lab agent install grok-build (or cursor)"
