@@ -576,10 +576,9 @@ def _manager_image() -> str:
     explicit = os.environ.get("RAY_MANAGER_IMAGE", "").strip()
     if explicit:
         return explicit
-    tag = os.environ.get("RAY_IMAGE_TAG", os.environ.get("BUILD_TAG", "latest"))
-    registry = os.environ.get("REGISTRY", "images.canfar.net")
-    owner = os.environ.get("OWNER", "astroai")
-    return f"{registry}/{owner}/ray-manager:{tag}"
+    from canfar_workload.settings import ray_image
+
+    return ray_image("ray-manager")
 
 
 def cluster_start_payload(

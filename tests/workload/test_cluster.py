@@ -889,3 +889,17 @@ class TestClusterStopTeardown:
         result = cluster_stop_payload()
         assert result["manager_found"] is False
         assert result["destroyed_manager"] is False
+
+
+def test_ray_image_tag_falls_back_to_latest_for_local(monkeypatch: pytest.MonkeyPatch) -> None:
+    from canfar_workload.settings import ray_image
+
+    monkeypatch.delenv("BUILD_TAG", raising=False)
+    monkeypatch.delenv("REGISTRY", raising=False)
+    monkeypatch.delenv("OWNER", raising=False)
+    monkeypatch.setenv("RAY_IMAGE_TAG", "26.12")
+    assert ray_image("ray-worker") == "images.canfar.net/astroai/ray-worker:26.12"
+    monkeypatch.setenv("RAY_IMAGE_TAG", "local")
+    assert ray_image("ray-manager") == "images.canfar.net/astroai/ray-manager:latest"
+    monkeypatch.delenv("RAY_IMAGE_TAG")
+    assert ray_image("ray-worker").endswith(":latest")

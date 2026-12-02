@@ -48,7 +48,7 @@ def dashboard_url(address: str | None = None) -> str | None:
         return None
 
 
-_ADDRESS_ENV = ("CANFAR_RAY_JOBS_ADDRESS", "RAY_DASHBOARD_URL")
+_ADDRESS_ENV = ("CANFAR_RAY_JOBS_ADDRESS", "ASTROAI_RAY_JOBS_ADDRESS", "RAY_DASHBOARD_URL")
 
 
 def _live_manager() -> tuple[str | None, bool, str | None]:
