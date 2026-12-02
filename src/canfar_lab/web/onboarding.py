@@ -223,7 +223,7 @@ def _resume_step(
         "status": "todo" if urgent else "optional",
         "detail": f"Saved {_when(latest.get('created_at'))}: {resume_contents(latest)}. "
         "Resume brings the code back at those branches with unpushed work, rebuilds the "
-        "environments, and reopens chats and tabs. Nothing in this session is overwritten.",
+        "environments, and reopens chats and tabs. Files already in this session are kept.",
         "action": {"label": "Resume", "op": "resume", "name": latest["name"]},
         "more": {"label": "Start fresh", "op": "start_fresh"},
     }
