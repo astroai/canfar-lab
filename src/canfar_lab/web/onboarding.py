@@ -2,6 +2,8 @@
 
 Pure function of the Lab state, so every case is unit-testable:
 
+0. **Pick up where you left off** — for a returning user with a snapshot,
+   first: one click resumes code, environments, chats and tabs.
 1. **Chat** — a model key, so the Chat tab can answer.
 2. **Agents** — reinstall the ones a returning user had (automatic when the
    server starts with ``--restore``). New Terminal agents are optional.
@@ -62,6 +64,33 @@ def _studio_step(keys: list[dict[str, Any]]) -> dict[str, Any]:
         "status": "todo",
         "detail": f"Chat needs one API key: {labels}. DeepSeek is the cheapest to start with.",
         "action": {"label": "Add a key", "focus": "keys"},
+    }
+
+
+def _with_local_model(
+    step: dict[str, Any], local: dict[str, Any] | None, running: str
+) -> dict[str, Any]:
+    """Chat step plus the opt-in local model (see :mod:`canfar_lab.local_model`)."""
+    if not local:
+        return step
+    name = local.get("model") or "the local model"
+    if running == "local_model":
+        return {**step, "status": "running", "detail": f"Getting {name} ready…"}
+    if local.get("enabled"):
+        return {
+            **step,
+            "status": "done",
+            "detail": f"Chat uses {name} on this session's CPU: private and free, but slower "
+            "and weaker than a provider model. Add a key any time for a stronger one.",
+            "more": {"label": "Stop using it", "op": "local_model_off"},
+        }
+    if step["status"] != "todo" or not local.get("available"):
+        return step
+    return {
+        **step,
+        "detail": f"{step['detail']} No key? Use a free local model ({name}): it runs on "
+        "this session's CPU, private but slower.",
+        "more": {"label": "Use a free local model", "op": "local_model"},
     }
 
 
@@ -141,6 +170,65 @@ def _saved_since(snapshot: dict[str, Any] | None, started_at: float | None) -> b
     return taken >= int(started_at)  # created_at has whole-second precision
 
 
+# --------------------------------------------------------------------------
+# Resume (session snapshots). Kept in one block to ease merges.
+# --------------------------------------------------------------------------
+
+
+def _count(n: int, word: str) -> str:
+    return f"{n} {word if n == 1 else word + 's'}"
+
+
+def resume_contents(snapshot: dict[str, Any]) -> str:
+    """'3 repos (main, dev, fix-io), 2 environments, 12 chats and 4 tabs'."""
+    info = snapshot.get("summary") or {}
+    bits: list[str] = []
+    if info.get("repos"):
+        branches = list(dict.fromkeys(info.get("branches") or []))
+        shown = ", ".join(branches[:3]) + ("…" if len(branches) > 3 else "")
+        bits.append(_count(int(info["repos"]), "repo") + (f" ({shown})" if shown else ""))
+    elif info.get("projects"):
+        bits.append(_count(int(info["projects"]), "project"))
+    if info.get("envs"):
+        bits.append(_count(int(info["envs"]), "environment"))
+    if info.get("chats"):
+        bits.append(_count(int(info["chats"]), "chat"))
+    if info.get("tabs"):
+        bits.append(_count(int(info["tabs"]), "tab"))
+    return _list(bits, limit=4) if bits else "your saved work"
+
+
+def _resume_step(
+    snapshots: list[dict[str, Any]],
+    running: str,
+    resume: dict[str, Any] | None,
+    *,
+    startup_resumes: bool,
+    urgent: bool = True,
+) -> dict[str, Any] | None:
+    """The first card for a returning user: one click resumes the latest snapshot."""
+    latest = snapshots[0] if snapshots else None
+    step: dict[str, Any] = {"id": "resume", "title": "Pick up where you left off"}
+    if running == "snapshot_restore" or startup_resumes:
+        return {**step, "status": "running", "detail": "Resuming your last session…"}
+    if resume is not None:
+        if resume.get("choice") != "resumed":
+            return None
+        return {**step, "status": "done", "detail": f"Resumed “{resume.get('name')}”."}
+    if latest is None:
+        return None
+    return {
+        **step,
+        # Not urgent when the user chose "start empty" or already has work here.
+        "status": "todo" if urgent else "optional",
+        "detail": f"Saved {_when(latest.get('created_at'))}: {resume_contents(latest)}. "
+        "Resume brings the code back at those branches with unpushed work, rebuilds the "
+        "environments, and reopens chats and tabs. Files already in this session are kept.",
+        "action": {"label": "Resume", "op": "resume", "name": latest["name"]},
+        "more": {"label": "Start fresh", "op": "start_fresh"},
+    }
+
+
 def _code_step(
     code: dict[str, Any],
     snapshots: list[dict[str, Any]],
@@ -148,9 +236,19 @@ def _code_step(
     *,
     started_at: float | None = None,
     restore_code: bool = True,
+    offer_resume: bool = False,
 ) -> dict[str, Any]:
     step: dict[str, Any] = {"id": "code", "title": "Your code"}
     latest = snapshots[0] if snapshots else None
+    if latest and offer_resume and not code["entries"]:
+        # The resume card above says it all; this step only offers the other way in.
+        return {
+            **step,
+            "status": "optional",
+            "detail": "Resume (above) brings your code back. Or start from a repository: run "
+            "`canfar lab clone OWNER/REPO` in the Terminal tab.",
+            "command": "canfar lab clone OWNER/REPO",
+        }
     startup_restores = running == "startup" and restore_code and latest and not code["entries"]
     if running == "snapshot_restore" or startup_restores:
         return {**step, "status": "running", "detail": "Restoring your saved work…"}
@@ -265,10 +363,14 @@ def is_returning(
     keys: list[dict[str, Any]],
     snapshots: list[dict[str, Any]],
 ) -> bool:
-    """Anything left by an earlier session: a snapshot, a remembered agent, a key."""
+    """Anything left by an earlier session: a snapshot, a remembered agent, a key.
+
+    An agent that is merely installed does not count: the image ships some on
+    PATH, and a brand-new user would be greeted with "Welcome back".
+    """
     return bool(
         snapshots
-        or any(a["remembered"] or a["installed"] for a in agents)
+        or any(a.get("remembered") or a.get("signed_in") or a.get("home_copies") for a in agents)
         or any(k["present"] for k in keys)
     )
 
@@ -283,6 +385,8 @@ def build(
     returning: bool | None = None,
     started_at: float | None = None,
     restore_code: bool = True,
+    local_model: dict[str, Any] | None = None,
+    resume: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Onboarding steps for the Lab page (see module docstring).
 
@@ -291,17 +395,50 @@ def build(
     the greeting into "Welcome back". ``None`` infers it from the state given.
     *started_at* (epoch seconds) is when this session's Lab started: code
     counts as saved only by a snapshot taken since then. *restore_code* says
-    whether the startup job brings code back.
+    whether the startup job brings code back. *resume* is this session's
+    answer to the resume card (``{"choice": "resumed"|"fresh", ...}``).
     """
     running = _job_kind(job)
     if returning is None:
         returning = is_returning(agents=agents, keys=keys, snapshots=snapshots)
-    steps = [_studio_step(keys), _agents_step(agents, running)]
+    steps: list[dict[str, Any]] = []
+    resume_step = None
+    if returning:
+        # Mirrors server.startup_job: it resumes only into a fresh code folder.
+        startup_resumes = bool(
+            running == "startup"
+            and restore_code
+            and snapshots
+            and resume is None
+            and code.get("restore_at_start", "latest") == "latest"
+            and not (code.get("ephemeral", True) and code["entries"])
+        )
+        busy_here = bool(code.get("ephemeral", True) and code["entries"])
+        resume_step = _resume_step(
+            snapshots,
+            running,
+            resume,
+            startup_resumes=startup_resumes,
+            urgent=code.get("restore_at_start") != "never" and not busy_here,
+        )
+    if resume_step is not None:
+        steps.append(resume_step)
+    steps += [
+        _with_local_model(_studio_step(keys), local_model, running),
+        _agents_step(agents, running),
+    ]
     signin = _signin_step(agents)
     if signin:
         steps.append(signin)
     steps.append(
-        _code_step(code, snapshots, running, started_at=started_at, restore_code=restore_code)
+        _code_step(
+            code,
+            snapshots,
+            running,
+            started_at=started_at,
+            restore_code=restore_code,
+            offer_resume=bool(resume_step and resume_step["status"] != "done"),
+        )
     )
     if code.get("restart_needed"):
         live = code.get("live_src") or "the old folder"

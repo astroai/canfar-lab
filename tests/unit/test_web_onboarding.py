@@ -64,19 +64,71 @@ def test_new_user_is_asked_for_a_studio_key_first() -> None:
     assert "Welcome to CANFAR Studio" in result["headline"]
 
 
-def test_returning_user_reinstall_then_restore_code() -> None:
+def test_returning_user_gets_the_resume_card_first() -> None:
     agents = [_agent("claude", remembered=True, needs_restore=True), _agent("codex")]
-    result = _build(agents, snapshots=[SNAP])
-    assert result["kind"] == "returning" and "Welcome back" in result["headline"]
-    assert _step(result, "agents")["action"]["op"] == "restore_agents"
-    code = _step(result, "code")
-    assert code["status"] == "todo"
-    assert code["action"] == {
-        "label": "Restore my work",
-        "op": "restore_snapshot",
-        "name": "friday",
+    snap = {
+        **SNAP,
+        "summary": {
+            "repos": 2,
+            "branches": ["main", "fix-io"],
+            "envs": 2,
+            "chats": 12,
+            "tabs": 4,
+        },
     }
+    result = _build(agents, snapshots=[snap])
+    assert result["kind"] == "returning" and "Welcome back" in result["headline"]
+    first = result["steps"][0]
+    assert first["id"] == "resume" and first["status"] == "todo" and result["next"] == "resume"
+    assert first["title"] == "Pick up where you left off"
+    assert first["detail"].startswith(
+        "Saved on 6 Nov: 2 repos (main, fix-io), 2 environments, 12 chats and 4 tabs."
+    )
+    assert first["action"] == {"label": "Resume", "op": "resume", "name": "friday"}
+    assert first["more"] == {"label": "Start fresh", "op": "start_fresh"}
+    assert _step(result, "agents")["action"]["op"] == "restore_agents"
+    code = _step(result, "code")  # one offer, not two
+    assert code["status"] == "optional" and "action" not in code
+    assert "Resume (above)" in code["detail"]
     assert result["pending"] == 2
+
+
+def test_resume_card_after_the_choice() -> None:
+    def build(resume: dict[str, Any] | None, **kw: Any) -> dict[str, Any]:
+        return onboarding.build(
+            agents=[_agent("opencode", installed=True, ready=True)],
+            keys=[STUDIO_KEY],
+            snapshots=[SNAP],
+            code=kw.get("code", NO_CODE),
+            returning=True,
+            resume=resume,
+        )
+
+    fresh = build({"choice": "fresh"})
+    assert fresh["steps"][0]["id"] != "resume"
+    code = _step(fresh, "code")
+    assert code["action"]["op"] == "restore_snapshot"  # still reachable, not pushed
+    done = build({"choice": "resumed", "name": "friday"})
+    assert done["steps"][0] == {
+        "id": "resume",
+        "title": "Pick up where you left off",
+        "status": "done",
+        "detail": "Resumed “friday”.",
+    }
+    busy = build(None, code=SOME_CODE)  # work already here: offer, do not block
+    assert busy["steps"][0]["status"] == "optional" and busy["ready"]
+
+
+def test_resume_contents_falls_back() -> None:
+    assert onboarding.resume_contents({}) == "your saved work"
+    assert onboarding.resume_contents({"summary": {"projects": 1}}) == "1 project"
+    many = {"summary": {"repos": 5, "branches": ["a", "b", "c", "d"]}}
+    assert onboarding.resume_contents(many) == "5 repos (a, b, c…)"
+
+
+def test_not_returning_means_no_resume_card() -> None:
+    result = _build(snapshots=[SNAP], returning=False)
+    assert all(s["id"] != "resume" for s in result["steps"])
 
 
 def test_startup_job_shows_running_steps() -> None:
@@ -84,7 +136,8 @@ def test_startup_job_shows_running_steps() -> None:
     job = {"state": "running", "kind": "startup"}
     result = _build(agents, snapshots=[SNAP], job=job)
     assert _step(result, "agents")["status"] == "running"
-    assert _step(result, "code")["status"] == "running"
+    assert _step(result, "resume")["status"] == "running"
+    assert _step(result, "code")["status"] == "optional"
     assert "action" not in _step(result, "agents")
 
 
@@ -157,7 +210,7 @@ def test_startup_without_restore_code_does_not_claim_a_restore() -> None:
         job=job,
         restore_code=False,
     )
-    assert _step(result, "code")["status"] == "todo"
+    assert _step(result, "resume")["status"] == "todo"
 
 
 def test_code_step_names_the_projects() -> None:
@@ -175,3 +228,13 @@ def test_returning_agents_are_got_ready_not_reinstalled() -> None:
     assert "latest version" in step["detail"] and "reinstall" not in step["detail"].lower()
     running = _step(_build(agents, job={"state": "running", "kind": "startup"}), "agents")
     assert running["detail"] == "Getting Claude ready (latest version)…"
+
+
+def test_image_installed_agents_do_not_make_a_new_user_returning() -> None:
+    """The Studio image ships agents on PATH: installed alone is not "welcome back"."""
+    agents = [_agent("opencode", installed=True), _agent("claude", installed=True)]
+    assert _build(agents, keys=[NO_STUDIO_KEY])["kind"] == "new"
+    signed = [_agent("claude", installed=True, signed_in=True)]
+    assert _build(signed, keys=[NO_STUDIO_KEY])["kind"] == "returning"
+    copies = [_agent("claude", home_copies=[{"path": "~/.local/bin/claude"}])]
+    assert _build(copies, keys=[NO_STUDIO_KEY])["kind"] == "returning"

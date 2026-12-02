@@ -27,9 +27,9 @@ Saves default to **`~/.canfar/lab/saves/`**.
 ## Project env
 
 ```text
-1. canfar lab resume mylab     # or init / clone  (code under $WORK = /scratch/src)
+1. canfar lab resume           # or init / clone  (code under $WORK = /scratch/src)
 2. cd $WORK/mylab && pixi run …
-3. canfar lab save             # lockfile snapshot to /arc (deps, not source)
+3. canfar lab save             # code, branches, envs, chats, tabs to /arc
 ```
 
 Refresh source from your fork: `canfar lab clone mylab --update` (ff-only; prints SHA).
@@ -65,7 +65,7 @@ canfar lab init mylab
 canfar lab clone owner/repo
 canfar lab save [name]
 canfar lab save --list
-canfar lab resume NAME
+canfar lab resume [NAME]
 canfar lab status                # this session
 canfar lab status --all
 canfar lab clean                 # home caches; --yes to delete

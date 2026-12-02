@@ -26,6 +26,21 @@ def _default_ray_version() -> str:
         return "unknown"
 
 
+def ray_image(name: str) -> str:
+    """``<registry>/<owner>/<name>:<tag>`` for the Ray images (ray-manager, ray-worker).
+
+    The tag is ``RAY_IMAGE_TAG`` (baked into session images), then ``BUILD_TAG``,
+    then ``latest``. A dev build's ``local`` tag does not exist on Harbor, so it
+    also means ``latest``.
+    """
+    tag = (os.environ.get("RAY_IMAGE_TAG") or os.environ.get("BUILD_TAG") or "").strip()
+    if not tag or tag == "local":
+        tag = "latest"
+    registry = os.environ.get("REGISTRY", "images.canfar.net")
+    owner = os.environ.get("OWNER", "astroai")
+    return f"{registry}/{owner}/{name}:{tag}"
+
+
 @dataclass(frozen=True)
 class ManagerSettings:
     cluster_id: str
@@ -40,10 +55,7 @@ class ManagerSettings:
 
     @classmethod
     def from_env(cls) -> ManagerSettings:
-        tag = os.environ.get("RAY_IMAGE_TAG", os.environ.get("BUILD_TAG", "latest"))
-        registry = os.environ.get("REGISTRY", "images.canfar.net")
-        owner = os.environ.get("OWNER", "astroai")
-        default_worker = f"{registry}/{owner}/ray-worker:{tag}"
+        default_worker = ray_image("ray-worker")
         return cls(
             cluster_id=os.environ.get("RAY_CLUSTER_ID", "default"),
             ray_version=_default_ray_version(),

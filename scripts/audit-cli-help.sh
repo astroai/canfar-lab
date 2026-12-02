@@ -49,6 +49,21 @@ check_invocation() {
     fi
 }
 
+# Under --json, stdout is one JSON document whatever the exit code
+# (a failing pre-flight is still a report).
+check_json_invocation() {
+    local label="$1"
+    shift
+    local out
+    out="$("${CLI[@]}" "$@" 2>/dev/null)" || true
+    if printf '%s' "$out" | python3 -c 'import json, sys; json.load(sys.stdin)' >/dev/null 2>&1; then
+        echo "  ok  json: $label"
+    else
+        echo "  FAIL json: $label ($*): stdout is not JSON" >&2
+        FAIL=$((FAIL + 1))
+    fi
+}
+
 check_help_accepts_flag() {
     local label="$1"
     local flag="$2"
@@ -93,7 +108,7 @@ check_help_ok "status" status
 check_help_ok "clean" clean
 
 echo "=== Nested typers ==="
-for grp in env config kernel agent cluster jobs sync desk; do
+for grp in env config kernel agent cluster jobs sync desk model; do
     check_help_ok "$grp" "$grp"
 done
 check_help_ok "cluster dashboard" cluster dashboard
@@ -125,6 +140,10 @@ check_flag_in_help "save" "--to" save
 check_flag_in_help "save" "--from" save
 check_flag_in_help "resume" "--from" resume
 check_flag_in_help "resume" "--to" resume
+check_flag_in_help "save" "--env-only" save
+check_flag_in_help "resume" "--last" resume
+check_flag_in_help "resume" "--list" resume
+check_flag_in_help "resume" "--install" resume
 check_flag_in_help "status" "--json" status
 check_flag_in_help "status" "--verbose" status
 check_flag_in_help "status" "--all" status
@@ -153,6 +172,8 @@ check_flag_in_help "desk" "--no-install-dsh" desk
 check_flag_in_help "desk" "--no-open" desk
 check_flag_in_help "studio" "--dsh-version" studio
 check_flag_in_help "studio" "--install-dsh" studio
+check_flag_in_help "model stage" "--to" model stage
+check_flag_in_help "model stage" "--from" model stage
 
 echo "=== Flag placement (global OR subcommand) ==="
 # Bash 3.2 (macOS /bin/bash) has no negative array indices — peel the flag off
@@ -190,18 +211,23 @@ check_invocation "status json global" --json status
 check_invocation "clean dry-run" clean --dry-run
 check_invocation "save list" save --list
 check_invocation "save list json" save --list --json
+check_invocation "resume list" resume --list
 check_invocation "config show" config show
 check_invocation "config path" config path
 check_invocation "env export" env export
 check_invocation "env export json sub" env export --json
 check_invocation "env export json global" --json env export
 check_invocation "agent list" agent list
+check_invocation "model status" --json model status
+check_invocation "model ensure (off)" model ensure
 check_invocation "agent list ui" agent list --ui
 check_invocation "agent plugins list" agent plugins list
 check_invocation "agent plugins list kind" agent plugins list --kind mcp
 check_invocation "sync exchange dry-run" --json --dry-run sync exchange --to canfar
 check_invocation "sync watch session once" --json sync watch --session --once
-check_invocation "desk doctor json" --json desk --doctor --dsh-version pin
+check_json_invocation "desk doctor json" --json desk --doctor --dsh-version pin
+check_json_invocation "resume missing json" --json resume no-such-save-audit
+check_json_invocation "cluster status json" --json cluster status
 
 echo ""
 if [[ "$FAIL" -eq 0 ]]; then

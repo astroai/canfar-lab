@@ -1,4 +1,4 @@
-"""``canfar lab web``: serve the Lab tab (agents, save/restore, cluster)."""
+"""``canfar lab web``: serve the Settings tab (keys, agents, code, cluster)."""
 
 from __future__ import annotations
 
@@ -7,9 +7,11 @@ from typing import Annotated
 
 import typer
 
+from canfar_lab.studio_tabs import SETTINGS_PORT
+
 
 def web_cmd(
-    port: Annotated[int, typer.Option("--port", help="Loopback port.")] = 4792,
+    port: Annotated[int, typer.Option("--port", help="Loopback port.")] = SETTINGS_PORT,
     host: Annotated[
         str, typer.Option("--host", help="Loopback address: 127.0.0.1 or ::1.")
     ] = "127.0.0.1",

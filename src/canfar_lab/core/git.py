@@ -31,6 +31,11 @@ def git_status(cwd: Path | None = None) -> GitStatus:
         remote = None
 
     uncommitted = False
+    # diff-index trusts the index's stat data: a file whose mtime changed but
+    # whose content did not (restored, copied, touched) reads as modified
+    # until the index is refreshed, and sync then refused a "dirty" tree.
+    with contextlib.suppress(LabError):
+        run_capture(["git", "update-index", "-q", "--refresh"], cwd=root)
     try:
         run_capture(["git", "rev-parse", "--verify", "HEAD"], cwd=root)
         run_capture(["git", "diff-index", "--quiet", "HEAD", "--"], cwd=root)

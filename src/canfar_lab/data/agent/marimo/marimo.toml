@@ -1,7 +1,7 @@
-# Marimo AI assistant — pre-configured for OpenRouter by astroai agent setup.
+# Marimo AI assistant — pre-configured for OpenRouter by canfar lab agent setup.
 #
 # One shared key: ~/.canfar/lab/.env (OPENROUTER_API_KEY). Set once, then
-# `astroai agent setup` (or `… marimo`) wires marimo + agent CLIs.
+# `canfar lab agent setup` (or `… marimo`) wires marimo + agent CLIs.
 # Customize models via the AI settings panel (⚙️ in the chat sidebar).
 #
 # Packages: use pixi (not pip) — CANFAR sessions cannot write to the image Python.

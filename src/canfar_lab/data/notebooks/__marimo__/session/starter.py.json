@@ -1,0 +1,266 @@
+{
+  "version": "1",
+  "metadata": {
+    "marimo_version": "0.26.0",
+    "script_metadata_hash": null
+  },
+  "cells": [
+    {
+      "id": "Hbol",
+      "code_hash": "a65d734b15263eef858c86476ed36cbc",
+      "outputs": [
+        {
+          "type": "data",
+          "data": {
+            "text/plain": ""
+          }
+        }
+      ],
+      "console": []
+    },
+    {
+      "id": "MJUe",
+      "code_hash": "ce3fe0869f7c3157752be4919b701321",
+      "outputs": [
+        {
+          "type": "data",
+          "data": {
+            "text/markdown": "<span class=\"markdown prose dark:prose-invert contents\"><h1 id=\"astroai-starter-marimo\">AstroAI starter (marimo)</h1>\n<span class=\"paragraph\">Welcome. Marimo notebooks are plain <strong><code>.py</code> files</strong> \u2014 easy to git and review.</span>\n<h3 id=\"terminal-right-here\">Terminal (right here)</h3>\n<span class=\"paragraph\">Built-in shell: press <strong>Ctrl + backtick</strong>, or open the footer <strong>Developer</strong>\npanel (<strong>Ctrl/Cmd-J</strong>) \u2192 <strong>Terminal</strong>. Use it for <code>canfar lab clone</code>, <code>pixi install</code>,\n<code>canfar login</code>, <code>git</code>, \u2026 A separate <strong>terminal</strong> session also works if you prefer.</span>\n<h3 id=\"coming-from-jupyter\">Coming from Jupyter?</h3>\n<ul>\n<li><strong>No Run button</strong> \u2014 marimo is always running. Edit a cell and dependents update.</li>\n<li><strong><code>.py</code>, not <code>.ipynb</code></strong> \u2014 plain Python you can <code>git diff</code>.</li>\n<li><strong>Reactive</strong> \u2014 change a variable and every cell that reads it re-runs.</li>\n<li><strong>Files</strong> \u2014 use <strong>Session Files</strong> below, or <strong>File \u2192 Open</strong> (Cmd/Ctrl+O).\n  Symlinks <code>\ud83d\udcc1_scratch</code>, <code>\ud83d\udcc1_work</code>, <code>\ud83d\udcc1_arc</code> sit next to this notebook.</li>\n</ul>\n<h3 id=\"quick-rules\">Quick rules</h3>\n<ol>\n<li>Keep notebooks under <code>$WORK/notebooks</code> (this directory).</li>\n<li>Put big files on <code>$SCRATCH</code> or <code>/arc/projects</code> \u2014 never fill <code>/arc/home</code> with caches.</li>\n<li><code>$SCRATCH</code> is <strong>session-private</strong> \u2014 other sessions cannot see it; share via <code>/arc/projects</code> or home.</li>\n<li>Before the session ends, save your environment and copy results to <code>/arc/projects</code> or <code>vos:</code>.</li>\n</ol>\n<h3 id=\"open-an-existing-project\">Open an existing project</h3>\n<ol>\n<li>In the <strong>terminal</strong> (Ctrl + backtick): <code>canfar lab init mylab</code> or <code>canfar lab clone owner/repo</code>\n   (projects land under <code>$WORK</code>).</li>\n<li>Activate that project's env with <strong>Project environment</strong> below (or\n   <code>from canfar_marimo import use_project; use_project(\"\u2026\")</code>).</li>\n<li><strong>File \u2192 Open</strong> to edit notebooks inside the project folder.</li>\n</ol></span>"
+          }
+        }
+      ],
+      "console": []
+    },
+    {
+      "id": "vblA",
+      "code_hash": "324fa82bd717171b9b386dd73610356e",
+      "outputs": [
+        {
+          "type": "data",
+          "data": {
+            "text/markdown": "<span class=\"markdown prose dark:prose-invert contents\"><h3 id=\"session-status\">Session status</h3></span>"
+          }
+        }
+      ],
+      "console": []
+    },
+    {
+      "id": "bkHC",
+      "code_hash": "152435d683550c6a81bc399aecbb682a",
+      "outputs": [
+        {
+          "type": "error",
+          "ename": "PermissionError",
+          "evalue": "[Errno 13] Permission denied: '/tmp/snap-private-tmp/pyproject.toml'",
+          "traceback": [
+            "<span class=\"codehilite\"><div class=\"highlight\"><pre><span></span><span class=\"gt\">Traceback (most recent call last):</span>\n  File <span class=\"nb\">\"/tmp/marimo_347253/__marimo__cell_bkHC_.py\"</span>, line <span class=\"m\">69</span>, in <span class=\"n\">&lt;module&gt;</span>\n<span class=\"w\">    </span><span class=\"k\">if</span> <span class=\"nb\">any</span><span class=\"p\">((</span><span class=\"n\">child</span> <span class=\"o\">/</span> <span class=\"n\">m</span><span class=\"p\">)</span><span class=\"o\">.</span><span class=\"n\">exists</span><span class=\"p\">()</span> <span class=\"k\">for</span> <span class=\"n\">m</span> <span class=\"ow\">in</span> <span class=\"n\">markers</span><span class=\"p\">):</span>\n<span class=\"w\">       </span><span class=\"pm\">~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^</span>\n  File <span class=\"nb\">\"/tmp/marimo_347253/__marimo__cell_bkHC_.py\"</span>, line <span class=\"m\">69</span>, in <span class=\"n\">&lt;genexpr&gt;</span>\n<span class=\"w\">    </span><span class=\"k\">if</span> <span class=\"nb\">any</span><span class=\"p\">((</span><span class=\"n\">child</span> <span class=\"o\">/</span> <span class=\"n\">m</span><span class=\"p\">)</span><span class=\"o\">.</span><span class=\"n\">exists</span><span class=\"p\">()</span> <span class=\"k\">for</span> <span class=\"n\">m</span> <span class=\"ow\">in</span> <span class=\"n\">markers</span><span class=\"p\">):</span>\n<span class=\"w\">           </span><span class=\"pm\">~~~~~~~~~~~~~~~~~~^^</span>\n  File <span class=\"nb\">\"/home/ubuntu/.local/share/uv/python/cpython-3.13.15-linux-x86_64-gnu/lib/python3.13/pathlib/_abc.py\"</span>, line <span class=\"m\">450</span>, in <span class=\"n\">exists</span>\n<span class=\"w\">    </span><span class=\"bp\">self</span><span class=\"o\">.</span><span class=\"n\">stat</span><span class=\"p\">(</span><span class=\"n\">follow_symlinks</span><span class=\"o\">=</span><span class=\"n\">follow_symlinks</span><span class=\"p\">)</span>\n<span class=\"w\">    </span><span class=\"pm\">~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^</span>\n  File <span class=\"nb\">\"/home/ubuntu/.local/share/uv/python/cpython-3.13.15-linux-x86_64-gnu/lib/python3.13/pathlib/_local.py\"</span>, line <span class=\"m\">515</span>, in <span class=\"n\">stat</span>\n<span class=\"w\">    </span><span class=\"k\">return</span> <span class=\"n\">os</span><span class=\"o\">.</span><span class=\"n\">stat</span><span class=\"p\">(</span><span class=\"bp\">self</span><span class=\"p\">,</span> <span class=\"n\">follow_symlinks</span><span class=\"o\">=</span><span class=\"n\">follow_symlinks</span><span class=\"p\">)</span>\n<span class=\"w\">           </span><span class=\"pm\">~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^</span>\n<span class=\"gr\">PermissionError</span>: <span class=\"n\">[Errno 13] Permission denied: '/tmp/snap-private-tmp/pyproject.toml'</span>\n</pre></div>\n</span>"
+          ],
+          "code": "import json\nimport os\nimport pathlib\nimport shutil\nimport subprocess\n\ndef _lab_argv(*args: str) -> list[str]:\n    for name in (\"canfar-lab\",):\n        if shutil.which(name):\n            return [name, *args]\n    image = pathlib.Path(\"/opt/canfar/bin\")\n    for name in (\"canfar-lab\",):\n        path = image / name\n        if path.is_file():\n            return [str(path), *args]\n    return [\"canfar-lab\", *args]\n\nnotes: list[str] = []\n\n# Apply scratch-backed caches even if the session missed profile hooks.\ntry:\n    _out = subprocess.check_output(_lab_argv(\"env\", \"export\"), text=True)\n    for line in _out.splitlines():\n        if line.startswith(\"export \") and \"=\" in line:\n            body = line[len(\"export \") :]\n            k, _, v = body.partition(\"=\")\n            os.environ[k] = v.strip().strip(\"'\\\"\")\nexcept Exception as exc:  # noqa: BLE001 \u2014 show in notebook, don't crash\n    notes.append(f\"`env export` skipped: `{exc}`\")\n\nscratch = pathlib.Path(os.environ.get(\"SCRATCH\", \"\").strip() or \"/scratch\")\nwork = pathlib.Path(os.environ.get(\"WORK\", \"\").strip() or \"/scratch/src\")\n\nlines = [\n    f\"- **work** (`WORK`): `{work}`\",\n    f\"- **scratch**: `{scratch}` \"\n    f\"({'writable' if scratch.is_dir() and os.access(scratch, os.W_OK) else 'not writable'})\",\n    f\"- **home** (keep tiny): `{pathlib.Path.home()}`\",\n    f\"- **XDG_CACHE_HOME**: `{os.environ.get('XDG_CACHE_HOME', '(unset)')}`\",\n    f\"- **OpenRouter key**: \"\n    f\"{'set (`OPENROUTER_API_KEY` / `~/.canfar/lab/.env`)' if os.environ.get('OPENROUTER_API_KEY') or (pathlib.Path.home() / '.canfar' / 'lab' / '.env').is_file() else 'missing \u2014 once: `export OPENROUTER_API_KEY=\u2026` then `canfar lab agent setup marimo`'}\",\n]\n\n# Banner JSON shows session paths and save count.\ntry:\n    proc = subprocess.run(\n        _lab_argv(\"--json\"),\n        check=False,\n        capture_output=True,\n        text=True,\n    )\n    raw = (proc.stdout or \"\").strip()\n    if raw:\n        banner = json.loads(raw)\n        lines.append(f\"- **saves**: {banner.get('saves_count', '?')}\")\n    else:\n        err = (proc.stderr or \"\").strip() or f\"exit {proc.returncode}\"\n        lines.append(f\"- **canfar-lab**: no output (`{err}`)\")\nexcept Exception as exc:  # noqa: BLE001\n    lines.append(f\"- **canfar-lab**: skipped (`{exc}`)\")\n\n# Surface existing projects under the session work root.\nmarkers = (\"pyproject.toml\", \"pixi.toml\", \"environment.yml\", \".git\")\nfound: list[pathlib.Path] = []\nif work.is_dir():\n    for child in sorted(work.iterdir()):\n        if not child.is_dir() or child.name.startswith(\".\") or child.name == \"notebooks\":\n            continue\n        if any((child / m).exists() for m in markers):\n            found.append(child)\nif found:\n    lines.append(\"- **projects** (activate below / File \u2192 Open):\")\n    for p in found:\n        lines.append(f\"  - `{p}`\")\nelse:\n    lines.append(\n        \"- **projects**: none detected under work yet \u2014 \"\n        \"`canfar lab init mylab` or `canfar lab clone owner/repo` in the terminal (Ctrl + backtick)\"\n    )\n\nif notes:\n    lines.extend(f\"- {n}\" for n in notes)\n\nmo.md(\"\\n\".join(lines))"
+        }
+      ],
+      "console": [
+        {
+          "type": "stream",
+          "name": "stderr",
+          "text": "<span class=\"codehilite\"><div class=\"highlight\"><pre><span></span><span class=\"gt\">Traceback (most recent call last):</span>\n  File <span class=\"nb\">\"/tmp/marimo_347253/__marimo__cell_bkHC_.py\"</span>, line <span class=\"m\">69</span>, in <span class=\"n\">&lt;module&gt;</span>\n<span class=\"w\">    </span><span class=\"k\">if</span> <span class=\"nb\">any</span><span class=\"p\">((</span><span class=\"n\">child</span> <span class=\"o\">/</span> <span class=\"n\">m</span><span class=\"p\">)</span><span class=\"o\">.</span><span class=\"n\">exists</span><span class=\"p\">()</span> <span class=\"k\">for</span> <span class=\"n\">m</span> <span class=\"ow\">in</span> <span class=\"n\">markers</span><span class=\"p\">):</span>\n<span class=\"w\">       </span><span class=\"pm\">~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^</span>\n  File <span class=\"nb\">\"/tmp/marimo_347253/__marimo__cell_bkHC_.py\"</span>, line <span class=\"m\">69</span>, in <span class=\"n\">&lt;genexpr&gt;</span>\n<span class=\"w\">    </span><span class=\"k\">if</span> <span class=\"nb\">any</span><span class=\"p\">((</span><span class=\"n\">child</span> <span class=\"o\">/</span> <span class=\"n\">m</span><span class=\"p\">)</span><span class=\"o\">.</span><span class=\"n\">exists</span><span class=\"p\">()</span> <span class=\"k\">for</span> <span class=\"n\">m</span> <span class=\"ow\">in</span> <span class=\"n\">markers</span><span class=\"p\">):</span>\n<span class=\"w\">           </span><span class=\"pm\">~~~~~~~~~~~~~~~~~~^^</span>\n  File <span class=\"nb\">\"/home/ubuntu/.local/share/uv/python/cpython-3.13.15-linux-x86_64-gnu/lib/python3.13/pathlib/_abc.py\"</span>, line <span class=\"m\">450</span>, in <span class=\"n\">exists</span>\n<span class=\"w\">    </span><span class=\"bp\">self</span><span class=\"o\">.</span><span class=\"n\">stat</span><span class=\"p\">(</span><span class=\"n\">follow_symlinks</span><span class=\"o\">=</span><span class=\"n\">follow_symlinks</span><span class=\"p\">)</span>\n<span class=\"w\">    </span><span class=\"pm\">~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^</span>\n  File <span class=\"nb\">\"/home/ubuntu/.local/share/uv/python/cpython-3.13.15-linux-x86_64-gnu/lib/python3.13/pathlib/_local.py\"</span>, line <span class=\"m\">515</span>, in <span class=\"n\">stat</span>\n<span class=\"w\">    </span><span class=\"k\">return</span> <span class=\"n\">os</span><span class=\"o\">.</span><span class=\"n\">stat</span><span class=\"p\">(</span><span class=\"bp\">self</span><span class=\"p\">,</span> <span class=\"n\">follow_symlinks</span><span class=\"o\">=</span><span class=\"n\">follow_symlinks</span><span class=\"p\">)</span>\n<span class=\"w\">           </span><span class=\"pm\">~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^</span>\n<span class=\"gr\">PermissionError</span>: <span class=\"n\">[Errno 13] Permission denied: '/tmp/snap-private-tmp/pyproject.toml'</span>\n</pre></div>\n</span>",
+          "mimetype": "application/vnd.marimo+traceback",
+          "code": "import json\nimport os\nimport pathlib\nimport shutil\nimport subprocess\n\ndef _lab_argv(*args: str) -> list[str]:\n    for name in (\"canfar-lab\",):\n        if shutil.which(name):\n            return [name, *args]\n    image = pathlib.Path(\"/opt/canfar/bin\")\n    for name in (\"canfar-lab\",):\n        path = image / name\n        if path.is_file():\n            return [str(path), *args]\n    return [\"canfar-lab\", *args]\n\nnotes: list[str] = []\n\n# Apply scratch-backed caches even if the session missed profile hooks.\ntry:\n    _out = subprocess.check_output(_lab_argv(\"env\", \"export\"), text=True)\n    for line in _out.splitlines():\n        if line.startswith(\"export \") and \"=\" in line:\n            body = line[len(\"export \") :]\n            k, _, v = body.partition(\"=\")\n            os.environ[k] = v.strip().strip(\"'\\\"\")\nexcept Exception as exc:  # noqa: BLE001 \u2014 show in notebook, don't crash\n    notes.append(f\"`env export` skipped: `{exc}`\")\n\nscratch = pathlib.Path(os.environ.get(\"SCRATCH\", \"\").strip() or \"/scratch\")\nwork = pathlib.Path(os.environ.get(\"WORK\", \"\").strip() or \"/scratch/src\")\n\nlines = [\n    f\"- **work** (`WORK`): `{work}`\",\n    f\"- **scratch**: `{scratch}` \"\n    f\"({'writable' if scratch.is_dir() and os.access(scratch, os.W_OK) else 'not writable'})\",\n    f\"- **home** (keep tiny): `{pathlib.Path.home()}`\",\n    f\"- **XDG_CACHE_HOME**: `{os.environ.get('XDG_CACHE_HOME', '(unset)')}`\",\n    f\"- **OpenRouter key**: \"\n    f\"{'set (`OPENROUTER_API_KEY` / `~/.canfar/lab/.env`)' if os.environ.get('OPENROUTER_API_KEY') or (pathlib.Path.home() / '.canfar' / 'lab' / '.env').is_file() else 'missing \u2014 once: `export OPENROUTER_API_KEY=\u2026` then `canfar lab agent setup marimo`'}\",\n]\n\n# Banner JSON shows session paths and save count.\ntry:\n    proc = subprocess.run(\n        _lab_argv(\"--json\"),\n        check=False,\n        capture_output=True,\n        text=True,\n    )\n    raw = (proc.stdout or \"\").strip()\n    if raw:\n        banner = json.loads(raw)\n        lines.append(f\"- **saves**: {banner.get('saves_count', '?')}\")\n    else:\n        err = (proc.stderr or \"\").strip() or f\"exit {proc.returncode}\"\n        lines.append(f\"- **canfar-lab**: no output (`{err}`)\")\nexcept Exception as exc:  # noqa: BLE001\n    lines.append(f\"- **canfar-lab**: skipped (`{exc}`)\")\n\n# Surface existing projects under the session work root.\nmarkers = (\"pyproject.toml\", \"pixi.toml\", \"environment.yml\", \".git\")\nfound: list[pathlib.Path] = []\nif work.is_dir():\n    for child in sorted(work.iterdir()):\n        if not child.is_dir() or child.name.startswith(\".\") or child.name == \"notebooks\":\n            continue\n        if any((child / m).exists() for m in markers):\n            found.append(child)\nif found:\n    lines.append(\"- **projects** (activate below / File \u2192 Open):\")\n    for p in found:\n        lines.append(f\"  - `{p}`\")\nelse:\n    lines.append(\n        \"- **projects**: none detected under work yet \u2014 \"\n        \"`canfar lab init mylab` or `canfar lab clone owner/repo` in the terminal (Ctrl + backtick)\"\n    )\n\nif notes:\n    lines.extend(f\"- {n}\" for n in notes)\n\nmo.md(\"\\n\".join(lines))"
+        }
+      ]
+    },
+    {
+      "id": "lEQa",
+      "code_hash": "3f0e236a8fa722fc3f490a1dfba5165d",
+      "outputs": [
+        {
+          "type": "data",
+          "data": {
+            "text/markdown": "<span class=\"markdown prose dark:prose-invert contents\"><h3 id=\"project-environment\">Project environment</h3>\n<span class=\"paragraph\">Marimo has no Jupyter kernels \u2014 activate a cloned project's <code>.pixi</code> / <code>.venv</code>\nhere so notebook imports use that stack.</span>\n<span class=\"paragraph\"><strong>Packages sidebar:</strong> after Activate, installs go via <strong>pixi</strong> / <strong>uv</strong> into\nthat project. Bare <code>pip</code> into the image Python fails (no root on CANFAR).</span></span>"
+          }
+        }
+      ],
+      "console": []
+    },
+    {
+      "id": "PKri",
+      "code_hash": "f49b5a9034e395b118aec2efd0ce4f03",
+      "outputs": [
+        {
+          "type": "data",
+          "data": {
+            "text/markdown": "<span class=\"markdown prose dark:prose-invert contents\"><span class=\"paragraph\"><code>canfar_marimo</code> missing (expected in the Docker image). In the terminal: <code>cd $WORK/&lt;project&gt; &amp;&amp; pixi shell</code> then restart marimo, or <code>from canfar_marimo import use_project</code> once the image is current.</span></span>"
+          }
+        }
+      ],
+      "console": []
+    },
+    {
+      "id": "Xref",
+      "code_hash": "d1b72d3a1338b8e9e806231f9e982a19",
+      "outputs": [
+        {
+          "type": "data",
+          "data": {
+            "text/markdown": "<span class=\"markdown prose dark:prose-invert contents\"></span>"
+          }
+        }
+      ],
+      "console": []
+    },
+    {
+      "id": "SFPL",
+      "code_hash": "e5eaa23e4a841970167fdaadc2331d14",
+      "outputs": [
+        {
+          "type": "data",
+          "data": {
+            "text/markdown": "<span class=\"markdown prose dark:prose-invert contents\"></span>"
+          }
+        }
+      ],
+      "console": []
+    },
+    {
+      "id": "BYtC",
+      "code_hash": "99b727351ac8e7870c86f40f35823f21",
+      "outputs": [
+        {
+          "type": "data",
+          "data": {
+            "text/markdown": "<span class=\"markdown prose dark:prose-invert contents\"></span>"
+          }
+        }
+      ],
+      "console": []
+    },
+    {
+      "id": "RGSE",
+      "code_hash": "d5ad8a828bead9ca7d7058cb3dd90769",
+      "outputs": [
+        {
+          "type": "data",
+          "data": {
+            "text/markdown": "<span class=\"markdown prose dark:prose-invert contents\"><h3 id=\"session-files\">Session Files</h3></span>"
+          }
+        }
+      ],
+      "console": []
+    },
+    {
+      "id": "Kclp",
+      "code_hash": "43c4d2fbf43be8ab540665b8e4e08356",
+      "outputs": [
+        {
+          "type": "error",
+          "ename": "ValueError",
+          "evalue": "Initial path /scratch is not a directory.",
+          "traceback": [
+            "<span class=\"codehilite\"><div class=\"highlight\"><pre><span></span><span class=\"gt\">Traceback (most recent call last):</span>\n  File <span class=\"nb\">\"/tmp/marimo_347253/__marimo__cell_Kclp_.py\"</span>, line <span class=\"m\">2</span>, in <span class=\"n\">&lt;module&gt;</span>\n<span class=\"w\">    </span><span class=\"kn\">from</span><span class=\"w\"> </span><span class=\"nn\">canfar_marimo</span><span class=\"w\"> </span><span class=\"kn\">import</span> <span class=\"n\">file_browser</span>  <span class=\"c1\"># type: ignore</span>\n<span class=\"w\">    </span><span class=\"pm\">^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^</span>\n<span class=\"gr\">ModuleNotFoundError</span>: <span class=\"n\">No module named 'canfar_marimo'</span>\n\n<span class=\"gt\">During handling of the above exception, another exception occurred:</span>\n\n<span class=\"gt\">Traceback (most recent call last):</span>\n  File <span class=\"nb\">\"/tmp/marimo_347253/__marimo__cell_Kclp_.py\"</span>, line <span class=\"m\">6</span>, in <span class=\"n\">&lt;module&gt;</span>\n<span class=\"w\">    </span><span class=\"n\">fb</span> <span class=\"o\">=</span> <span class=\"n\">mo</span><span class=\"o\">.</span><span class=\"n\">ui</span><span class=\"o\">.</span><span class=\"n\">file_browser</span><span class=\"p\">(</span>\n<span class=\"w\">    </span>    <span class=\"n\">initial_path</span><span class=\"o\">=</span><span class=\"s2\">\"/scratch\"</span><span class=\"p\">,</span>\n<span class=\"w\">    </span>    <span class=\"n\">restrict_navigation</span><span class=\"o\">=</span><span class=\"kc\">False</span><span class=\"p\">,</span>\n<span class=\"w\">    </span>    <span class=\"n\">label</span><span class=\"o\">=</span><span class=\"s2\">\"Browse session storage\"</span><span class=\"p\">,</span>\n<span class=\"w\">    </span><span class=\"p\">)</span>\n  File <span class=\"nb\">\"/home/ubuntu/.cache/uv/archive-v0/wrPCYr99P0kb7J8Z/lib/python3.13/site-packages/marimo/_plugins/ui/_impl/file_browser.py\"</span>, line <span class=\"m\">387</span>, in <span class=\"n\">__init__</span>\n<span class=\"w\">    </span><span class=\"k\">raise</span> <span class=\"ne\">ValueError</span><span class=\"p\">(</span>\n<span class=\"w\">    </span>    <span class=\"sa\">f</span><span class=\"s2\">\"Initial path </span><span class=\"si\">{</span><span class=\"n\">initial_path</span><span class=\"si\">}</span><span class=\"s2\"> is not a directory.\"</span>\n<span class=\"w\">    </span><span class=\"p\">)</span>\n<span class=\"gr\">ValueError</span>: <span class=\"n\">Initial path /scratch is not a directory.</span>\n</pre></div>\n</span>"
+          ],
+          "code": "try:\n    from canfar_marimo import file_browser  # type: ignore\n\n    fb = file_browser()\nexcept ImportError:\n    fb = mo.ui.file_browser(\n        initial_path=\"/scratch\",\n        restrict_navigation=False,\n        label=\"Browse session storage\",\n    )\nfb"
+        }
+      ],
+      "console": [
+        {
+          "type": "stream",
+          "name": "stderr",
+          "text": "<span class=\"codehilite\"><div class=\"highlight\"><pre><span></span><span class=\"gt\">Traceback (most recent call last):</span>\n  File <span class=\"nb\">\"/tmp/marimo_347253/__marimo__cell_Kclp_.py\"</span>, line <span class=\"m\">2</span>, in <span class=\"n\">&lt;module&gt;</span>\n<span class=\"w\">    </span><span class=\"kn\">from</span><span class=\"w\"> </span><span class=\"nn\">canfar_marimo</span><span class=\"w\"> </span><span class=\"kn\">import</span> <span class=\"n\">file_browser</span>  <span class=\"c1\"># type: ignore</span>\n<span class=\"w\">    </span><span class=\"pm\">^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^</span>\n<span class=\"gr\">ModuleNotFoundError</span>: <span class=\"n\">No module named 'canfar_marimo'</span>\n\n<span class=\"gt\">During handling of the above exception, another exception occurred:</span>\n\n<span class=\"gt\">Traceback (most recent call last):</span>\n  File <span class=\"nb\">\"/tmp/marimo_347253/__marimo__cell_Kclp_.py\"</span>, line <span class=\"m\">6</span>, in <span class=\"n\">&lt;module&gt;</span>\n<span class=\"w\">    </span><span class=\"n\">fb</span> <span class=\"o\">=</span> <span class=\"n\">mo</span><span class=\"o\">.</span><span class=\"n\">ui</span><span class=\"o\">.</span><span class=\"n\">file_browser</span><span class=\"p\">(</span>\n<span class=\"w\">    </span>    <span class=\"n\">initial_path</span><span class=\"o\">=</span><span class=\"s2\">\"/scratch\"</span><span class=\"p\">,</span>\n<span class=\"w\">    </span>    <span class=\"n\">restrict_navigation</span><span class=\"o\">=</span><span class=\"kc\">False</span><span class=\"p\">,</span>\n<span class=\"w\">    </span>    <span class=\"n\">label</span><span class=\"o\">=</span><span class=\"s2\">\"Browse session storage\"</span><span class=\"p\">,</span>\n<span class=\"w\">    </span><span class=\"p\">)</span>\n  File <span class=\"nb\">\"/home/ubuntu/.cache/uv/archive-v0/wrPCYr99P0kb7J8Z/lib/python3.13/site-packages/marimo/_plugins/ui/_impl/file_browser.py\"</span>, line <span class=\"m\">387</span>, in <span class=\"n\">__init__</span>\n<span class=\"w\">    </span><span class=\"k\">raise</span> <span class=\"ne\">ValueError</span><span class=\"p\">(</span>\n<span class=\"w\">    </span>    <span class=\"sa\">f</span><span class=\"s2\">\"Initial path </span><span class=\"si\">{</span><span class=\"n\">initial_path</span><span class=\"si\">}</span><span class=\"s2\"> is not a directory.\"</span>\n<span class=\"w\">    </span><span class=\"p\">)</span>\n<span class=\"gr\">ValueError</span>: <span class=\"n\">Initial path /scratch is not a directory.</span>\n</pre></div>\n</span>",
+          "mimetype": "application/vnd.marimo+traceback",
+          "code": "try:\n    from canfar_marimo import file_browser  # type: ignore\n\n    fb = file_browser()\nexcept ImportError:\n    fb = mo.ui.file_browser(\n        initial_path=\"/scratch\",\n        restrict_navigation=False,\n        label=\"Browse session storage\",\n    )\nfb"
+        }
+      ]
+    },
+    {
+      "id": "emfo",
+      "code_hash": "cf536927baed71141d3e991026ca21ad",
+      "outputs": [
+        {
+          "type": "error",
+          "ename": "Ancestor raised",
+          "evalue": "An ancestor raised an exception (ValueError): ",
+          "traceback": [],
+          "code": "try:\n    from canfar_marimo import file_browser_tips as _fb_tips  # type: ignore\nexcept ImportError:\n\n    def _fb_tips():\n        return mo.md(\n            \"\"\"\n**Tip:** Navigate to:\n\n- `/scratch` \u2014 fast session SSD for data and caches\n- `/arc/home/<you>` \u2014 persistent home (config, credentials)\n- `/arc/projects/<group>` \u2014 persistent shared datasets\n- `$WORK` \u2014 session code workspace (`/scratch/src` on CANFAR)\n\nSelected paths from the browser appear here.\n\"\"\"\n        )\n\npaths = fb.value\nif not paths:\n    _out = _fb_tips()\nelse:\n    selected = \"\\n\".join(f\"- `{p}`\" for p in paths)\n    _out = mo.md(f\"**Selected:**\\n{selected}\")\n_out"
+        }
+      ],
+      "console": []
+    },
+    {
+      "id": "Hstk",
+      "code_hash": "b2959753ad11cbc94cf3b673797d79a2",
+      "outputs": [
+        {
+          "type": "data",
+          "data": {
+            "text/markdown": "<span class=\"markdown prose dark:prose-invert contents\"><h3 id=\"canfar-vault-vospace\">CANFAR Vault (VOSpace)</h3>\n<span class=\"paragraph\">Authenticate first: <code>canfar login</code> in the terminal (<strong>Ctrl + backtick</strong>), then list or\ndownload below. Shell alternatives: <code>vls</code> / <code>vcp</code>.</span>\n<span class=\"paragraph\">(Marimo <strong>Remote Storage</strong> for Vault waits on a PyPI <code>canfar</code> release with\n<code>vosfs</code> / fsspec.)</span></span>"
+          }
+        }
+      ],
+      "console": []
+    },
+    {
+      "id": "nWHF",
+      "code_hash": "0ed385e7e4eba2792933ba456b31d3ea",
+      "outputs": [
+        {
+          "type": "data",
+          "data": {
+            "text/markdown": "<span class=\"markdown prose dark:prose-invert contents\"><span class=\"paragraph\"><code>canfar_marimo</code> is not available (expected inside the Docker image).\nUse <code>vls</code> / <code>vcp</code> in the terminal for VOSpace access.</span></span>"
+          }
+        }
+      ],
+      "console": []
+    },
+    {
+      "id": "iLit",
+      "code_hash": "091f1fe32feda35a8deaf9be21f8f1cf",
+      "outputs": [
+        {
+          "type": "data",
+          "data": {
+            "text/markdown": "<span class=\"markdown prose dark:prose-invert contents\"></span>"
+          }
+        }
+      ],
+      "console": []
+    },
+    {
+      "id": "ZHCJ",
+      "code_hash": "54db7c5bb3169d6523df920f1f1b5112",
+      "outputs": [
+        {
+          "type": "data",
+          "data": {
+            "text/markdown": "<span class=\"markdown prose dark:prose-invert contents\"><h3 id=\"canfar-lab-terminal\">canfar lab (terminal)</h3>\n<span class=\"paragraph\">Read-only checks run in <strong>Session status</strong> above. Mutating work stays in the\n<strong>built-in terminal</strong> (Ctrl + backtick):</span>\n<span class=\"paragraph\"><strong>First session / new project</strong></span>\n<div class=\"language-bash codehilite\"><pre><span></span><code>canfar<span class=\"w\"> </span>lab<span class=\"w\"> </span>init<span class=\"w\"> </span>mylab<span class=\"w\">              </span><span class=\"c1\"># pixi (recommended)</span>\ncanfar<span class=\"w\"> </span>lab<span class=\"w\"> </span>init<span class=\"w\"> </span>mylab<span class=\"w\"> </span>--uv\ncanfar<span class=\"w\"> </span>lab<span class=\"w\"> </span>clone<span class=\"w\"> </span>owner/repo\ncanfar<span class=\"w\"> </span>lab<span class=\"w\"> </span>clone<span class=\"w\"> </span>owner/repo<span class=\"w\"> </span>--from-env\n</code></pre></div>\n<span class=\"paragraph\"><strong>Persist before logout</strong></span>\n<div class=\"language-bash codehilite\"><pre><span></span><code>canfar<span class=\"w\"> </span>lab<span class=\"w\"> </span>save\n<span class=\"c1\"># copy results to /arc/projects or vos: with canfar data / vcp</span>\n</code></pre></div>\n<span class=\"paragraph\"><strong>AI agents</strong> (one OpenRouter key on <code>/arc/home</code>)</span>\n<div class=\"language-bash codehilite\"><pre><span></span><code><span class=\"c1\"># once per user \u2014 stores key in ~/.canfar/lab/.env for marimo + agents</span>\n<span class=\"nb\">export</span><span class=\"w\"> </span><span class=\"nv\">OPENROUTER_API_KEY</span><span class=\"o\">=</span>sk-or-v1-\u2026\ncanfar<span class=\"w\"> </span>lab<span class=\"w\"> </span>agent<span class=\"w\"> </span>setup<span class=\"w\">             </span><span class=\"c1\"># seeds marimo AI + agent configs</span>\ncanfar<span class=\"w\"> </span>lab<span class=\"w\"> </span>agent<span class=\"w\"> </span>install<span class=\"w\"> </span>kilo<span class=\"w\">      </span><span class=\"c1\"># or goose, claude, opencode, codex, qoder</span>\ncanfar<span class=\"w\"> </span>lab<span class=\"w\"> </span>agent<span class=\"w\"> </span>update\n</code></pre></div>\n<span class=\"paragraph\">Full reference: <code>canfar lab --help</code> \u00b7 <a href=\"https://github.com/astroai/canfar-lab\" rel=\"noopener noreferrer\" target=\"_blank\">astroai docs</a></span></span>"
+          }
+        }
+      ],
+      "console": []
+    },
+    {
+      "id": "ROlb",
+      "code_hash": "28029c104b68bc46b100fa7883c885f5",
+      "outputs": [
+        {
+          "type": "data",
+          "data": {
+            "text/markdown": "<span class=\"markdown prose dark:prose-invert contents\"><h3 id=\"marimo-ai-assistant\">Marimo AI Assistant</h3>\n<span class=\"paragraph\">Toolbar <strong>AI</strong> (or Cmd/Ctrl+Shift+E to refactor the current cell). Uses\n<strong>OpenRouter</strong>, same key as <code>astroai</code> agents (<code>~/.canfar/lab/.env</code> \u2192\n<code>OPENROUTER_API_KEY</code>). You should not need to paste the key again into marimo.</span>\n<ol>\n<li>Once: <code>export OPENROUTER_API_KEY=\u2026</code> then <code>canfar lab agent setup</code> (or <code>\u2026 marimo</code>).</li>\n<li>Open the AI sidebar; chat, agent mode, or generate cells from a prompt.</li>\n<li>Pass in-memory values with <code>@variable_name</code>. Models: <code>~/.marimo.toml</code>.</li>\n</ol></span>"
+          }
+        }
+      ],
+      "console": []
+    },
+    {
+      "id": "qnkX",
+      "code_hash": "e9997a81829d6e45ad07182be28af3b3",
+      "outputs": [
+        {
+          "type": "data",
+          "data": {
+            "text/markdown": "<span class=\"markdown prose dark:prose-invert contents\"><h2 id=\"next-steps\">Next steps</h2>\n<ul>\n<li>Install packages into a <strong>project</strong> (<code>canfar lab init mylab</code>), not <code>$HOME</code>.</li>\n<li>Activate that env with <strong>Project environment</strong> above.</li>\n<li>Or use a short-lived venv under <code>/scratch</code> if you must.</li>\n</ul></span>"
+          }
+        }
+      ],
+      "console": []
+    }
+  ]
+}

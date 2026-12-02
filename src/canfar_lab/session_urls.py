@@ -15,14 +15,22 @@ DEFAULT_HOST = "workloads.canfar.net"
 
 
 def active_server() -> str | None:
-    """The configured canfar server (``canfar.net``, SRCNet, …), if any."""
+    """URL of the active canfar server (``https://ws-uv.canfar.net/skaha``, …), if any.
+
+    ``active.server`` is a server *name* (``canfar``); its URL lives in
+    ``servers[name].url``. A bare name is never a host.
+    """
     override = os.environ.get("CANFAR_LAB_SERVER", "").strip()
     if override:
         return override
     try:
         from canfar.models.config import Configuration
 
-        return Configuration().active.server or None
+        config = Configuration()
+        name = config.active.server
+        server = config.servers.get(name) if name else None
+        url = getattr(server, "url", None) if server is not None else None
+        return str(url) if url else None
     except Exception:  # noqa: BLE001 — desk must render without the client
         return None
 
@@ -31,7 +39,9 @@ def workloads_host(server: str | None) -> str:
     """Map a server name to the session/web host."""
     if not server:
         return DEFAULT_HOST
-    host = server.split("//")[-1].strip("/")
+    host = server.split("//")[-1].split("/", 1)[0].strip()
+    if "." not in host:  # a server name such as "canfar", not a host
+        return DEFAULT_HOST
     if host.startswith("workloads."):
         return host
     if "canfar.net" in host:

@@ -282,7 +282,7 @@ Ports view, open `…/proxy/3080/`.
 
 ## canfar-lab integration (canonical entrypoint)
 
-This bench now ships inside `canfar-lab` (`canfar-lab studio review --help`): one install
+This bench now ships inside `canfar-lab` (`canfar lab studio review --help`): one install
 (`pip install canfar-lab`) provisions
 the preset, skill, and credentials on laptop, any contributed session, marimo,
 or plain CLI. `~/dsh` remains the dev source; the pip package carries a

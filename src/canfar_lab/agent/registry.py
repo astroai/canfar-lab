@@ -39,6 +39,7 @@ from canfar_lab.agent.registry_store import (
     list_registry_agents,
     load_registry,
     registry_ids,
+    resolve_agent_id,
 )
 
 __all__ = [
@@ -66,6 +67,7 @@ __all__ = [
     "registry_verify_issues",
     "remove_registry_agent",
     "resolve_agent_binary",
+    "resolve_agent_id",
     "setup_registry_agent",
     "tool_on_path",
     "update_registry_agent",

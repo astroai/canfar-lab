@@ -10,6 +10,9 @@ tags:
 install:
   method: npm
   source: "@earendil-works/pi-coding-agent@latest"
+  # npm >= 11.21 skips unlisted install scripts (prebuilt binaries, native modules).
+  allow_scripts:
+  - 'protobufjs'
 config:
   path: "~/.pi/agent/settings.json"
   format: json

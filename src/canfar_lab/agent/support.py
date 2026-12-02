@@ -108,13 +108,6 @@ class SupportCatalog:
             found.setdefault(router.key, router.id)
         return found
 
-    def key_to_dsh_route(self) -> dict[str, str]:
-        """``KEY → dsh provider id``. The first router for a shared key wins."""
-        found: dict[str, str] = {}
-        for router in self.routers:
-            found.setdefault(router.key, router.provider_id)
-        return found
-
     def unserviceable_routes(self) -> tuple[Router, ...]:
         """Hand-declared routes missing the fields dsh requires."""
         return tuple(r for r in self.routers if not r.serviceable())

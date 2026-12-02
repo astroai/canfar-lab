@@ -5,7 +5,8 @@ Settings persist in ``~/.canfar/lab/workspace.json`` (0600)::
     {"code_dir": {"mode": "scratch" | "home" | "custom", "path": "/abs/path"},
      "cache_dir": null | "/abs/path",
      "autosave": {"enabled": true, "interval_min": 30, "keep": 5},
-     "restore_at_start": "latest" | "ask" | "never"}
+     "restore_at_start": "latest" | "ask" | "never",
+     "snapshot_dir": null | "/abs/path"}
 
 * ``scratch`` → ``$SCRATCH/src``: fast, wiped with the session; snapshots to
   ``/arc`` (automatic ones every ``interval_min`` and at shutdown) bring it back.
@@ -21,6 +22,7 @@ caller keeps its historical default.
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import shutil
@@ -71,6 +73,8 @@ class WorkspaceSettings:
     cache_dir: str | None = None
     autosave: Autosave = field(default_factory=Autosave)
     restore_at_start: str = "latest"
+    #: Where session snapshots go (None: ``~/.canfar/lab/snapshots``).
+    snapshot_dir: str | None = None
     configured: bool = False  # False: no settings file yet (defaults apply)
 
     def to_dict(self) -> dict[str, Any]:
@@ -79,6 +83,7 @@ class WorkspaceSettings:
             "cache_dir": self.cache_dir,
             "autosave": asdict(self.autosave),
             "restore_at_start": self.restore_at_start,
+            "snapshot_dir": self.snapshot_dir,
         }
 
 
@@ -121,6 +126,7 @@ def load(home: Path | None = None) -> WorkspaceSettings:
     auto: dict[str, Any] = raw["autosave"] if isinstance(raw.get("autosave"), dict) else {}
     restore = str(raw.get("restore_at_start") or "")
     cache = str(raw["cache_dir"]) if isinstance(raw.get("cache_dir"), str) else None
+    snaps = str(raw["snapshot_dir"]) if isinstance(raw.get("snapshot_dir"), str) else None
     return WorkspaceSettings(
         mode="scratch" if mode == "custom" and not custom else mode,
         path=custom if mode == "custom" else None,
@@ -131,6 +137,7 @@ def load(home: Path | None = None) -> WorkspaceSettings:
             keep=_int(auto.get("keep"), 5, 1, 50),
         ),
         restore_at_start=restore if restore in RESTORE_CHOICES else "latest",
+        snapshot_dir=snaps or None,
         configured=True,
     )
 
@@ -322,7 +329,14 @@ def describe(home: Path | None = None) -> dict[str, Any]:
         "cache_default": base is None,
         "scratch": str(scratch) if scratch else None,
         "privacy": privacy(current) if current.exists() and on_arc(current) else None,
+        "snapshot_path": str(_snapshot_root()),
     }
+
+
+def _snapshot_root() -> Path:
+    from canfar_lab.session.snapshots import snapshot_root
+
+    return snapshot_root()
 
 
 def live_code_dir() -> str:
@@ -372,6 +386,8 @@ def set_options(
     restore_at_start: str | None = None,
     cache_dir: str | None = None,
     reset_cache_dir: bool = False,
+    snapshot_dir: str | None = None,
+    reset_snapshot_dir: bool = False,
     home: Path | None = None,
 ) -> dict[str, Any]:
     home = home or Path.home()
@@ -392,6 +408,17 @@ def set_options(
         target = validate_cache_dir(Path(cache_dir).expanduser(), home)
         target.mkdir(parents=True, exist_ok=True)
         settings.cache_dir = str(target)
+    if reset_snapshot_dir:
+        settings.snapshot_dir = None
+    elif snapshot_dir is not None:
+        target = _check_dir(Path(snapshot_dir).expanduser(), home=home, what="snapshot folder")
+        if is_ephemeral(target):
+            raise LabError(
+                "Snapshots on $SCRATCH are wiped with the session.",
+                hint="Pick a folder under /arc/projects, or reset to your home.",
+            )
+        target.mkdir(parents=True, exist_ok=True)
+        settings.snapshot_dir = str(target)
     save(settings, home)
     return {"ok": True, **describe(home)}
 
@@ -460,7 +487,11 @@ def make_private(path: Path) -> dict[str, Any]:
         raise LabError(f"{path} belongs to someone else; ask its owner.")
     os.chmod(path, 0o700)
     if shutil.which("setfacl"):
-        subprocess.run(["setfacl", "-b", str(path)], capture_output=True, timeout=10, check=False)
+        # Best effort: the chmod above already made it owner-only.
+        with contextlib.suppress(OSError, subprocess.TimeoutExpired):
+            subprocess.run(
+                ["setfacl", "-b", str(path)], capture_output=True, timeout=10, check=False
+            )
     return {"ok": True, "path": str(path), **privacy(path)}
 
 

@@ -186,7 +186,7 @@
     <button role="tab" id="tab-cluster" aria-controls="panel-cluster" data-tab="cluster" aria-selected="false">Cluster</button>
   </nav>
 
-  <section id="panel-agents" data-panel="agents" role="tabpanel" aria-labelledby="tab-agents">
+  <section id="panel-agents" data-panel="agents" role="tabpanel" aria-labelledby="tab-agents" hidden>
     <p class="intro">Coding agents for the Terminal tab. They install on <code>$SCRATCH</code> (wiped at
       session end); the ones you installed come back at the latest version each session. Logins and settings
       stay in your home.</p>
@@ -234,7 +234,7 @@
     <div id="projects"></div>
     <div class="save-bar">
       <input type="text" id="snap-name" placeholder="Snapshot name (optional)" aria-label="Snapshot name">
-      <label class="check"><input type="checkbox" id="snap-dsh" checked> Chat history</label>
+      <label class="check"><input type="checkbox" id="snap-dsh" checked> Chats</label>
       <label class="check" title="Usually recreated with pixi install / uv sync; including them makes snapshots much larger">
         <input type="checkbox" id="snap-envs"> .pixi / .venv</label>
       <span class="grow"></span>
@@ -354,10 +354,15 @@ async function run(op, data = {}) {
       include_dsh: $("#snap-dsh").checked, include_envs: $("#snap-envs").checked });
     else if (op === "restore_snapshot") reply = await api("POST", `snapshots/${encodeURIComponent(data.name)}/restore`,
       { overwrite: !!data.overwrite });
+    // ---- resume (session snapshots) ----
+    else if (op === "resume") reply = await api("POST", "session/resume", { name: data.name, install_envs: true });
+    else if (op === "start_fresh") { await api("POST", "session/fresh"); toast("Starting fresh. Your snapshots stay in the Code tab."); }
     else if (op === "delete_snapshot") {
       if (!confirm(`Delete snapshot “${data.name}” from /arc? This cannot be undone.`)) return;
       await api("DELETE", `snapshots/${encodeURIComponent(data.name)}`); toast("Snapshot deleted."); return refresh();
     }
+    else if (op === "local_model" || op === "local_model_off")
+      reply = await api("POST", `model/${op === "local_model" ? "local" : "provider"}`);
     else if (op === "cluster_start" || op === "cluster_stop") reply = await api("POST", `cluster/${op.slice(8)}`);
     else if (op === "restart_tools") {
       await api("POST", "workspace/restart");
@@ -503,11 +508,11 @@ function renderKeys(keys) {
       <div class="item-head"><span class="name">${esc(k.label)}</span>
         ${k.present ? '<span class="pill ok">Set</span>' : '<span class="pill">Not set</span>'}
         <form class="key-form" data-key="${esc(k.key)}">
-          <input type="password" autocomplete="off" placeholder="${k.present ? "Paste a new key to replace" : "Paste key"}" aria-label="${esc(k.key)}">
+          <input type="password" autocomplete="off" placeholder="${k.present ? "Paste a new key to replace" : "Paste key"}" aria-label="${esc(k.label)} key (${esc(k.key)})">
           <button class="primary" type="submit">Save</button>
           ${k.present ? `<button class="link danger" type="button" data-clear="${esc(k.key)}">Clear</button>` : ""}
         </form></div>
-      <div class="muted small"><code>${esc(k.key)}</code> · used by ${esc(k.used_by.join(", "))}${k.signup_url ? ` · <a href="${esc(k.signup_url)}" target="_blank" rel="noopener">get a key ↗</a>` : ""}${k.sources.includes("environment") ? " · also set in the environment" : ""}</div>
+      <div class="muted small"><code>${esc(k.key)}</code> · used by ${esc(k.used_by.join(", "))}${safeUrl(k.signup_url) ? ` · <a href="${esc(safeUrl(k.signup_url))}" target="_blank" rel="noopener">get a key ↗</a>` : ""}${k.sources.includes("environment") ? " · also set in the environment" : ""}</div>
     </div>`).join("");
 }
 
@@ -557,15 +562,19 @@ function renderCode(st, busy) {
     : `<div class="empty">Nothing in <code>${src}</code> yet. In the Terminal tab, run
        <code class="copy" tabindex="0" role="button" title="Click to copy">canfar lab clone OWNER/REPO</code> or
        <code class="copy" tabindex="0" role="button" title="Click to copy">canfar lab init NAME</code>.</div>`;
-  $$('[data-op="save_snapshot"]').forEach((b) => (b.disabled = busy || !projects.length));
+  $$('[data-op="save_snapshot"]').forEach((b) => (b.disabled = busy));
   $("#snapshots").innerHTML = st.snapshots.length ? st.snapshots.map((s) => {
-    const repos = (s.repos || []).map((r) => esc(r.path) + (r.dirty ? ` <span class="pill warn">${esc(r.dirty)} uncommitted</span>` : "")).join(", ");
+    const repos = (s.repos || []).map((r) => esc(r.path) + (r.branch ? ` <span class="muted">${esc(r.branch)}</span>` : "") + (r.dirty ? ` <span class="pill warn">${esc(r.dirty)} uncommitted</span>` : "")).join(", ");
+    const sm = s.summary || {};
+    const extra = [sm.envs ? plural(sm.envs, "environment") : "", sm.chats ? plural(sm.chats, "chat") : "",
+      sm.tabs ? plural(sm.tabs, "tab") : "", s.code_mode === "refs" ? "branches and unpushed work (no full copy)" : ""].filter(Boolean);
     return `<div class="item"><div class="item-head"><span class="name">${esc(s.name)}</span>${s.auto ? ' <span class="pill">automatic</span>' : ""}
         <span class="muted small" title="${esc(stamp(s.created_at))}">saved ${esc(ago(s.created_at))} · ${esc(size((s.src_bytes || 0) + (s.dsh_bytes || 0)))}</span>
         <span class="acts">
-          <button data-op="restore_snapshot" data-name="${esc(s.name)}"${busy ? " disabled" : ""}>Restore</button>
+          <button data-op="resume" data-name="${esc(s.name)}"${busy ? " disabled" : ""}>Resume</button>
           <button class="link danger" data-op="delete_snapshot" data-name="${esc(s.name)}"${busy ? " disabled" : ""}>Delete</button></span></div>
-      <div class="muted small">${repos || "no git repositories"}${s.dsh_state ? " · Chat history" : ""}</div></div>`;
+      <div class="muted small">${repos || "no git repositories"}${extra.length ? " · " + esc(extra.join(" · ")) : ""}</div>
+      ${(s.warnings || []).map((w) => `<div class="muted small"><span class="pill warn">note</span> ${esc(w)}</div>`).join("")}</div>`;
   }).join("") : `<div class="empty">No snapshots yet.${st.workspace && st.workspace.ephemeral && st.workspace.autosave && st.workspace.autosave.enabled ? " The first automatic one is taken within " + esc(st.workspace.autosave.interval_min) + " min." : " Save one before you leave the session."}</div>`;
   const step = (st.onboarding.steps || []).find((s) => s.id === "code");
   $("#attn-code").classList.toggle("on", !!(step && step.status !== "done" && projects.length));
@@ -621,7 +630,10 @@ function renderWorkspace(st, busy) {
   const autosave = $("#autosave-body");
   if (!editing(autosave)) {
     const a = w.autosave || {};
-    autosave.innerHTML = w.ephemeral ? `
+    autosave.innerHTML = `
+      <p class="intro" style="margin:0 0 8px">${w.ephemeral
+        ? "A snapshot keeps your code, environments, agent chats and open tabs, and Resume brings them back."
+        : "Your code folder is on /arc and stays. A snapshot keeps its branches and unpushed work, your agent chats and open tabs, and Resume brings them back."}</p>
       <form id="autosave-form">
         <div class="row"><label class="check"><input type="checkbox" name="enabled"${a.enabled ? " checked" : ""}>
           Save automatically every</label>
@@ -635,13 +647,13 @@ function renderWorkspace(st, busy) {
             <option value="never"${w.restore_at_start === "never" ? " selected" : ""}>start empty</option>
           </select>
           <span class="grow"></span><button type="submit">Apply</button></div>
+        <div class="row"><span>Snapshots go to <code>${esc(w.snapshot_path || "~/.canfar/lab/snapshots")}</code>.</span>
+          <input type="text" name="snapshot_dir" placeholder="/arc/projects/GROUP/snapshots" aria-label="Another snapshot folder">
+          ${w.snapshot_dir ? '<button type="button" class="link" id="snapdir-reset">Back to my home</button>' : ""}</div>
       </form>
-      <p class="muted small" style="margin:8px 0 0">Saves skip <code>.pixi</code> and <code>.venv</code>: after a restore, run
-        <code>pixi install</code> or <code>uv sync</code>. Snapshots you take by hand are never deleted automatically.</p>`
-      : `<p class="intro" style="margin:0">${w.on_arc
-          ? "Your code folder is on /arc, so it is already kept between sessions."
-          : "Your code folder is not on the session's scratch disk, so nothing is saved automatically."}
-         You can still take a snapshot below, for example before a big change.</p>`;
+      <p class="muted small" style="margin:8px 0 0">Saves skip <code>.pixi</code> and <code>.venv</code>; Resume rebuilds them
+        with <code>pixi install</code> or <code>uv sync</code>. A group project folder keeps big snapshots off your home quota.
+        Snapshots you take by hand are never deleted automatically.</p>`;
   }
 
   const storage = $("#storage-body");
@@ -723,6 +735,8 @@ document.addEventListener("submit", async (ev) => {
   if (form.id === "autosave-form") {
     body = { autosave: f.get("enabled") === "on", interval_min: parseInt(f.get("interval_min"), 10),
              keep: parseInt(f.get("keep"), 10), restore_at_start: f.get("restore_at_start") };
+    const snapDir = String(f.get("snapshot_dir") || "").trim();
+    if (snapDir) body.snapshot_dir = snapDir;
   } else {
     const dir = String(f.get("cache_dir") || "").trim();
     if (!dir) { toast("Type a folder, for example under /arc/projects, or keep the default."); return; }
@@ -746,10 +760,14 @@ document.addEventListener("submit", async (ev) => {
   refresh();
 });
 document.addEventListener("click", async (ev) => {
-  const b = ev.target.closest("#cache-reset");
+  const b = ev.target.closest("#cache-reset, #snapdir-reset");
   if (!b) return;
+  const snap = b.id === "snapdir-reset";
   await pending(b, async () => {
-    try { await api("POST", "workspace/options", { reset_cache_dir: true }); toast("Caches go to the default folder again."); }
+    try {
+      await api("POST", "workspace/options", snap ? { reset_snapshot_dir: true } : { reset_cache_dir: true });
+      toast(snap ? "Snapshots go to your home again." : "Caches go to the default folder again.");
+    }
     catch (e) { toast(e.message, e.hint); }
   });
   refresh();
@@ -815,11 +833,21 @@ function renderJob(job) {
 function resultNote(job) {
   const r = job.result || {};
   if (job.kind === "snapshot_restore" && job.state === "ok") {
-    let s = r.skipped && r.skipped.length ? ` <span class="muted small">Kept your current ${esc(r.skipped.join(", "))}.</span>
-      <button data-op="restore_snapshot" data-name="${esc(r.name)}" data-overwrite="1">Replace them</button>` : "";
-    if (r.dsh && r.dsh.restart_required) s += ' <span class="muted small">Reload the Chat tab to see the restored history.</span>';
+    // Only folders from a code tarball can be replaced; re-cloned repos are always kept.
+    const replaceable = !(r.repo_results && r.repo_results.length);
+    let s = r.skipped && r.skipped.length ? ` <span class="muted small">Kept your current ${esc(r.skipped.join(", "))}.</span>` +
+      (replaceable ? `
+      <button data-op="restore_snapshot" data-name="${esc(r.name)}" data-overwrite="1">Replace them</button>` : "") : "";
+    if (r.replaced_dir) s += ` <span class="muted small">Your previous copies are in ${esc(r.replaced_dir)} (saves leave it out).</span>`;
+    if (r.dsh && r.dsh.restart_required) s += ' <span class="muted small">Older chats show in Chat after its next restart.</span>';
+    const todo = (r.envs || []).filter((e) => !e.ready);
+    if (todo.length) s += ` <span class="muted small">To rebuild: ${todo.map((e) => `<code class="copy" tabindex="0" role="button">cd ${esc(e.path)} &amp;&amp; ${esc(e.command)}</code>`).join(" ")}</span>`;
+    const failed = (r.repo_results || []).filter((x) => x.status === "failed");
+    if (failed.length) s += ` <span class="muted small">Could not bring back ${esc(failed.map((x) => x.path).join(", "))}: ${esc(failed[0].error || "")}</span>`;
     return s;
   }
+  if (job.kind === "local_model" && job.state === "ok")
+    return ' <span class="muted small">Reload the Chat tab to use it.</span>';
   if (job.kind === "agent:install" && job.state === "ok") return ' <span class="muted small">Next: sign in from the Terminal tab.</span>';
   if ((job.kind === "agent:clean-home" || job.kind === "agent:rehome") && job.state === "ok" && r.freed)
     return ` <span class="muted small">Freed ${esc(size(r.freed))} in your home.</span>`;
@@ -902,7 +930,12 @@ $("nav.tabs").addEventListener("keydown", (ev) => {  // arrow keys move between 
 async function refresh() {
   try {
     state = await api("GET", "state");
-  } catch (e) { lastStatus = ""; $("#headline").textContent = "Settings can't reach its server: " + e.message; return; }
+  } catch (e) {
+    lastStatus = "";
+    $("#headline").textContent = "Settings can't reach its server: " + e.message;
+    $("#steps").innerHTML = e.hint ? `<li class="muted small">${rich(e.hint)}</li>` : "";
+    return;
+  }
   const busy = !!(state.job && state.job.state === "running");
   renderHeader(state);
   renderStatus(state.onboarding, busy);

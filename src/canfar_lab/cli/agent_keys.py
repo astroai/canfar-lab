@@ -21,7 +21,7 @@ def _keys_failed(opts: Any, exc: LabError) -> typer.Exit:
 
 keys_app = typer.Typer(
     help=(
-        "Model API keys shared by agent CLIs, marimo, and the Studio assistant.\n\n"
+        "Model API keys shared by agent CLIs, marimo, and Studio Chat.\n\n"
         "Values are written to ~/.canfar/lab/.env and dsh credentials (0600) and\n"
         "are never printed. `set` reads the value from stdin, never from argv."
     ),
@@ -33,8 +33,8 @@ def keys_list_cmd(ctx: typer.Context) -> None:
     """Supported keys, where each is set, and which agents read it.
 
     Examples:
-        canfar-lab agent keys list
-        canfar-lab --json agent keys list
+        canfar lab agent keys list
+        canfar lab --json agent keys list
     """
     from canfar_lab.agent import keys as agent_keys
 
@@ -52,7 +52,7 @@ def keys_list_cmd(ctx: typer.Context) -> None:
         mark = "✓" if row["present"] else "-"
         used = ", ".join(row["used_by"][:4]) + ("…" if len(row["used_by"]) > 4 else "")
         ui.print_hint(f"  {row['label']:<15}  {row['key']:<20}  {mark:<3}  {used}")
-    ui.print_hint("Set one: canfar-lab agent keys set OPENROUTER_API_KEY  (paste, then Enter)")
+    ui.print_hint("Set one: canfar lab agent keys set OPENROUTER_API_KEY  (paste, then Enter)")
 
 
 @keys_app.command("set")
@@ -63,8 +63,8 @@ def keys_set_cmd(
     """Store a key; the value comes from stdin (or a hidden prompt on a TTY).
 
     Examples:
-        canfar-lab agent keys set OPENROUTER_API_KEY
-        printf %s "$KEY" | canfar-lab agent keys set ANTHROPIC_API_KEY
+        canfar lab agent keys set OPENROUTER_API_KEY
+        printf %s "$KEY" | canfar lab agent keys set ANTHROPIC_API_KEY
     """
     import sys
 
@@ -90,7 +90,7 @@ def keys_unset_cmd(
     """Remove a key from the shared dotenv and dsh credentials.
 
     Examples:
-        canfar-lab agent keys unset DEEPSEEK_API_KEY
+        canfar lab agent keys unset DEEPSEEK_API_KEY
     """
     from canfar_lab.agent import keys as agent_keys
 

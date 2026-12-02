@@ -179,14 +179,21 @@ class SyncEngine:
     def _git(
         self, args: list[str], cwd: Path, *, timeout: int | None = None
     ) -> subprocess.CompletedProcess[str]:
-        return subprocess.run(
-            ["git", *args],
-            cwd=cwd,
-            capture_output=True,
-            text=True,
-            check=False,
-            timeout=timeout or self.timeout,
-        )
+        limit = timeout or self.timeout
+        try:
+            return subprocess.run(
+                ["git", *args],
+                cwd=cwd,
+                capture_output=True,
+                text=True,
+                check=False,
+                timeout=limit,
+            )
+        except subprocess.TimeoutExpired:
+            # A stalled fetch/push fails this repo; it must not abort the run.
+            return subprocess.CompletedProcess(
+                ["git", *args], 124, "", f"git {args[0]} timed out after {limit}s"
+            )
 
     @staticmethod
     def _clean(text: str, limit: int = 300) -> str:
@@ -201,7 +208,12 @@ class SyncEngine:
         return cp.stdout.strip() if cp.returncode == 0 else ""
 
     def _porcelain(self, repo: Path) -> list[str]:
-        cp = self._git(["status", "--porcelain"], repo)
+        # ``-uall``: list files inside new directories, else ``newdir/.env``
+        # hides behind ``?? newdir/`` and slips past the secret scan.
+        cp = self._git(
+            ["-c", "core.quotePath=false", "status", "--porcelain", "--untracked-files=all"],
+            repo,
+        )
         return [line for line in (cp.stdout or "").splitlines() if line.strip()]
 
     def _counts(self, repo: Path, ref: str) -> tuple[int, int] | None:

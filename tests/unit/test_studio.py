@@ -304,6 +304,31 @@ def test_open_command(monkeypatch: pytest.MonkeyPatch) -> None:
     assert "sess123/vscode/" in data_code["url"]
 
 
+def test_open_jupyter_uses_absolute_tree_path(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Studio's JupyterLab serves from / (root_dir=/), so tree paths are absolute."""
+    monkeypatch.setenv("skaha_sessionid", "sess123")
+    monkeypatch.setenv("CANFAR_LAB_SESSION_BASE_URL", "https://example.org")
+    nb = tmp_path / "my nb.ipynb"
+    data = json.loads(runner.invoke(app, ["--json", "open", str(nb)]).output)
+    tree = str(nb.resolve()).lstrip("/").replace(" ", "%20")
+    assert data["url"] == f"https://example.org/session/contrib/sess123/jupyter/lab/tree/{tree}"
+    data = json.loads(runner.invoke(app, ["--json", "open", "marimo", str(nb)]).output)
+    assert data["tool"] == "marimo" and "/marimo/?file=%2F" in data["url"]
+
+
+def test_open_on_a_laptop(monkeypatch: pytest.MonkeyPatch) -> None:
+    """No session and no Studio proxy: Chat is `canfar lab studio`; other tabs say why not."""
+    monkeypatch.delenv("skaha_sessionid", raising=False)
+    monkeypatch.delenv("SKAHA_SESSIONID", raising=False)
+    monkeypatch.setattr("canfar_lab.cli.open_cmd._studio_proxy_up", lambda: False)
+    data = json.loads(runner.invoke(app, ["--json", "open"]).output)
+    assert data["url"] == "http://127.0.0.1:3080/"
+    res = runner.invoke(app, ["open", "jupyter"])
+    assert res.exit_code == 1 and "only in a CANFAR Studio session" in res.output
+
+
 def test_studio_keeps_sessions_private_by_default(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -331,3 +356,10 @@ def test_code_folder_is_a_studio_workspace(tmp_path: Path, monkeypatch: pytest.M
     assert doc["tables"]["workspaces"][key]["path"] == str(code)
     assert code.is_dir()
     assert studio_mod.ensure_code_workspace(home, code) is None  # once only
+
+
+def test_studio_subcommand_usage_has_no_repo_slot() -> None:
+    res = runner.invoke(app, ["studio", "review", "--help"])
+    assert res.exit_code == 0
+    assert "studio [repo] review" not in res.output
+    assert "studio review" in res.output

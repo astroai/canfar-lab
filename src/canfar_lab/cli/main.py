@@ -7,7 +7,7 @@ from typing import Annotated
 import typer
 
 from canfar_lab.cli import clean as clean_mod
-from canfar_lab.cli import init_clone_env, open_cmd, web
+from canfar_lab.cli import init_clone_env, open_cmd, snapshot_cmd, web
 from canfar_lab.cli import status as status_mod
 from canfar_lab.cli.agent_cmd import agent_app
 from canfar_lab.cli.banner import show_banner
@@ -15,8 +15,10 @@ from canfar_lab.cli.config import config_app
 from canfar_lab.cli.context import GlobalOpts, merge_opts
 from canfar_lab.cli.desk import desk_app
 from canfar_lab.cli.env import env_app
+from canfar_lab.cli.errors import LabGroup
 from canfar_lab.cli.help_cmd import command_path_completer, help_cmd_body
 from canfar_lab.cli.kernel import kernel_app
+from canfar_lab.cli.model import model_app
 from canfar_lab.cli.panel import panel_app
 from canfar_lab.cli.studio import studio_app
 from canfar_lab.cli.sync import sync_app
@@ -26,6 +28,7 @@ from canfar_workload.cli import register as register_workload
 
 app = typer.Typer(
     name="lab",
+    cls=LabGroup,
     help="In-session workbench for CANFAR Science Platform.",
     no_args_is_help=False,
     rich_markup_mode="rich",
@@ -34,11 +37,13 @@ app = typer.Typer(
 )
 
 init_clone_env.register(app)
+snapshot_cmd.register(app)
 status_mod.register(app)
 clean_mod.register(app)
 app.add_typer(config_app, name="config")
 app.add_typer(agent_app, name="agent")
 app.add_typer(studio_app, name="studio")
+app.add_typer(model_app, name="model")
 open_cmd.register(app)
 app.add_typer(sync_app, name="sync")
 register_workload(app, jobs_as="jobs")

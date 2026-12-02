@@ -5,7 +5,7 @@
 # keys (presence only) are worth surfacing next to each one. OAuth logins
 # happen in the dsh terminal, so `login` is the command to type there.
 #
-# `keys` must be names from the key catalog (`canfar-lab agent keys list`).
+# `keys` must be names from the key catalog (`canfar lab agent keys list`).
 # `auth_files`: files a finished OAuth login leaves behind (any one present =
 # signed in). `{data}` is $XDG_DATA_HOME or ~/.local/share. Leave it out when
 # the CLI keeps its login somewhere the Lab cannot see (keyring).

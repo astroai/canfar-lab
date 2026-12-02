@@ -8,6 +8,10 @@ tags: [agent, cli, open, glm]
 install:
   method: npm
   source: zcode-app-cli@latest
+  # npm >= 11.21 skips unlisted install scripts (prebuilt binaries, native modules).
+  allow_scripts:
+  - 'koffi'
+  - 'sharp'
 config:
   path: "~/.config/zcode/astroai-notes.md"
   format: markdown

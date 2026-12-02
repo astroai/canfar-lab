@@ -50,13 +50,23 @@ def test_due_only_when_changed_and_interval_passed(code: Path) -> None:
     assert not saver.due()  # changed, but the interval has not passed
 
 
-def test_not_for_persistent_dirs_or_when_off(code: Path) -> None:
+def test_off_means_off_and_arc_code_is_saved_as_refs(code: Path) -> None:
     workspace.set_options(autosave=False)
     assert not _saver().due()
     workspace.set_options(autosave=True)
     workspace.set_code_dir("home")
     (Path.home() / "src" / "p").mkdir(parents=True)
-    assert not _saver().due()
+    saver = _saver()
+    assert saver.due()  # code on /arc: its chats and tabs still need saving
+    result = saver._save()
+    assert result["code_mode"] == "refs" and result["src_bytes"] == 0
+
+
+def test_nothing_to_save_is_not_an_error(code: Path) -> None:
+    shutil.rmtree(code / "proj")
+    saver = _saver()
+    assert saver._save().get("skipped")
+    assert saver.final(budget=20) is None
 
 
 def test_prune_keeps_manual_snapshots(code: Path) -> None:

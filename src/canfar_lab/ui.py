@@ -12,9 +12,36 @@ from rich.table import Table
 from canfar_lab.utils.console import console
 from canfar_lab.version import display_version
 
+_state: dict[str, Any] = {"json": False, "error": None}
+
+
+def reset_output_state() -> None:
+    """Forget what the previous command printed (one CLI run = one command)."""
+    _state.update(json=False, error=None)
+
+
+def mark_json_emitted() -> None:
+    """Record that a JSON document reached stdout (for helpers outside ui)."""
+    _state["json"] = True
+
+
+def json_emitted() -> bool:
+    return bool(_state["json"])
+
+
+def note_error(message: str) -> None:
+    """Remember an error printed some other way, for the ``--json`` fallback."""
+    _state["error"] = str(message).split("\n  ", 1)[0]
+
+
+def last_error() -> str | None:
+    """The last message passed to :func:`print_error` in this command."""
+    return _state["error"]
+
 
 def print_json(data: Any) -> None:
-    print(json.dumps(data, indent=2))
+    print(json.dumps(data, indent=2, default=str))
+    _state["json"] = True
 
 
 def _format_text(text: str) -> str:
@@ -26,6 +53,7 @@ def _format_text(text: str) -> str:
 
 
 def print_error(message: str) -> None:
+    note_error(message)
     formatted = _format_text(message)
     if "\n  " in formatted:
         msg, hint = formatted.split("\n  ", 1)
@@ -99,7 +127,7 @@ def status_human(
     *,
     full: bool = False,
 ) -> None:
-    console.print(f"[bold]astroai {display_version()}[/bold]  status\n")
+    console.print(f"[bold]canfar-lab {display_version()}[/bold]  status\n")
     if resources:
         mem = resources.get("mem_pct")
         cpu = resources.get("cpu_pct")
@@ -260,6 +288,9 @@ def status_human(
         console.print("\n[bold]CANFAR Active Sessions (canfar ps)[/bold]")
         for line in canfar_sessions:
             console.print(f"  {line}")
+    elif canfar_auth and canfar_sessions is None:
+        console.print("")
+        print_hint("  Could not list your sessions (`canfar ps` failed). Log in: `canfar login`")
     if not full:
         console.print("")
         print_hint("  More: `canfar lab status --all`  ·  free home space: `canfar lab clean`")

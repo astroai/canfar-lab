@@ -23,6 +23,7 @@ def _install_npm(agent: dict[str, Any]) -> str:
         _npm_prefix,
         _require,
         _verify_cmd,
+        _verify_runs,
         npm_global_install_cmd,
         npm_install_environ,
         run,
@@ -30,15 +31,19 @@ def _install_npm(agent: dict[str, Any]) -> str:
     from canfar_lab.agent.setup_state import INSTALL_TIMEOUT_SEC
 
     binary = agent["binary"]
+    install = agent["install"]
     _require("npm")
     run(
-        npm_global_install_cmd(_npm_prefix(), str(agent["install"]["source"])),
+        npm_global_install_cmd(
+            _npm_prefix(), str(install["source"]), allow_scripts=install.get("allow_scripts")
+        ),
         env=npm_install_environ(),
         timeout=INSTALL_TIMEOUT_SEC,
     )
     bin_path = _npm_prefix() / "bin" / binary
     _link_into_local_bin(bin_path, binary)
     _verify_cmd(binary, extra_paths=[bin_path])
+    _verify_runs(agent)
     return binary
 
 

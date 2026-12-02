@@ -20,6 +20,14 @@ import httpx
 PartialPolicy = Literal["fail_and_cleanup", "accept_partial", "continue_waiting"]
 
 
+class NoManagerError(RuntimeError):
+    """No Ray manager address is known: the cluster is not running here.
+
+    A ``RuntimeError`` (not a CLI usage error), so ``cluster stop`` still tears
+    down the manager session and status callers can say "not running".
+    """
+
+
 def _client_cert() -> tuple[str, str] | str | None:
     """Return the CANFAR client cert for httpx if one is available."""
     pem = os.environ.get("CANFAR_CLIENT_CERT", "").strip()

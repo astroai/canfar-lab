@@ -251,7 +251,7 @@ def test_save_and_list_flat(lab_env: Path, monkeypatch: pytest.MonkeyPatch) -> N
     project = lab_env / "demo"
     _pixi(project)
     monkeypatch.chdir(project)
-    result = runner.invoke(app, ["save", "demo"])
+    result = runner.invoke(app, ["save", "demo", "--env-only"])
     assert result.exit_code == 0
     result = runner.invoke(app, ["save", "--list", "--json"])
     assert result.exit_code == 0
@@ -508,7 +508,7 @@ def test_dry_run_save_writes_nothing(lab_env: Path, monkeypatch: pytest.MonkeyPa
     project = lab_env / "demo"
     _pixi(project)
     monkeypatch.chdir(project)
-    result = runner.invoke(app, ["--dry-run", "save", "demo"])
+    result = runner.invoke(app, ["--dry-run", "save", "demo", "--env-only"])
     assert result.exit_code == 0, result.output
     assert "dry-run" in result.output.lower()
     saves = Path.home() / ".canfar" / "lab" / "saves" / "demo"

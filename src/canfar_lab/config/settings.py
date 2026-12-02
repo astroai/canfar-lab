@@ -45,16 +45,18 @@ class LabSettings(BaseSettings):
     sync_publish_mode: Literal["commit", "report"] = "commit"
     sync_absorb_mode: Literal["ff", "rebase"] | None = None
     sync_exclude: list[str] = Field(default_factory=list)
-    # dsh spec for `canfar lab desk`: pin|alpha|next|latest|newest|<version>.
-    dsh_version: str = "newest"
+    # dsh spec for `canfar lab studio` on a laptop: pin|alpha|next|latest|newest|<version>.
+    dsh_version: str = "newest"  # used by the `desk` alias
     desk_port: int = 5080
-    apps_editor: str = "vscode"
     apps_terminal: str = "auto"
     session_name: str = "astroai-studio"
     session_image: str = "images.canfar.net/astroai/studio:latest"
     # Floating AstroAI desk. The bar is always injectable; this flag only
     # opens it at boot. ``CANFAR_LAB_DESK=1`` (also ``true`` / ``yes``).
     desk: bool = False
+    # Operator-staged local model (`canfar lab model stage --to DIR`), usually a
+    # shared /arc path. ``CANFAR_LAB_MODEL_DIR``; no default.
+    model_dir: Path | None = None
 
     def resolve_work_dir(self) -> Path:
         scratch = self.resolve_scratch_dir()

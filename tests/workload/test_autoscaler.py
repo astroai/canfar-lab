@@ -67,10 +67,14 @@ class _Session:
 
 _canfar_config.Configuration = _Configuration
 _canfar_sessions.Session = _Session
-sys.modules.setdefault("canfar", _canfar)
-sys.modules.setdefault("canfar.models", _canfar_models)
-sys.modules.setdefault("canfar.models.config", _canfar_config)
-sys.modules.setdefault("canfar.sessions", _canfar_sessions)
+try:  # the real client is a hard dependency; stub only when it is missing
+    import canfar.models.config  # noqa: F401
+    import canfar.sessions  # noqa: F401
+except ImportError:
+    sys.modules.setdefault("canfar", _canfar)
+    sys.modules.setdefault("canfar.models", _canfar_models)
+    sys.modules.setdefault("canfar.models.config", _canfar_config)
+    sys.modules.setdefault("canfar.sessions", _canfar_sessions)
 
 from canfar_workload.autoscaler import (  # noqa: E402
     CanfarNodeProvider,

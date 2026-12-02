@@ -12,7 +12,7 @@ Global flags (most commands accept these **before** the subcommand, e.g. `canfar
 
 | Flag | Description |
 |------|-------------|
-| `--json` | Machine-readable output |
+| `--json` | Machine-readable output. Always one JSON document on stdout, also on failure: `{"ok": false, "error", "exit_code", "hint"?}` |
 | `--yes` / `-y` | Non-interactive; skip confirmations |
 | `--dry-run` | Show actions without executing |
 | `--quiet` / `-q` | Minimal output |
@@ -113,26 +113,32 @@ canfar lab jobs logs <id> --follow
 
 ### `canfar lab save [NAME]`
 
-Save lockfiles + manifest to `~/.canfar/lab/saves/`, or list snapshots.
+Snapshot this session to `/arc`: code and branches (with uncommitted and
+unpushed work), environment lockfiles, agent chats and open Studio tabs. Same
+snapshots as the Settings page. See USAGE.md → Pick up where you left off.
 
 ```bash
 canfar lab save
-canfar lab save mylab --full
-canfar lab save mylab --to /arc/projects/team/env-saves/mylab
-canfar lab save --list
-canfar lab save --list --json
-canfar lab save --list --from /arc/projects/team/env-saves
+canfar lab save before-refactor
+canfar lab save --to /arc/projects/team/snapshots
+canfar lab save --no-chats --code refs       # branches + unpushed work, no copy
+canfar lab save --list [--json] [--from DIR]
+canfar lab save mylab --env-only [--full]    # old: lockfiles of this project only
 ```
 
-### `canfar lab resume NAME`
+### `canfar lab resume [NAME]`
 
-Restore a saved environment into `$SRCDIR/NAME` (or `--to`) and run install.
+Resume a snapshot (default: the newest) into your code folder (or `--to`).
+Projects that exist are kept unless `--yes` (the current copy is moved aside).
+`--install` rebuilds pixi / uv environments; otherwise the command is printed.
+An environment-only save is restored the old way.
 
 ```bash
-canfar lab resume mylab
-canfar lab resume mylab --yes
-canfar lab resume mylab --from /arc/projects/team/env-saves
-canfar lab resume mylab --to $SRCDIR/mylab --from /arc/projects/team/env-saves/mylab
+canfar lab resume
+canfar lab resume --list
+canfar lab resume before-refactor --install
+canfar lab resume --from /arc/projects/team/snapshots
+canfar lab resume mylab --from /arc/projects/team/env-saves   # an --env-only save
 ```
 
 ### `canfar lab status`
@@ -186,8 +192,8 @@ canfar lab clean --dry-run
 
 ### `canfar lab studio`
 
-AstroAI Studio — the browser coding portal built on DeepSeek Harness. Boots an
-AstroAI-owned dsh profile (`astroai`), not the shipped `web` profile, so the
+CANFAR Studio: Chat (dsh) in the browser. On a laptop it adds the CANFAR bar to
+sync code with a session. Boots its own dsh profile (`astroai`), not the shipped `web` profile, so the
 deployment adds the Agent Teams layers, routes session state off a
 quota-constrained `/arc` home, registers the managed preset root and mounts the
 `canfar lab mcp serve` server. Full guide: [studio.md](studio.md).
@@ -204,7 +210,7 @@ quota-constrained `/arc` home, registers the managed preset root and mounts the
 | `--mcp-bin PATH` | Pin the `canfar-lab` binary the Studio MCP row runs (remembered in `~/.canfar/lab/.env`) |
 | `--skills` | Print skills.sh / agentskills onboarding |
 | `--force` | Overwrite managed scaffolding |
-| `--dsh-version SPEC` | `pin\|alpha\|next\|latest\|newest\|<exact>` — resolved/reported; install with `--install-dsh` |
+| `--dsh-version SPEC` | `newest` (default) `\|next\|latest\|alpha\|<exact>` — resolved/reported; install with `--install-dsh` |
 | `--install-dsh` | npm-install the resolved dsh when missing/older |
 
 ```bash
@@ -214,7 +220,13 @@ canfar lab studio --prepare                # provision only
 canfar lab --json studio --doctor          # machine-readable pre-flight
 canfar lab studio --prepare --profile canfar
 canfar lab studio --dsh-version newest --install-dsh
+canfar lab studio status                   # which tabs are up (--json: services by tab id)
 ```
+
+`studio status` lists the tabs from the image's `/opt/astroai/studio/tabs.json`
+(override with `ASTROAI_STUDIO_TABS`), honouring each tab's `port_env`; without
+that file it uses the same six defaults (Chat 3080, Terminal 4793, JupyterLab
+8888, marimo 2718, VS Code 8080, Settings 4792, ids `agent`…`lab`).
 
 Studio's `--profile` selects *resources* (`laptop` / `canfar`) and is never
 passed to dsh; the harness profile is always `astroai`. See
@@ -223,23 +235,12 @@ seeding, and the CANFAR proxy.
 
 ### `canfar lab desk` (old name)
 
-Use `canfar lab studio`: on a laptop it serves the same sync bar. `desk` still
-works for one release and differs only in installing the newest dsh by default.
+Use `canfar lab studio`: on a laptop it serves the same sync bar. `desk` is a
+hidden alias for `canfar lab studio --profile laptop --install-dsh`: `--port`
+(default `desk_port` = 5080), `--dsh-version` (default `dsh_version`),
+`--no-install-dsh`, `--no-open` and `--doctor` map onto `studio`; `--dsh-port`
+is ignored (dsh runs on the next free port above `--port`).
 Design and protocol: [desk-sync.md](desk-sync.md).
-
-| Flag | What it does |
-|------|----------------|
-| `REPO` | Workspace directory (default: cwd) |
-| `--port N` | Cockpit port (default: `desk_port` = 5080; dsh itself stays on `--dsh-port` = 3080) |
-| `--dsh-version SPEC` | `pin\|alpha\|next\|latest\|newest\|<exact>` (default: `dsh_version` = `newest`) |
-| `--no-install-dsh` | Never npm-install dsh |
-| `--no-open` | Do not open the browser |
-| `--doctor` | Pre-flight workspace, dsh/npm, apps, mailbox, auth; `--json` prints the report |
-
-```bash
-canfar lab desk                    # newest dsh + dock, opens the browser
-canfar lab --json desk --doctor    # machine-readable pre-flight
-```
 
 The dock's Sync to CANFAR button publishes (commit + push, secret-scan gated) and
 drops a request in the shared mailbox; the session watcher answers with
@@ -249,9 +250,9 @@ pull manually.
 
 ### `canfar lab web`
 
-The Settings tab (gear icon) of the `astroai/dsh` image: coding agents
+The ⚙ Settings tab of the `astroai/studio` image: coding agents
 (install, update, remove, CANFAR MCP + skills, API keys by presence only),
-where code lives, save/restore of the code folder and the assistant's history
+where code lives, save/restore of the code folder and the Chat history
 to `/arc`, privacy of agent logins, cache location, and the Ray cluster. The
 page opens on a short checklist that tells a new user what to install and a
 returning user what to bring back. Loopback only; every request needs the
@@ -267,7 +268,7 @@ to `--token-file`). The image proxy sends it for you.
 | `--restore-code` | Allow restoring the latest snapshot at start into an empty scratch code folder (the user's "restore at start" setting decides) |
 
 ```bash
-canfar lab web --restore --restore-code    # what the dsh image runs
+canfar lab web --restore --restore-code    # what the Studio image runs
 ```
 
 While it runs, a code folder on `$SCRATCH` is snapshotted to `/arc`
@@ -326,8 +327,9 @@ in [desk-sync.md](desk-sync.md) §6.
 
 ### `canfar lab help`
 
-Print `--help` for the app and every subcommand — the aggregate of all help
-output in registration order.
+Print `--help` for the app and every visible subcommand, in registration
+order. Old names and plumbing (`desk`, `panel`, `workspace`, `web`, `env`,
+`kernel`) are left out; `help -c <name>` still shows them.
 
 ```bash
 canfar lab help                     # full dump (pages via less on a terminal)

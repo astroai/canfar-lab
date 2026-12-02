@@ -54,7 +54,7 @@ Record provenance next to outputs: the command or notebook, input identifiers
 ## Wrapping up
 
 Before the user leaves, list what exists only on `$SCRATCH` and offer to copy what is
-worth keeping to `/arc/projects/<project>` or `$HOME` (or `canfar-lab save`). Say
+worth keeping to `/arc/projects/<project>` or `$HOME` (or `canfar lab save`). Say
 plainly that scratch is deleted when the session ends.
 
 ## Never

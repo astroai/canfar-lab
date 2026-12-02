@@ -111,11 +111,12 @@ def agent_setup_cmd(
     from canfar_lab.agent.registry import (
         list_installed_registry_agents,
         registry_ids,
+        resolve_agent_id,
         setup_registry_agent,
     )
     from canfar_lab.agent.support import load_support
 
-    names = list(bundle) if bundle else []
+    names = [resolve_agent_id(n) for n in bundle] if bundle else []
     registry = registry_ids()
     if recommended:
         catalog = load_support()

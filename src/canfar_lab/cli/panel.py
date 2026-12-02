@@ -33,14 +33,14 @@ def panel_root(ctx: typer.Context) -> None:
 
         ui.print_json(
             {
-                "product": "AstroAI Panel",
+                "product": "CANFAR Studio review",
                 "help": "canfar lab studio review --help",
                 "try": ["run", "doctor", "routers"],
                 "logo": str(brand_logo_path()) if brand_logo_path() else None,
             }
         )
         return
-    ui.print_hint("CANFAR Studio Team — chaired multi-persona review.")
+    ui.print_hint("CANFAR Studio review: a panel of AI reviewers checks claims about your repo.")
     ui.print_hint('  canfar lab studio review run <repo> "C1: metric ≥ threshold on split" [slug]')
     ui.print_hint(
         "  canfar lab studio review doctor          # keys + provider refs (no model choice)"
@@ -61,10 +61,10 @@ def panel_run(
         False
     ),
 ) -> None:
-    """Run a headless AstroAI Panel on REPO for CLAIMS.
+    """Run the review panel on REPO for CLAIMS.
 
-    Model/provider choice stays in dsh Settings; canfar lab only ensures
-    credential references.
+    The model and provider come from Chat's own settings; canfar lab only
+    makes sure the keys are there.
 
     Examples:
       canfar lab studio review run . "C1: coverage ≥ 0.9 on 2024 holdout" smoke
@@ -74,7 +74,7 @@ def panel_run(
 
     opts = merge_opts(ctx, dry_run=dry_run)
     if not claims:
-        ui.print_error('panel run needs CLAIMS, e.g. "C1: coverage ≥ 0.9 on holdout"')
+        ui.print_error('Give the claims to check, e.g. "C1: coverage ≥ 0.9 on holdout"')
         ui.print_hint('  canfar lab studio review run <repo> "C1: …" [slug]')
         raise typer.Exit(1)
     try:
@@ -103,7 +103,7 @@ def panel_status_cmd(
 
     opts = merge_opts(ctx)
     if not target:
-        ui.print_error("panel status needs a panel dir")
+        ui.print_error("Give the review folder (printed by `review run`).")
         ui.print_hint("  canfar lab studio review status panel/2026-09-11-smoke")
         raise typer.Exit(1)
     try:
@@ -121,11 +121,11 @@ def panel_status_cmd(
 def panel_doctor(
     ctx: typer.Context,
 ) -> None:
-    """Check dsh, keys, and provider credential refs (no model choice).
+    """Check that Chat (dsh) is installed and has a key.
 
     Examples:
       canfar lab studio review doctor
-      canfar lab --json panel doctor
+      canfar lab --json studio review doctor
     """
     from canfar_lab.agent import review_bench as _rb
     from canfar_lab.agent.support import brand_logo_path, routers_status
@@ -144,7 +144,7 @@ def panel_doctor(
     dsh_version = installed_version(dsh_bin)
     logo = brand_logo_path()
     payload: dict[str, Any] = {
-        "product": "AstroAI Panel",
+        "product": "CANFAR Studio review",
         "ok": not issues,
         "issues": issues,
         "logo": str(logo) if logo else None,
@@ -154,7 +154,7 @@ def panel_doctor(
         "pinned": health["pinned"],
         "keys_present": health["keys_present"],
         "routers": routers_status(keys_present=keys),
-        "note": "Provider/model choice lives in dsh Settings; canfar lab manages keys only.",
+        "note": "Pick the provider and model in Chat; canfar lab manages keys only.",
     }
     if opts.json:
         ui.print_json(payload)
@@ -162,16 +162,17 @@ def panel_doctor(
             raise typer.Exit(1)
         return
 
-    ui.print_hint("AstroAI Panel doctor (keys only — models live in dsh Settings)")
+    ui.print_hint("Studio review doctor (keys only; pick the model in Chat)")
     ui.print_hint(f"  dsh: {dsh_version or 'on PATH' if dsh_bin else 'missing'}")
     if health["pinned"]:
-        ui.print_hint(
-            f"  dsh Settings provider: {health['pinned']} (yours; canfar lab never changes it)"
-        )
+        ui.print_hint(f"  Chat provider: {health['pinned']} (yours; canfar lab never changes it)")
     keys_list = ", ".join(str(k) for k in health["keys_present"]) or "(none)"
     ui.print_hint(f"  Keys: {keys_list}")
     if not keys:
-        ui.print_error("  No keys — run `opencode auth login` or export DEEPSEEK_API_KEY")
+        ui.print_error(
+            "  No keys. Add one in Studio ⚙ Settings → Keys, or run "
+            "`canfar lab agent keys set DEEPSEEK_API_KEY`."
+        )
         raise typer.Exit(1)
     ui.print_ok("  Keys present; provider refs ensured by `agent setup`")
     ui.print_hint("  More: canfar lab studio review routers | canfar lab agent env --with-dsh")
@@ -179,7 +180,7 @@ def panel_doctor(
 
 @panel_app.command("routers")
 def panel_routers(ctx: typer.Context) -> None:
-    """Supported routers from support.yaml + key presence (no model choice).
+    """List the model routers review can use, and which keys are set.
 
     Example:
       canfar lab studio review routers
@@ -194,7 +195,7 @@ def panel_routers(ctx: typer.Context) -> None:
     if opts.json:
         ui.print_json({"routers": rows, "route": health})
         return
-    ui.print_hint("AstroAI Panel routers (key catalog — models in dsh Settings)")
+    ui.print_hint("Studio review routers (key catalog; pick the model in Chat)")
     ui.print_hint("  Id                  Key                   Present  dsh route")
     ui.print_hint("  ──────────────────  ────────────────────  ───────  ────────────")
     for row in rows:

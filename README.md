@@ -41,8 +41,8 @@ Images: [canfar-containers](https://github.com/astroai/canfar-containers).
 ```bash
 canfar lab                      # status banner
 canfar lab init mylab           # or: clone owner/repo
-canfar lab save                    # lockfile snapshot to /arc
-canfar lab resume mylab
+canfar lab save                    # code, branches, envs, chats, tabs to /arc
+canfar lab resume                  # next session: pick up where you left off
 canfar lab status                  # quotas, sessions (not the Ray cluster)
 
 canfar lab cluster start
@@ -64,7 +64,7 @@ Help: `canfar lab --help` · one command: `canfar lab cluster --help` · cheat s
 
 ```bash
 pip install canfar-lab
-canfar-lab --help
+canfar lab --help
 ```
 
 Do not pass `--user`. On a CANFAR session that writes `/arc/home/.local`. If the image Python is not writable, `uv pip install --python /opt/canfar canfar-lab`. Upgrade with `pip install -U canfar-lab`. Session images that already include the package put `canfar-lab` on PATH.

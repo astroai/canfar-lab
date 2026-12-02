@@ -21,12 +21,6 @@ def _errors() -> tuple[type[BaseException], ...]:
     """Errors the workload layer raises for an absent or unreachable manager."""
     extra: list[type[BaseException]] = []
     try:
-        import typer
-
-        extra.append(typer.BadParameter)  # raised when no manager address resolves
-    except ImportError:
-        pass
-    try:
         import httpx
 
         extra.append(httpx.HTTPError)
@@ -48,7 +42,7 @@ def dashboard_url(address: str | None = None) -> str | None:
         return None
 
 
-_ADDRESS_ENV = ("CANFAR_RAY_JOBS_ADDRESS", "RAY_DASHBOARD_URL")
+_ADDRESS_ENV = ("CANFAR_RAY_JOBS_ADDRESS", "ASTROAI_RAY_JOBS_ADDRESS", "RAY_DASHBOARD_URL")
 
 
 def _live_manager() -> tuple[str | None, bool, str | None]:

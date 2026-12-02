@@ -1,4 +1,4 @@
-"""``canfar-lab studio``: CANFAR Studio, the dsh chat in the browser (laptop + CANFAR)."""
+"""``canfar lab studio``: CANFAR Studio, the dsh chat in the browser (laptop + CANFAR)."""
 
 from __future__ import annotations
 
@@ -12,13 +12,16 @@ from typing import Annotated, Any, Literal
 
 import httpx
 import typer
-from typer.core import TyperGroup
+from typer.core import TyperArgument, TyperGroup
 
 from canfar_lab import ui
 from canfar_lab.cli.context import merge_opts
 from canfar_lab.config.settings import get_settings
 from canfar_lab.desk import serve as serve_mod
 from canfar_lab.errors import LabError
+from canfar_lab.studio_tabs import CHAT_PORT
+
+_SUBCOMMAND = "canfar_lab.studio.subcommand"
 
 
 class _RepoOrSubcommand(TyperGroup):
@@ -32,9 +35,17 @@ class _RepoOrSubcommand(TyperGroup):
         if args and self.get_command(ctx, args[0]) is not None:
             super().parse_args(ctx, [])
             ctx._protected_args, ctx.args = args[:1], args[1:]
+            ctx.meta[_SUBCOMMAND] = True
             return ctx.args
         ctx.allow_interspersed_args = True
         return super().parse_args(ctx, args)
+
+    def get_params(self, ctx: Any) -> list[Any]:
+        # A subcommand's usage line is "studio review …", not "studio [repo] review …".
+        params = super().get_params(ctx)
+        if ctx.meta.get(_SUBCOMMAND):
+            return [p for p in params if not isinstance(p, TyperArgument)]
+        return params
 
 
 studio_app = typer.Typer(
@@ -130,43 +141,16 @@ def studio_status_cmd(
 
     if status_data is None:
         # Fallback to direct port checks
+        from canfar_lab.studio_tabs import load_tabs
+
         services = {
-            "agent": {
-                "name": "Chat",
-                "port": 3080,
-                "path": "/",
-                "up": _check_port_open("127.0.0.1", 3080),
-            },
-            "terminal": {
-                "name": "Terminal",
-                "port": 4793,
-                "path": "/terminal/",
-                "up": _check_port_open("127.0.0.1", 4793),
-            },
-            "jupyter": {
-                "name": "JupyterLab",
-                "port": 8888,
-                "path": "/jupyter/",
-                "up": _check_port_open("127.0.0.1", 8888),
-            },
-            "marimo": {
-                "name": "marimo",
-                "port": 2718,
-                "path": "/marimo/",
-                "up": _check_port_open("127.0.0.1", 2718),
-            },
-            "vscode": {
-                "name": "VS Code",
-                "port": 8080,
-                "path": "/vscode/",
-                "up": _check_port_open("127.0.0.1", 8080),
-            },
-            "hub": {
-                "name": "Settings",
-                "port": 4792,
-                "path": "/lab/",
-                "up": _check_port_open("127.0.0.1", 4792),
-            },
+            tab.id: {
+                "name": tab.label,
+                "port": tab.live_port(),
+                "path": tab.path,
+                "up": _check_port_open("127.0.0.1", tab.live_port()),
+            }
+            for tab in load_tabs()
         }
         laptop = not _on_skaha()
         for key, svc in services.items():
@@ -248,7 +232,7 @@ def studio_status_cmd(
     cpus = res.get("cpus", 1)
     if laptop:
         agent_svc = services_map.get("agent") or {}
-        ui.print_hint(f"Chat: http://127.0.0.1:{agent_svc.get('port', 3080)}/")
+        ui.print_hint(f"Chat: http://127.0.0.1:{agent_svc.get('port', CHAT_PORT)}/")
         ui.print_hint("The other tabs exist only in a CANFAR Studio session.")
     else:
         ui.print_hint(f"Resources: {cpus} CPU cores | Scratch free: {scratch_free} GB")
@@ -261,7 +245,7 @@ def studio_main(
         str | None,
         typer.Argument(help="Project folder to open (default: current directory)."),
     ] = None,
-    port: Annotated[int, typer.Option("--port", help="Chat (dsh) web port.")] = 3080,
+    port: Annotated[int, typer.Option("--port", help="Chat (dsh) web port.")] = CHAT_PORT,
     profile: Annotated[
         Literal["laptop", "canfar"] | None,
         typer.Option(
@@ -528,7 +512,7 @@ def studio_main(
     ui.print_hint(f"CANFAR Studio ({resolved_profile}) → {url}  (repo {repo_path})")
     ui.print_hint(f"  dsh profile: {_sp.STUDIO_PROFILE_NAME} — state in {prep.get('state_root')}")
     if listen["desk"]:
-        ui.print_hint("  Click Desk (top right) to sync this repo with CANFAR or launch a session.")
+        ui.print_hint("  The CANFAR bar (top right) syncs this repo or launches a session.")
     ui.print_hint("  Team review: New session → preset «CANFAR Studio Team»")
     if with_team:
         ui.print_hint("  Agent Teams: ask for a team in the chat (roster + shared task board)")

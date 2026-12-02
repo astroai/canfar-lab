@@ -63,9 +63,11 @@ def agent_verify_cmd(
 ) -> None:
     """Check agent setup (configs, syntax, launch). Use --fix to repair, --clean for stale state."""
     from canfar_lab.agent import inventory as agent_inventory
+    from canfar_lab.agent.registry import resolve_agent_id
     from canfar_lab.agent.setup_state import read_setup_state
     from canfar_lab.cli.context import merge_opts
 
+    agent = resolve_agent_id(agent) if agent else agent
     opts = merge_opts(ctx, dry_run=dry_run)
     home = Path.home()
 
@@ -319,8 +321,10 @@ def agent_install_cmd(
       canfar lab agent install --root home opencode
       canfar lab agent install --restore
     """
+    from canfar_lab.agent.registry import resolve_agent_id
+
     opts = get_opts(ctx)
-    names = list(tools or [])
+    names = [resolve_agent_id(n) for n in (tools or [])]
     if root is not None:
         from canfar_lab.agent.bin_root import set_bin_root
 
@@ -457,7 +461,9 @@ def agent_remove_cmd(
     ] = False,
 ) -> None:
     """Uninstall a managed agent CLI from $SCRATCH/.local/bin (CANFAR_LAB_BIN_DIR)."""
-    from canfar_lab.agent.registry import remove_registry_agent
+    from canfar_lab.agent.registry import remove_registry_agent, resolve_agent_id
+
+    tool = resolve_agent_id(tool)
     from canfar_lab.cli.context import merge_opts
 
     opts = merge_opts(ctx, dry_run=dry_run)

@@ -128,20 +128,15 @@ def user_bin_dir(work: Path, scratch: Path | None) -> Path:
     ``/arc/home`` (``~/.local/bin``) is NFS and too slow for agent CLI installs.
     Override with ``CANFAR_LAB_BIN_DIR``. Configs still live under ``$HOME``.
     """
-    for key in ("CANFAR_LAB_BIN_DIR",):
-        raw = os.environ.get(key, "").strip()
-        if raw:
-            path = Path(raw)
-            path.mkdir(parents=True, exist_ok=True)
-            return path
-    if scratch is not None:
-        from canfar_lab.agent.bin_root import ROOT_HOME, effective_root
+    from canfar_lab.agent.bin_root import bin_dir_override, session_bin_dir
 
-        if effective_root(Path.home(), scratch) == ROOT_HOME:
-            path = Path.home() / ".local" / "bin"
-            path.mkdir(parents=True, exist_ok=True)
-            return path
-        path = scratch / ".local" / "bin"
+    home = Path.home()
+    override = bin_dir_override(home, scratch)
+    if override is not None:
+        _try_mkdir(override)
+        return override
+    if scratch is not None:
+        path = session_bin_dir(home, scratch)
         try:
             path.mkdir(parents=True, exist_ok=True)
             return path
@@ -159,8 +154,21 @@ def user_bin_dir(work: Path, scratch: Path | None) -> Path:
     # session runtime root — scratch-backed when scratch exists, else
     # work-dir-backed (same pattern as uv/pixi/mamba runtime dirs).
     path = runtime_root(work, scratch) / "bin"
-    path.mkdir(parents=True, exist_ok=True)
+    _try_mkdir(path)
     return path
+
+
+def _try_mkdir(path: Path) -> bool:
+    """Create *path*; False when the disk refuses (read-only home, full quota).
+
+    Resolving paths must not crash ``status``, ``env export`` or the shell
+    profile; the install that later writes there reports the real error.
+    """
+    try:
+        path.mkdir(parents=True, exist_ok=True)
+    except OSError:
+        return False
+    return True
 
 
 def team_bin_dir() -> Path | None:
@@ -175,7 +183,7 @@ def team_bin_dir() -> Path | None:
         return None
 
 
-def npm_prefix_dir(bin_dir: Path) -> Path:
+def _npm_prefix(bin_dir: Path) -> Path:
     """npm global prefix — parent of the managed bin dir (scratch ``.local``)."""
     for key in ("CANFAR_LAB_NPM_PREFIX", "NPM_CONFIG_PREFIX"):
         raw = os.environ.get(key, "").strip()
@@ -308,9 +316,9 @@ class SessionEnv:
             self.xdg_data_home / "hermes-home",
             self.canfar_lab_npm_prefix,
         ):
-            path.mkdir(parents=True, exist_ok=True)
+            _try_mkdir(path)  # one unwritable cache must not drop the whole env
         if self.canfar_lab_team_bin is not None:
-            self.canfar_lab_team_bin.mkdir(parents=True, exist_ok=True)
+            _try_mkdir(self.canfar_lab_team_bin)
         # omp only honors XDG when $XDG_*/omp already exists (upstream DirResolver).
         from canfar_lab.core.home_layout import ensure_omp_xdg_roots, seed_hermes_home
 
@@ -331,8 +339,10 @@ def _pythonpath_extra(work: Path) -> str:
                 parts.append(line)
     existing = os.environ.get("PYTHONPATH", "").strip()
     if existing:
-        parts.append(existing)
-    return ":".join(parts)
+        parts.extend(p for p in existing.split(":") if p)
+    # The profile re-sources this export in every nested shell; the previous
+    # export is now ``existing``, so keep the first copy of each entry only.
+    return ":".join(dict.fromkeys(parts))
 
 
 def resolve_session_env(*, ensure: bool = True) -> SessionEnv:
@@ -378,7 +388,7 @@ def resolve_session_env(*, ensure: bool = True) -> SessionEnv:
         project_dir=find_arc_project_root(),
         canfar_lab_bin_dir=bin_dir,
         canfar_lab_team_bin=team_bin_dir(),
-        canfar_lab_npm_prefix=npm_prefix_dir(bin_dir),
+        canfar_lab_npm_prefix=_npm_prefix(bin_dir),
         canfar_lab_runtime_root=runtime,
         canfar_lab_save_dir=get_settings().resolve_save_dir(),
         canfar_lab_config_dir=config_dir(),

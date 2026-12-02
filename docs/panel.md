@@ -1,4 +1,4 @@
-# AstroAI Panel / Studio Team (`canfar lab studio review`)
+# Studio review (`canfar lab studio review`)
 
 ![AstroAI](../src/canfar_lab/data/brand/astroai-logo.png)
 
@@ -18,9 +18,9 @@ Skaha proxy notes:
 
 ```bash
 pip install canfar-lab
-canfar-lab agent setup --recommended   # recommended agents + dsh / review-bench
-canfar-lab studio review doctor                # dsh presence + keys (no model choice)
-canfar-lab studio review run /scratch/src/zensus "C1: 90% intervals cover 90% on 2024 split; C2: bias slope |.|<0.01" smoke
+canfar lab agent setup --recommended   # recommended agents + dsh / review-bench
+canfar lab studio review doctor                # dsh presence + keys (no model choice)
+canfar lab studio review run /scratch/src/zensus "C1: 90% intervals cover 90% on 2024 split; C2: bias slope |.|<0.01" smoke
 ```
 
 `--dry-run` prints the resolved repo,

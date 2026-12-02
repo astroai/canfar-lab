@@ -45,6 +45,7 @@ from canfar_lab.agent.install_fetch import (
     _require,
     _session_environ,
     _verify_cmd,
+    _verify_runs,
     curl_installer_environ,
     find_curl_binary,
     npm_global_install_cmd,
@@ -70,6 +71,17 @@ def install_tool(name: str, *, dry_run: bool = False) -> None:
 
     with agent_setup_lock():
         _install_tool_locked(name, INSTALL_TIMEOUT_SEC)
+
+
+def _registry_npm_allow_scripts(agent_id: str) -> list[str] | None:
+    """``install.allow_scripts`` (or ``npm_allow_scripts`` for a curl agent's
+    npm fallback) from the agent YAML; ``None`` when the tree is unreviewed."""
+    from canfar_lab.agent.registry_store import get_registry_agent
+
+    agent = get_registry_agent(agent_id) or {}
+    install = agent.get("install") or {}
+    value = install.get("npm_allow_scripts", install.get("allow_scripts"))
+    return list(value) if isinstance(value, list) else None
 
 
 def _install_tool_locked(name: str, npm_timeout: int) -> None:
@@ -126,13 +138,18 @@ def _install_tool_locked(name: str, npm_timeout: int) -> None:
         if not copilot_bin.is_file() and shutil.which("copilot") is None:
             _require("npm")
             run(
-                npm_global_install_cmd(_npm_prefix(), "@github/copilot@latest"),
+                npm_global_install_cmd(
+                    _npm_prefix(),
+                    "@github/copilot@latest",
+                    allow_scripts=_registry_npm_allow_scripts("copilot"),
+                ),
                 env=npm_install_environ(),
                 timeout=npm_timeout,
             )
             copilot_bin = _npm_prefix() / "bin" / "copilot"
         _link_into_local_bin(copilot_bin, "copilot")
         _verify_cmd("copilot", extra_paths=[copilot_bin])
+        _verify_runs("copilot")
     elif name == "hermes":
         # Nous Research Hermes Agent — self-contained installer (bootstraps its
         # own Python/uv/Node), first-class OpenRouter + headless `hermes -z`.
@@ -145,13 +162,18 @@ def _install_tool_locked(name: str, npm_timeout: int) -> None:
         # Requires Node >= 24.15 — Node 24.18.1 LTS is baked into the base image.
         _require("npm")
         run(
-            npm_global_install_cmd(_npm_prefix(), "openclaw@latest"),
+            npm_global_install_cmd(
+                _npm_prefix(),
+                "openclaw@latest",
+                allow_scripts=_registry_npm_allow_scripts("openclaw"),
+            ),
             env=npm_install_environ(),
             timeout=npm_timeout,
         )
         openclaw_bin = _npm_prefix() / "bin" / "openclaw"
         _link_into_local_bin(openclaw_bin, "openclaw")
         _verify_cmd("openclaw", extra_paths=[openclaw_bin])
+        _verify_runs("openclaw")
     elif name == "qoder":
         env = {"XDG_BIN_DIR": str(_bin_dir())}
         with contextlib.suppress(subprocess.CalledProcessError, LabError):
@@ -163,13 +185,18 @@ def _install_tool_locked(name: str, npm_timeout: int) -> None:
         if shutil.which("qodercli") is None and not (_bin_dir() / "qodercli").is_file():
             _require("npm")
             run(
-                npm_global_install_cmd(_npm_prefix(), "@qoder-ai/qodercli@latest"),
+                npm_global_install_cmd(
+                    _npm_prefix(),
+                    "@qoder-ai/qodercli@latest",
+                    allow_scripts=_registry_npm_allow_scripts("qoder"),
+                ),
                 env=npm_install_environ(),
                 timeout=npm_timeout,
             )
             npm_bin = _npm_prefix() / "bin" / "qodercli"
             _link_into_local_bin(npm_bin, "qodercli")
             _link_into_local_bin(npm_bin, "qoder")
+            _verify_runs("qoder")
         _verify_cmd("qodercli")
     elif name == "ast-grep":
         if arch not in ("x86_64", "aarch64"):
@@ -421,6 +448,7 @@ __all__ = [
     "_link_into_local_bin",
     "_npm_prefix",
     "_npm_version_tuple",
+    "_verify_runs",
     "classify_binary",
     "clear_legacy_scratch_binary",
     "curl_installer_environ",

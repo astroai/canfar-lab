@@ -73,9 +73,11 @@ def resolve_dashboard_url(
 
     Returns ``None`` when nothing is resolvable.
     """
-    explicit = address or os.environ.get("CANFAR_RAY_JOBS_ADDRESS", "").strip()
-    if not explicit:
-        explicit = os.environ.get("RAY_DASHBOARD_URL", "").strip()
+    explicit = address
+    for var in ("CANFAR_RAY_JOBS_ADDRESS", "ASTROAI_RAY_JOBS_ADDRESS", "RAY_DASHBOARD_URL"):
+        if explicit:
+            break
+        explicit = os.environ.get(var, "").strip()
     if explicit:
         return explicit.strip()
 

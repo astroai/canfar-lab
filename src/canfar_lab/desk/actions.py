@@ -11,7 +11,6 @@ from __future__ import annotations
 import json
 import os
 import subprocess
-import sys
 import time as time_mod
 import webbrowser
 from collections.abc import Callable
@@ -19,17 +18,13 @@ from pathlib import Path
 from typing import Any
 
 from canfar_lab.config.settings import get_settings
-from canfar_lab.desk import agents_page, apps
+from canfar_lab.desk import apps
 from canfar_lab.desk import state as state_mod
 from canfar_lab.errors import LabError
-from canfar_lab.session_urls import contrib_url
 from canfar_lab.sync import arc_data
 from canfar_lab.sync import bus as bus_mod
 from canfar_lab.sync.catalog import load_catalog
 from canfar_lab.sync.engine import SyncEngine
-
-#: Tools that open *in the session* from the desk dock.
-TOOL_SUFFIXES = {"marimo": "/marimo/", "jupyter": "/jupyter/lab", "hub": "/hub/"}
 
 STATE_CACHE_SECONDS = 5.0
 
@@ -57,9 +52,7 @@ class DeskActions:
         home: Path | None = None,
         settings=None,  # noqa: ANN001 — LabSettings
         opener: Callable[[str], bool] = webbrowser.open,
-        ops_factory=None,  # noqa: ANN001 — callable → CanfarOps
         engine_factory=None,  # noqa: ANN001 — callable(SyncEngine)
-        popen: Callable[..., object] = subprocess.Popen,
         canfar_run: Callable[[list[str]], tuple[int, str, str]] | None = None,
         dsh_bin: str | None = None,
         dsh_spec: str | None = None,
@@ -70,9 +63,7 @@ class DeskActions:
         self.home = Path(home) if home else Path.home()
         self.settings = settings or get_settings()
         self._opener = opener
-        self._ops_factory = ops_factory or state_mod.canfar_ops
         self._engine_factory = engine_factory
-        self._popen = popen
         self._canfar_run = canfar_run or _run_canfar
         self.dsh_bin = dsh_bin
         self.dsh_spec = dsh_spec
@@ -96,11 +87,6 @@ class DeskActions:
             side=side,
             exclude=list(getattr(self.settings, "sync_exclude", []) or []),
             say=self._say,
-        )
-
-    def _session(self) -> dict[str, Any] | None:
-        return state_mod.studio_session(
-            self._ops_factory(), name=str(getattr(self.settings, "session_name", "astroai-studio"))
         )
 
     def state(self, payload: dict[str, Any] | None = None) -> dict[str, Any]:
@@ -128,14 +114,7 @@ class DeskActions:
             "state": self.state,
             "sync_to_canfar": self.sync_to_canfar,
             "launch_studio": self.launch_studio,
-            "open_tool": self.open_tool,
-            "open_editor": self.open_editor,
-            "open_terminal": self.open_terminal,
-            "cluster": self.cluster,
             "login": self.login,
-            "agents_state": self.agents_state,
-            "agents_key": self.agents_key,
-            "agents_setup": self.agents_setup,
         }
         handler = handlers.get(str(action))
         if handler is None:
@@ -262,74 +241,6 @@ class DeskActions:
             "error": "" if opened == 0 else err.strip(),
         }
 
-    def open_tool(self, payload: dict[str, Any]) -> dict[str, Any]:
-        tool = str(payload.get("tool") or "")
-        if tool in ("jupyter", "marimo"):
-            try:
-                launched = apps.ensure_local_app(
-                    tool,
-                    self.root,
-                    home=self.home,
-                    opener=self._opener,
-                    popen=self._popen,
-                )
-            except LabError as exc:
-                return {"ok": False, "error": exc.message, "hint": exc.hint}
-            return {
-                "ok": True,
-                "tool": tool,
-                "url": launched["url"],
-                "opened": launched["opened"],
-                "local": True,
-            }
-        suffix = TOOL_SUFFIXES.get(tool)
-        if suffix is None:
-            raise LabError(f"unknown tool: {tool}")
-        session = self._session()
-        if not session or not session.get("id"):
-            return {
-                "ok": False,
-                "error": "No running Studio session",
-                "hint": "Press Sync to CANFAR, then retry.",
-            }
-        base = str(session.get("url") or contrib_url(str(session["id"])))
-        url = f"{base}{suffix}"
-        opened = bool(self._opener(url))
-        return {"ok": True, "tool": tool, "url": url, "opened": opened, "session": session}
-
-    def open_editor(self, payload: dict[str, Any]) -> dict[str, Any]:
-        target = Path(str(payload.get("path") or self.root)).expanduser()
-        if not target.is_dir():
-            return {"ok": False, "error": f"not a directory: {target}"}
-        description = apps.open_editor(target, str(getattr(self.settings, "apps_editor", "vscode")))
-        return {"ok": True, "path": str(target), "opened": description}
-
-    def open_terminal(self, payload: dict[str, Any]) -> dict[str, Any]:
-        target = Path(str(payload.get("path") or self.root)).expanduser()
-        if not target.is_dir():
-            return {"ok": False, "error": f"not a directory: {target}"}
-        description = apps.open_terminal(
-            target, str(getattr(self.settings, "apps_terminal", "auto"))
-        )
-        return {"ok": True, "path": str(target), "opened": description}
-
-    def agents_state(self, payload: dict[str, Any]) -> dict[str, Any]:
-        return agents_page.snapshot(self.home)
-
-    def agents_key(self, payload: dict[str, Any]) -> dict[str, Any]:
-        try:
-            return agents_page.change_key(
-                self.home, str(payload.get("key") or ""), payload.get("value")
-            )
-        except LabError as exc:
-            return {"ok": False, "error": exc.message, "hint": exc.hint}
-
-    def agents_setup(self, payload: dict[str, Any]) -> dict[str, Any]:
-        try:
-            return agents_page.setup_agent(self.home, str(payload.get("id") or ""))
-        except LabError as exc:
-            return {"ok": False, "error": exc.message, "hint": exc.hint}
-
     def login(self, payload: dict[str, Any]) -> dict[str, Any]:
         description = apps.open_terminal(
             self.root, str(getattr(self.settings, "apps_terminal", "auto"))
@@ -341,27 +252,5 @@ class DeskActions:
             "hint": "Finish the device login in the terminal, then press Sync to CANFAR again.",
         }
 
-    def cluster(self, payload: dict[str, Any]) -> dict[str, Any]:
-        mode = str(payload.get("mode") or "status")
-        if mode == "status":
-            try:
-                row = self._ops_factory().find_manager()
-            except Exception as exc:  # noqa: BLE001 — no client / no auth
-                return {"ok": False, "error": str(exc)}
-            return {"ok": True, "mode": mode, "manager": row}
-        if mode not in ("start", "stop"):
-            raise LabError(f"unknown cluster mode: {mode}")
-        log = self.home / ".canfar" / "lab" / "desk-cluster.log"
-        log.parent.mkdir(parents=True, exist_ok=True)
-        cmd = [sys.executable, "-m", "canfar_lab.cli.main", "cluster", mode]
-        with log.open("ab") as handle:
-            self._popen(cmd, stdout=handle, stderr=handle, start_new_session=True)
-        return {
-            "ok": True,
-            "mode": mode,
-            "log": str(log),
-            "hint": "watch with: canfar lab cluster status",
-        }
 
-
-__all__ = ["TOOL_SUFFIXES", "DeskActions"]
+__all__ = ["DeskActions"]

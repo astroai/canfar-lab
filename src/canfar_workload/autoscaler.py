@@ -40,7 +40,7 @@ from typing import Any
 
 from canfar_workload.canfar_ops import CanfarOps
 from canfar_workload.ray_cluster import parse_worker_ip_from_logs
-from canfar_workload.settings import manager_pod_ip
+from canfar_workload.settings import manager_pod_ip, ray_image
 
 logger = logging.getLogger(__name__)
 
@@ -57,7 +57,7 @@ try:  # pragma: no cover - exercised in images where ray is installed
 except ImportError as exc:
     _RayNodeProvider = object  # type: ignore[assignment,misc]
     _RAY_NODE_PROVIDER_IMPORT_ERROR = exc
-    logger.warning("Ray NodeProvider import failed; autoscaler disabled: %r", exc)
+    logger.debug("Ray NodeProvider import failed; autoscaler disabled: %r", exc)
 
 _TERMINAL_SESSION_STATUSES = {"Failed", "Error", "Succeeded", "Completed", "Terminating"}
 _RUNNING_SESSION_STATUSES = {"Running"}
@@ -107,10 +107,7 @@ def _autoscaler_worker_name(cluster_name: str, *, ms: int | None = None) -> str:
 
 
 def _default_worker_image() -> str:
-    tag = os.environ.get("RAY_IMAGE_TAG", os.environ.get("BUILD_TAG", "latest"))
-    registry = os.environ.get("REGISTRY", "images.canfar.net")
-    owner = os.environ.get("OWNER", "astroai")
-    return f"{registry}/{owner}/ray-worker:{tag}"
+    return ray_image("ray-worker")
 
 
 class CanfarNodeProvider(_RayNodeProvider):  # type: ignore[misc,valid-type]

@@ -82,8 +82,44 @@ must outlive the session belongs under `/arc`:
 /scratch/...               # this session only: state, caches, working data
 ```
 
-Export a session you want to keep before shutting down; `canfar lab studio --doctor`
-reminds you with the resolved state path.
+Settings snapshots carry the Chat history (`sessions/`, `sessions.sqlite*`,
+`spill/` of this state root) to `/arc` and back; see USAGE.md → Pick up where
+you left off. They find the state root by reading
+`session-persistence-jsonl.root` from the profile layer, so they follow what dsh
+was told. The image's `$ASTROAI_STUDIO_STATE` (`$SCRATCH/.dsh-$USER`) is a
+different directory: the image's own runtime (pnpm store, logs, tokens, tool
+markers). It holds no chats and is not saved.
+
+### Session resume and tabs (contract for the Studio proxy)
+
+`canfar lab web` (the ⚙ Settings server, behind the proxy on `/lab/`) owns
+session snapshots. Same rules as every other Settings route: loopback only,
+`Authorization: Bearer <lab token>` (the proxy adds it), and writes need the
+`X-Canfar-Lab: 1` header. Bodies are JSON, at most 64 KiB.
+
+| Method and path | Body | Reply |
+|---|---|---|
+| `POST /api/session/tabs` | `{"tabs": [{"id": "jupyter", "files": ["proj/a.ipynb"]}, …], "active": "jupyter", "jupyter_workspace": "default"}` | `200 {"ok", "tabs", "active", "jupyter_workspace", "source": "live", "updated_at"}`; `400` on a bad body |
+| `GET /api/session/tabs` | — | `200` same shape. `source` is `"live"` (posted this session), `"snapshot:<name>"` (from the snapshot just resumed), or `null` with `tabs: []` |
+| `POST /api/session/resume` | `{"name"?: "<snapshot>", "install_envs"?: true}` | `202 {"ok", "job"}`; the job's `result` has `restored`, `skipped`, `repo_results`, `envs`, `chats`, `dsh`, `tabs`. `400` when there is no snapshot |
+| `POST /api/session/fresh` | — | `200`: "Start fresh"; Settings stops offering the resume card this session |
+| `GET /api/jobs/<id>` / `…/events` | — | job progress, as for every Settings job |
+
+Tab ids: 1-32 of `a-z 0-9 - _ .` (the ids of the image's `studio-tabs.json`: `agent`,
+`terminal`, `jupyter`, `marimo`, `vscode`, `lab`). At most 32 tabs and 200
+files per tab; `active` must be one of the ids; file paths are as the tab knows
+them (relative to the code folder, or absolute). The proxy should:
+
+1. post the tab list whenever a tab or its open file changes (debounced; the
+   latest post wins, and the next snapshot takes it);
+2. on page load, `GET /api/session/tabs`; when `source` starts with
+   `snapshot:` reopen those tabs and files once, then post the live list;
+3. after a resume job it started finishes (`GET /api/jobs/<id>` until not
+   `running`), do the same with `result.tabs`.
+
+Tabs travel only inside snapshots; the live list is per session
+(`$SCRATCH/.canfar-lab-session-$USER/tabs.json`, `$CANFAR_LAB_SESSION_DIR`
+overrides).
 
 ## Teams
 
@@ -151,6 +187,67 @@ from Settings → Models, the environment, `~/.canfar/lab/.env`, or
 in Settings → pick a model. Add a gateway by hand in **Settings → Add a custom
 provider**, or declare it once in `support.yaml` so every machine and image
 gets it.
+
+### A free local model (opt-in)
+
+No key yet? Chat can use **Gemma 4 E2B** (Apache-2.0) on the session's own CPU:
+private, free and keyless, but slower and weaker than a provider model. Settings
+offers it in the Chat step ("Use a free local model"); the CLI is
+`canfar lab model use local`. Limits, stated where it is offered:
+
+- the first reply takes about a minute (Chat's system prompt and tools are
+  ~5.7k tokens on a CPU; later turns reuse that cache), then 5-20 tokens/s;
+- ~3.5 GB of RAM; refused below 6 GB of RAM or 2 cores;
+- weights (2.8 GB, `gemma-4-E2B-it-Q4_0.gguf`) live on `$SCRATCH`, never `$HOME`.
+
+How it works: the weights are copied from the operator's staged copy
+(`$CANFAR_LAB_MODEL_DIR`, below) to `$SCRATCH/.canfar-lab/models/` and checked
+(sha256), or downloaded from Hugging Face when nothing is staged.
+`llama-server` (`/opt/astroai/bin/llama-server`, else `$CANFAR_LAB_LLAMA_SERVER`,
+else `PATH`) listens on `127.0.0.1` only (port 11435 when free), one slot, 16k
+context, one thread per core, weights read into RAM, thinking off, with a
+per-user key. Chat gets a hand-declared `local` route plus that key
+(`CANFAR_LAB_LOCAL_MODEL_KEY` in `$DSH_HOME/.credentials.yaml`):
+
+```yaml
+- id: llm-pi-ai
+  config:
+    providers:
+      local:
+        apiKeyEnv: CANFAR_LAB_LOCAL_MODEL_KEY
+        api: openai-completions
+        baseURL: http://127.0.0.1:11435/v1
+        displayName: Local (Gemma 4 E2B)
+        models:
+        - {id: gemma-4-e2b, name: Gemma 4 E2B (local), contextWindow: 16384,
+           maxTokens: 2048, input: [text]}
+- id: agent-default-model
+  config: {provider: local, model: gemma-4-e2b}
+```
+
+This is the one case where canfar-lab writes `agent-default-model`, and only
+while the local model is chosen: `canfar lab model use provider` stops the
+server, drops the route and the key, and restores the default you had before.
+The choice is kept in `~/.canfar/lab/local-model.json`.
+
+**Operators** stage the weights once in a shared, read-only place and point
+sessions at it:
+
+```bash
+canfar lab model stage --to /arc/projects/<project>/models/gemma-4-e2b
+export CANFAR_LAB_MODEL_DIR=/arc/projects/<project>/models/gemma-4-e2b   # image env, or model_dir in config.yaml
+```
+
+`stage` downloads (or `--from FILE` copies), verifies the sha256 and writes
+`manifest.json` (file, size, sha256, license, source). There is no default path.
+
+**Images** ship `llama-server` at `/opt/astroai/bin/llama-server` and run this at
+every session start, in the background; it does nothing unless the user chose
+the local model:
+
+```bash
+canfar lab model ensure >/tmp/canfar-lab-model.log 2>&1 &
+```
 
 ## CANFAR
 

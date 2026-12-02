@@ -47,10 +47,14 @@ class _Session:
 
 _canfar_config.Configuration = _Configuration
 _canfar_sessions.Session = _Session
-sys.modules.setdefault("canfar", _canfar)
-sys.modules.setdefault("canfar.models", _canfar_models)
-sys.modules.setdefault("canfar.models.config", _canfar_config)
-sys.modules.setdefault("canfar.sessions", _canfar_sessions)
+try:  # the real client is a hard dependency; stub only when it is missing
+    import canfar.models.config  # noqa: F401
+    import canfar.sessions  # noqa: F401
+except ImportError:
+    sys.modules.setdefault("canfar", _canfar)
+    sys.modules.setdefault("canfar.models", _canfar_models)
+    sys.modules.setdefault("canfar.models.config", _canfar_config)
+    sys.modules.setdefault("canfar.sessions", _canfar_sessions)
 sys.modules.setdefault("ray", MagicMock(__version__="2.56.1"))
 
 from canfar_workload.canfar_ops import (  # noqa: E402
@@ -153,7 +157,7 @@ class TestCanfarOpsCreateHeadless:
     def test_success_single_replica(self, monkeypatch: pytest.MonkeyPatch) -> None:
         ops = CanfarOps()
         with (
-            patch("canfar_workload.canfar_ops._registry_configured", return_value=True),
+            patch("canfar_workload.canfar_ops._registry_credential", return_value=MagicMock()),
             patch("canfar_workload.canfar_ops._registry_env", return_value={}),
             patch.object(ops, "_fresh_session") as mock_new,
         ):
@@ -170,7 +174,7 @@ class TestCanfarOpsCreateHeadless:
     def test_multiple_replicas(self, monkeypatch: pytest.MonkeyPatch) -> None:
         ops = CanfarOps()
         with (
-            patch("canfar_workload.canfar_ops._registry_configured", return_value=True),
+            patch("canfar_workload.canfar_ops._registry_credential", return_value=MagicMock()),
             patch("canfar_workload.canfar_ops._registry_env", return_value={}),
             patch.object(ops, "_fresh_session") as mock_new,
         ):
@@ -184,7 +188,7 @@ class TestCanfarOpsCreateHeadless:
     def test_no_registry_credentials(self, monkeypatch: pytest.MonkeyPatch) -> None:
         ops = CanfarOps()
         with (
-            patch("canfar_workload.canfar_ops._registry_configured", return_value=False),
+            patch("canfar_workload.canfar_ops._registry_credential", return_value=None),
             pytest.raises(RuntimeError, match="Harbor registry credentials"),
         ):
             ops.create_headless(name="x", image="img")
@@ -192,7 +196,7 @@ class TestCanfarOpsCreateHeadless:
     def test_create_empty_recovers_via_name_probe(self, monkeypatch: pytest.MonkeyPatch) -> None:
         ops = CanfarOps()
         with (
-            patch("canfar_workload.canfar_ops._registry_configured", return_value=True),
+            patch("canfar_workload.canfar_ops._registry_credential", return_value=MagicMock()),
             patch("canfar_workload.canfar_ops._registry_env", return_value={}),
             patch.object(ops, "_fresh_session") as mock_new,
             patch.object(ops, "_resolve_ids_by_name", return_value=["recovered-sid"]) as probe,
@@ -885,3 +889,17 @@ class TestClusterStopTeardown:
         result = cluster_stop_payload()
         assert result["manager_found"] is False
         assert result["destroyed_manager"] is False
+
+
+def test_ray_image_tag_falls_back_to_latest_for_local(monkeypatch: pytest.MonkeyPatch) -> None:
+    from canfar_workload.settings import ray_image
+
+    monkeypatch.delenv("BUILD_TAG", raising=False)
+    monkeypatch.delenv("REGISTRY", raising=False)
+    monkeypatch.delenv("OWNER", raising=False)
+    monkeypatch.setenv("RAY_IMAGE_TAG", "26.12")
+    assert ray_image("ray-worker") == "images.canfar.net/astroai/ray-worker:26.12"
+    monkeypatch.setenv("RAY_IMAGE_TAG", "local")
+    assert ray_image("ray-manager") == "images.canfar.net/astroai/ray-manager:latest"
+    monkeypatch.delenv("RAY_IMAGE_TAG")
+    assert ray_image("ray-worker").endswith(":latest")

@@ -12,6 +12,10 @@ install:
   source: https://qoder.com/install
   post_binary_paths:
   - ~/.local/bin/qodercli
+  # npm >= 11.21 skips unlisted install scripts (prebuilt binaries, native modules).
+  npm_allow_scripts:
+  - '@qoder-ai/qodercli'
+  - 'sharp'
 config:
   path: "~/.config/qoder/astroai-notes.md"
   format: markdown

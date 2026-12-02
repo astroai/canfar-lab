@@ -257,10 +257,8 @@ def test_tar_zst_raises_on_zstd_failure(tmp_path: Path) -> None:
     mock_tar = MagicMock()
     mock_tar.stdout = MagicMock()
     mock_tar.returncode = 0
-    mock_tar.communicate.return_value = (b"", b"")
     mock_zstd = MagicMock()
     mock_zstd.returncode = 1
-    mock_zstd.communicate.return_value = (b"", b"fail")
 
     def popen(cmd: list[str], **_kwargs: object) -> MagicMock:
         return mock_tar if cmd[0] == "tar" else mock_zstd
@@ -361,3 +359,35 @@ def test_resolve_save_dir_hint_is_save_not_env_save(tmp_path: Path) -> None:
     with pytest.raises(LabError, match="canfar lab save missing") as exc:
         resolve_save_dir("missing", tmp_path, None)
     assert "env save" not in str(exc.value)
+
+
+def test_tar_zst_does_not_deadlock_on_chatty_tar_stderr(tmp_path: Path) -> None:
+    """tar warnings beyond a pipe buffer must not block the tar | zstd pipeline."""
+    import os
+    import subprocess as sp
+    import sys
+    import textwrap
+
+    fake = tmp_path / "bin"
+    fake.mkdir()
+    (fake / "tar").write_text(
+        "#!/bin/sh\nhead -c 300000 /dev/zero | tr '\\0' w >&2\nprintf payload\n",
+        encoding="utf-8",
+    )
+    (fake / "zstd").write_text("#!/bin/sh\ncat\n", encoding="utf-8")
+    for name in ("tar", "zstd"):
+        (fake / name).chmod(0o755)
+    src = tmp_path / "env"
+    src.mkdir()
+    out = tmp_path / "out.tar.zst"
+    code = textwrap.dedent(
+        f"""
+        from pathlib import Path
+        from canfar_lab.core.project import tar_zst
+        tar_zst(Path({str(src)!r}), Path({str(out)!r}), arcname="env")
+        """
+    )
+    env = {**os.environ, "PATH": f"{fake}:{os.environ.get('PATH', '')}"}
+    proc = sp.run([sys.executable, "-c", code], env=env, timeout=60, check=False)
+    assert proc.returncode == 0
+    assert out.read_bytes() == b"payload"

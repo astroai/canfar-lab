@@ -14,9 +14,10 @@ def main() -> None:
     args = sys.argv[1:]
     if args[:1] == ["lab"]:
         sys.argv = [sys.argv[0], *args[1:]]
-        from canfar_lab.cli.main import main_entry
+        from canfar_lab.cli.main import app
 
-        main_entry()
+        # Usage lines read ``canfar lab …``, not ``python -m canfar_lab.cli.dispatch``.
+        app(prog_name="canfar lab")
         return
     from canfar.cli.main import main as platform_main
 

@@ -8,6 +8,10 @@ tags: [agent, cli]
 install:
   method: npm
   source: cline@latest
+  # npm >= 11.21 skips unlisted install scripts (prebuilt binaries, native modules).
+  allow_scripts:
+  - 'cline'
+  - 'protobufjs'
 config:
   path: "~/.config/cline/cline-notes.md"
   format: markdown

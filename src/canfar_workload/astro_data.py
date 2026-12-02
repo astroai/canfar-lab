@@ -289,9 +289,7 @@ def cadc_download(uri: str, dest_dir: str | None = None) -> dict[str, Any]:
     if not cadcget:
         raise RuntimeError("cadcget not found (pip install cadcdata)")
     before = {p.name for p in dest.iterdir()}
-    proc = subprocess.run(
-        [cadcget, uri], cwd=dest, capture_output=True, text=True, timeout=3600, check=False
-    )
+    proc = _run_tool([cadcget, uri], cwd=dest, timeout=3600)
     if proc.returncode != 0:
         raise RuntimeError(f"cadcget failed: {(proc.stderr or proc.stdout).strip()[-600:]}")
     new = sorted(p for p in dest.iterdir() if p.name not in before)
@@ -302,13 +300,27 @@ def cadc_download(uri: str, dest_dir: str | None = None) -> dict[str, Any]:
     }
 
 
+def _run_tool(
+    cmd: list[str], *, timeout: int, cwd: Path | None = None
+) -> subprocess.CompletedProcess[str]:
+    """Run a CADC client; a timeout is a RuntimeError like every other failure.
+
+    Callers (CLI, MCP tools, Settings) handle RuntimeError; a raw
+    TimeoutExpired used to escape them as a traceback.
+    """
+    try:
+        return subprocess.run(
+            cmd, cwd=cwd, capture_output=True, text=True, timeout=timeout, check=False
+        )
+    except subprocess.TimeoutExpired as exc:
+        raise RuntimeError(f"{Path(cmd[0]).name} timed out after {timeout} s") from exc
+
+
 def _vos(cmd: list[str], timeout: int) -> str:
     exe = shutil.which(cmd[0])
     if not exe:
         raise RuntimeError(f"{cmd[0]} not found (pip install vos)")
-    proc = subprocess.run(
-        [exe, *cmd[1:]], capture_output=True, text=True, timeout=timeout, check=False
-    )
+    proc = _run_tool([exe, *cmd[1:]], timeout=timeout)
     if proc.returncode != 0:
         err = (proc.stderr or proc.stdout).strip()[-600:]
         hint = (

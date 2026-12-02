@@ -9,6 +9,11 @@ install:
   method: npm
   source: openclaw@latest
   requires_node: ">=24.15" # Node 24.18.1 LTS baked into the base image
+  # npm >= 11.21 skips unlisted install scripts (prebuilt binaries, native modules).
+  allow_scripts:
+  - 'openclaw'
+  - 'esbuild'
+  - 'protobufjs'
 config:
   path: "~/.openclaw/openclaw.json"
   format: json5

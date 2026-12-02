@@ -218,3 +218,13 @@ def test_mcp_call_resolve_target(served) -> None:
     )
     payload = json.loads(resp["result"]["content"][0]["text"])
     assert payload["dec_deg"] == pytest.approx(41.26875)
+
+
+def test_cadc_tool_timeout_is_a_runtime_error(tmp_path: Path, monkeypatch) -> None:
+    """TimeoutExpired escaped callers that handle RuntimeError (CLI, MCP)."""
+    tool = tmp_path / "vls"
+    tool.write_text("#!/bin/sh\nsleep 30\n", encoding="utf-8")
+    tool.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{tmp_path}:/usr/bin:/bin")
+    with pytest.raises(RuntimeError, match="vls timed out after 1 s"):
+        astro_data._vos(["vls", "vos:me"], timeout=1)
