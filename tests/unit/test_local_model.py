@@ -385,3 +385,64 @@ def test_cli_status_and_bad_choice(env: dict[str, Path], tmp_path: Path) -> None
     )
     assert staged.exit_code == 0, staged.output
     assert "CANFAR_LAB_MODEL_DIR" in staged.output
+
+
+# -- review fixes: stale route, leaked or wrong server --------------------------------
+
+
+def test_ensure_that_cannot_start_gives_chat_its_default_back(
+    env: dict[str, Path], hf: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    home = env["home"]
+    (home / ".dsh").mkdir()
+    previous = {"provider": "deepseek", "model": "deepseek-v4-flash"}
+    (home / ".dsh" / "settings.yaml").write_text(yaml.safe_dump({"agent-default-model": previous}))
+    lm.use_local(say=lambda _m: None)
+    lm.stop_server()  # the session ended; the next one is too small for the model
+    monkeypatch.setattr(lm, "memory_bytes", lambda: 2 * 1024**3)
+    with pytest.raises(LabError, match="previous default"):
+        lm.ensure(say=lambda _m: None)
+    doc = _settings(home)
+    assert doc["agent-default-model"] == previous  # no default pointing at a dead port
+    assert lm.PROVIDER_ID not in doc["llm-pi-ai"]["providers"]
+    assert lm.enabled()  # still chosen: a bigger session brings it back
+    monkeypatch.setattr(lm, "memory_bytes", lambda: 16 * 1024**3)
+    assert lm.ensure(say=lambda _m: None)["action"] == "running"
+    assert _settings(home)["agent-default-model"]["provider"] == lm.PROVIDER_ID
+    assert lm.read_choice()["previous_default"] == previous
+
+
+def test_interrupted_start_stops_the_server(
+    env: dict[str, Path], hf: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    seen: dict[str, int] = {}
+
+    def interrupted(_port: int, timeout: float = 2.0) -> bool:
+        info = json.loads(lm._runtime_file().read_text())
+        seen["pid"] = int(info["pid"])
+        raise KeyboardInterrupt
+
+    model = lm.ensure_weights(say=lambda _m: None)
+    monkeypatch.setattr(lm, "healthy", interrupted)
+    with pytest.raises(KeyboardInterrupt):
+        lm.start(model, say=lambda _m: None)
+    for _ in range(50):
+        if not lm._alive(seen["pid"]):
+            break
+        time.sleep(0.05)
+    assert not lm._alive(seen["pid"])
+    assert not lm._runtime_file().exists()
+
+
+def test_stop_server_leaves_a_recycled_pid_alone(env: dict[str, Path]) -> None:
+    import subprocess
+
+    other = subprocess.Popen(["sleep", "30"], start_new_session=True)
+    try:
+        lm.cache_dir().mkdir(parents=True, exist_ok=True)
+        lm._runtime_file().write_text(json.dumps({"pid": other.pid, "port": 1}))
+        assert lm.stop_server() is False
+        assert other.poll() is None
+    finally:
+        other.kill()
+        other.wait()

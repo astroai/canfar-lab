@@ -110,7 +110,9 @@ def _print_resumed(result: dict[str, Any]) -> None:
     if result["restored"]:
         ui.print_hint(f"  code: {', '.join(result['restored'])}")
     if result["skipped"]:
-        ui.print_hint(f"  kept as it was: {', '.join(result['skipped'])} (--yes replaces)")
+        # --yes replaces folders from a code tarball; a re-cloned repo is never replaced.
+        how = "" if result.get("repo_results") else " (--yes replaces)"
+        ui.print_hint(f"  kept as it was: {', '.join(result['skipped'])}{how}")
     for repo in result.get("repo_results") or []:
         if repo.get("status") == "failed":
             ui.print_warn(f"{repo['path']}: {repo.get('error')}")

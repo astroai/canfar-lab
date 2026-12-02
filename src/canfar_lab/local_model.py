@@ -557,21 +557,36 @@ def start(
     info = {"pid": proc.pid, "port": port, "model": str(model), "log": str(log)}
     _runtime_file().write_text(json.dumps(info), encoding="utf-8")
     deadline = began + timeout
-    while time.monotonic() < deadline:
-        if proc.poll() is not None:
-            tail = log.read_text(errors="replace").strip().splitlines()[-3:]
-            raise LabError(
-                f"llama-server exited ({proc.returncode}): " + " / ".join(tail),
-                hint=f"Full log: {log}",
-            )
-        if healthy(port, timeout=1.0):
-            info["load_sec"] = round(time.monotonic() - began, 1)
-            _runtime_file().write_text(json.dumps(info), encoding="utf-8")
-            say(f"Ready in {info['load_sec']:.0f} s on 127.0.0.1:{port}.")
-            return info
-        time.sleep(0.5)
+    try:
+        while time.monotonic() < deadline:
+            if proc.poll() is not None:
+                tail = log.read_text(errors="replace").strip().splitlines()[-3:]
+                raise LabError(
+                    f"llama-server exited ({proc.returncode}): " + " / ".join(tail),
+                    hint=f"Full log: {log}",
+                )
+            if healthy(port, timeout=1.0):
+                info["load_sec"] = round(time.monotonic() - began, 1)
+                _runtime_file().write_text(json.dumps(info), encoding="utf-8")
+                say(f"Ready in {info['load_sec']:.0f} s on 127.0.0.1:{port}.")
+                return info
+            time.sleep(0.5)
+    except BaseException:
+        # Ctrl-C or SIGTERM while loading: the server runs in its own session
+        # and would otherwise hold ~3.5 GB of RAM with no route pointing at it.
+        stop_server()
+        raise
     stop_server()
     raise LabError(f"llama-server did not answer within {timeout:.0f} s.", hint=f"Log: {log}")
+
+
+def _ours(pid: int) -> bool:
+    """Is *pid* still the llama-server we started (not a recycled pid)?"""
+    try:
+        argv = Path(f"/proc/{pid}/cmdline").read_bytes().split(b"\0")
+    except OSError:
+        return True  # no /proc to ask: trust the pid file
+    return b"--alias" in argv and MODEL_ID.encode() in argv
 
 
 def stop_server() -> bool:
@@ -583,7 +598,7 @@ def stop_server() -> bool:
         return False
     pid = int(info.get("pid") or 0)
     stopped = False
-    if pid and _alive(pid):
+    if pid and _alive(pid) and _ours(pid):
         with contextlib.suppress(OSError):
             os.killpg(pid, signal.SIGTERM)
         for _ in range(50):
@@ -782,7 +797,18 @@ def ensure(home: Path | None = None, *, say: Say = _print) -> dict[str, Any]:
     """Startup hook: bring the local model back if the user chose it; else do nothing."""
     if not enabled(home):
         return {"ok": True, "enabled": False, "action": "none"}
-    info = _bring_up(home, say)
+    try:
+        info = _bring_up(home, say)
+    except (LabError, OSError) as exc:
+        # The route from the last session points at a server that is gone:
+        # give Chat its previous default back for this session. The choice
+        # stays on, so a session that can run the model brings it back.
+        remove_route(home)
+        why = exc.message if isinstance(exc, LabError) else str(exc)
+        raise LabError(
+            f"{why} Chat uses your previous default model in this session.",
+            hint=exc.hint if isinstance(exc, LabError) else None,
+        ) from exc
     return {"ok": True, "enabled": True, "port": info["port"], "action": "running"}
 
 
