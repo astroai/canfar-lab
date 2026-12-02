@@ -28,7 +28,7 @@ Skills: `npx skills add …` (not managed by AstroAI)
 pixi install    # env under $WORK — never $HOME/.local
 pixi run …      # prefer over bare python3
 git push -u origin HEAD          # before another session/job needs this tip
-canfar lab save                     # env/lockfiles only — not your .py tree
+canfar lab save                     # session snapshot: code, branches, envs, chats, tabs
 canfar lab clone <you>/<repo> --update   # next session: latest fork tip + SHA
 canfar lab cluster start
 canfar lab run train.py --cpus 2
@@ -36,7 +36,7 @@ canfar lab run train.py --cpus 2
 
 **Code home on CANFAR:** `$WORK` → `/scratch/src` (dies with the session).
 Propagation modes: (1) GitHub push/pull via `clone --update` / `--ref`,
-(2) `save`/`resume` for envs, (3) `vos:$USER/astroai/` tarball, (4) 2+3.
+(2) `save`/`resume` for your next session, (3) `vos:$USER/astroai/` tarball, (4) 2+3.
 Same-session Ray packages the local tree; other pods need 1–4.
 
 **Never** `pip install --user` or install into `$HOME/.local` (`/arc/home` is small and shared). Headless: `PYTHONNOUSERSITE=1` and `unset PYTHONPATH`.

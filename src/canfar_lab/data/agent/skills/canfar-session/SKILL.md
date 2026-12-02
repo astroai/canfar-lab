@@ -38,8 +38,9 @@ left only on `/scratch` or `$HOME` is the wrong place for a job output.
   interactive session cap. Persist outputs to `/arc/projects/<group>` or
   `canfar data` before it ends.
 - Code reaches another pod by git (`canfar lab clone <repo> --update`), not
-  by a path on this session's `/scratch`. `canfar lab save` stores lockfiles,
-  not source.
+  by a path on this session's `/scratch`. `canfar lab save` keeps
+  this session (code, branches, lockfiles, chats, tabs) for the user's next
+  session, not for other pods.
 
 ## Quotas, usage and sharing on /arc
 

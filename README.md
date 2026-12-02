@@ -41,8 +41,8 @@ Images: [canfar-containers](https://github.com/astroai/canfar-containers).
 ```bash
 canfar lab                      # status banner
 canfar lab init mylab           # or: clone owner/repo
-canfar lab save                    # lockfile snapshot to /arc
-canfar lab resume mylab
+canfar lab save                    # code, branches, envs, chats, tabs to /arc
+canfar lab resume                  # next session: pick up where you left off
 canfar lab status                  # quotas, sessions (not the Ray cluster)
 
 canfar lab cluster start

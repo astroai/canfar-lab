@@ -113,26 +113,32 @@ canfar lab jobs logs <id> --follow
 
 ### `canfar lab save [NAME]`
 
-Save lockfiles + manifest to `~/.canfar/lab/saves/`, or list snapshots.
+Snapshot this session to `/arc`: code and branches (with uncommitted and
+unpushed work), environment lockfiles, agent chats and open Studio tabs. Same
+snapshots as the Settings page. See USAGE.md → Pick up where you left off.
 
 ```bash
 canfar lab save
-canfar lab save mylab --full
-canfar lab save mylab --to /arc/projects/team/env-saves/mylab
-canfar lab save --list
-canfar lab save --list --json
-canfar lab save --list --from /arc/projects/team/env-saves
+canfar lab save before-refactor
+canfar lab save --to /arc/projects/team/snapshots
+canfar lab save --no-chats --code refs       # branches + unpushed work, no copy
+canfar lab save --list [--json] [--from DIR]
+canfar lab save mylab --env-only [--full]    # old: lockfiles of this project only
 ```
 
-### `canfar lab resume NAME`
+### `canfar lab resume [NAME]`
 
-Restore a saved environment into `$SRCDIR/NAME` (or `--to`) and run install.
+Resume a snapshot (default: the newest) into your code folder (or `--to`).
+Projects that exist are kept unless `--yes` (the current copy is moved aside).
+`--install` rebuilds pixi / uv environments; otherwise the command is printed.
+An environment-only save is restored the old way.
 
 ```bash
-canfar lab resume mylab
-canfar lab resume mylab --yes
-canfar lab resume mylab --from /arc/projects/team/env-saves
-canfar lab resume mylab --to $SRCDIR/mylab --from /arc/projects/team/env-saves/mylab
+canfar lab resume
+canfar lab resume --list
+canfar lab resume before-refactor --install
+canfar lab resume --from /arc/projects/team/snapshots
+canfar lab resume mylab --from /arc/projects/team/env-saves   # an --env-only save
 ```
 
 ### `canfar lab status`

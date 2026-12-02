@@ -82,8 +82,44 @@ must outlive the session belongs under `/arc`:
 /scratch/...               # this session only: state, caches, working data
 ```
 
-Export a session you want to keep before shutting down; `canfar lab studio --doctor`
-reminds you with the resolved state path.
+Settings snapshots carry the Chat history (`sessions/`, `sessions.sqlite*`,
+`spill/` of this state root) to `/arc` and back; see USAGE.md → Pick up where
+you left off. They find the state root by reading
+`session-persistence-jsonl.root` from the profile layer, so they follow what dsh
+was told. The image's `$ASTROAI_STUDIO_STATE` (`$SCRATCH/.dsh-$USER`) is a
+different directory: the image's own runtime (pnpm store, logs, tokens, tool
+markers). It holds no chats and is not saved.
+
+### Session resume and tabs (contract for the Studio proxy)
+
+`canfar lab web` (the ⚙ Settings server, behind the proxy on `/lab/`) owns
+session snapshots. Same rules as every other Settings route: loopback only,
+`Authorization: Bearer <lab token>` (the proxy adds it), and writes need the
+`X-Canfar-Lab: 1` header. Bodies are JSON, at most 64 KiB.
+
+| Method and path | Body | Reply |
+|---|---|---|
+| `POST /api/session/tabs` | `{"tabs": [{"id": "jupyter", "files": ["proj/a.ipynb"]}, …], "active": "jupyter", "jupyter_workspace": "default"}` | `200 {"ok", "tabs", "active", "jupyter_workspace", "source": "live", "updated_at"}`; `400` on a bad body |
+| `GET /api/session/tabs` | — | `200` same shape. `source` is `"live"` (posted this session), `"snapshot:<name>"` (from the snapshot just resumed), or `null` with `tabs: []` |
+| `POST /api/session/resume` | `{"name"?: "<snapshot>", "install_envs"?: true}` | `202 {"ok", "job"}`; the job's `result` has `restored`, `skipped`, `repo_results`, `envs`, `chats`, `dsh`, `tabs`. `400` when there is no snapshot |
+| `POST /api/session/fresh` | — | `200`: "Start fresh"; Settings stops offering the resume card this session |
+| `GET /api/jobs/<id>` / `…/events` | — | job progress, as for every Settings job |
+
+Tab ids: 1-32 of `a-z 0-9 - _ .` (the ids of the image's `studio-tabs.json`: `agent`,
+`terminal`, `jupyter`, `marimo`, `vscode`, `lab`). At most 32 tabs and 200
+files per tab; `active` must be one of the ids; file paths are as the tab knows
+them (relative to the code folder, or absolute). The proxy should:
+
+1. post the tab list whenever a tab or its open file changes (debounced; the
+   latest post wins, and the next snapshot takes it);
+2. on page load, `GET /api/session/tabs`; when `source` starts with
+   `snapshot:` reopen those tabs and files once, then post the live list;
+3. after a resume job it started finishes (`GET /api/jobs/<id>` until not
+   `running`), do the same with `result.tabs`.
+
+Tabs travel only inside snapshots; the live list is per session
+(`$SCRATCH/.canfar-lab-session-$USER/tabs.json`, `$CANFAR_LAB_SESSION_DIR`
+overrides).
 
 ## Teams
 
