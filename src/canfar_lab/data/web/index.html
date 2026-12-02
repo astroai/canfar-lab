@@ -833,8 +833,12 @@ function renderJob(job) {
 function resultNote(job) {
   const r = job.result || {};
   if (job.kind === "snapshot_restore" && job.state === "ok") {
-    let s = r.skipped && r.skipped.length ? ` <span class="muted small">Kept your current ${esc(r.skipped.join(", "))}.</span>
-      <button data-op="restore_snapshot" data-name="${esc(r.name)}" data-overwrite="1">Replace them</button>` : "";
+    // Only folders from a code tarball can be replaced; re-cloned repos are always kept.
+    const replaceable = !(r.repo_results && r.repo_results.length);
+    let s = r.skipped && r.skipped.length ? ` <span class="muted small">Kept your current ${esc(r.skipped.join(", "))}.</span>` +
+      (replaceable ? `
+      <button data-op="restore_snapshot" data-name="${esc(r.name)}" data-overwrite="1">Replace them</button>` : "") : "";
+    if (r.replaced_dir) s += ` <span class="muted small">Your previous copies are in ${esc(r.replaced_dir)} (saves leave it out).</span>`;
     if (r.dsh && r.dsh.restart_required) s += ' <span class="muted small">Older chats show in Chat after its next restart.</span>';
     const todo = (r.envs || []).filter((e) => !e.ready);
     if (todo.length) s += ` <span class="muted small">To rebuild: ${todo.map((e) => `<code class="copy" tabindex="0" role="button">cd ${esc(e.path)} &amp;&amp; ${esc(e.command)}</code>`).join(" ")}</span>`;

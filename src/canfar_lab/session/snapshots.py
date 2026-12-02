@@ -169,10 +169,17 @@ def session_id() -> str:
     return socket.gethostname() or "local"
 
 
-def _sweep_staging(root: Path, max_age_sec: float = 3600) -> None:
-    """Remove half-written ``.<name>.staging-<pid>`` dirs a killed save left on /arc."""
+def _sweep_staging(root: Path, max_age_sec: float | None = None) -> None:
+    """Remove half-written ``.<name>.staging-*`` dirs a killed save left on /arc.
+
+    Another session sharing *root* may still be writing its own staging dir,
+    and one pack alone may take ``TAR_TIMEOUT_SEC``: only dirs well past that
+    are swept.
+    """
     import time
 
+    if max_age_sec is None:
+        max_age_sec = max(6 * 3600, 3 * TAR_TIMEOUT_SEC)
     now = time.time()
     for entry in root.glob(".*.staging-*"):
         try:
@@ -372,11 +379,28 @@ def _snapshot_path(name: str, root: Path | None) -> Path:
     return (root or snapshot_root()) / _check_name(name)
 
 
-def list_snapshots(root: Path | None = None) -> list[dict[str, Any]]:
-    """Snapshots under *root*, newest first. Unreadable entries are skipped."""
+def _current_user() -> str:
+    return os.environ.get("USER", "").strip()
+
+
+def _owned(manifest: dict[str, Any], me: str) -> bool:
+    """Saved by *me*? A snapshot folder on /arc/projects is shared with the
+    group: a colleague's snapshots must never be resumed by default or pruned."""
+    owner = str(manifest.get("user") or "").strip()
+    return not me or not owner or owner in (me, "unknown")
+
+
+def list_snapshots(root: Path | None = None, *, everyone: bool = False) -> list[dict[str, Any]]:
+    """This user's snapshots under *root* (all users' with *everyone*), newest
+    first. Unreadable entries are skipped.
+
+    ``name`` is the folder's name, which is what :func:`restore` and
+    :func:`delete` take (a copied or renamed snapshot keeps its old manifest).
+    """
     root = root or snapshot_root()
     if not root.is_dir():
         return []
+    me = "" if everyone else _current_user()
     rows: list[dict[str, Any]] = []
     for entry in root.iterdir():
         if entry.name.startswith(".") or not (entry / MANIFEST).is_file():
@@ -385,9 +409,9 @@ def list_snapshots(root: Path | None = None) -> list[dict[str, Any]]:
             manifest = _read_manifest(entry)
         except LabError:
             continue
-        if "format" not in manifest:
+        if "format" not in manifest or not _owned(manifest, me):
             continue
-        rows.append({**manifest, "path": str(entry)})
+        rows.append({**manifest, "name": entry.name, "path": str(entry)})
     rows.sort(key=lambda r: str(r.get("created_at") or ""), reverse=True)
     return rows
 
@@ -398,7 +422,7 @@ def get_snapshot(name: str, root: Path | None = None) -> dict[str, Any]:
         raise LabError(
             f"Snapshot {name!r} not found under {snap.parent}.", hint="canfar lab resume --list"
         )
-    return {**_read_manifest(snap), "path": str(snap)}
+    return {**_read_manifest(snap), "name": snap.name, "path": str(snap)}
 
 
 def delete(name: str, root: Path | None = None) -> dict[str, Any]:
@@ -470,6 +494,19 @@ def _put(
                 return True
     pack(dest)
     return False
+
+
+def _publish_new(staging: Path, dest: Path) -> None:
+    """Rename *staging* to *dest* unless a snapshot appeared there meanwhile
+    (another session saving under the same name): never replace it silently."""
+    try:
+        staging.rename(dest)
+    except OSError as exc:
+        if dest.exists():
+            raise LabError(
+                f"Snapshot {dest.name!r} already exists.", hint="Pick another name or overwrite"
+            ) from exc
+        raise
 
 
 def save(
@@ -550,9 +587,9 @@ def save(
     session = session_id()
     base = _base_snapshot(root, session)
     _sweep_staging(root)
-    staging = root / f".{name}.staging-{os.getpid()}"
-    shutil.rmtree(staging, ignore_errors=True)
-    staging.mkdir()
+    # Unique per save: pids repeat across pods sharing /arc (and across
+    # threads of one process), and a shared path lets one save wipe another's.
+    staging = Path(tempfile.mkdtemp(prefix=f".{name}.staging-", dir=root))
     fps: dict[str, str] = {}
     reused: list[str] = []
     try:
@@ -680,7 +717,10 @@ def save(
             "reused": reused,
         }
         (staging / MANIFEST).write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
-        _replace_dir(staging, dest)
+        if overwrite:
+            _replace_dir(staging, dest)
+        else:
+            _publish_new(staging, dest)
     except BaseException:
         shutil.rmtree(staging, ignore_errors=True)
         raise
@@ -751,7 +791,11 @@ def _restore_dsh(snap: Path, state: Path, *, replace: bool) -> dict[str, Any]:
         out.update(restored=True, restart_required=True)
         return out
     had = set(state.iterdir()) if state.is_dir() else set()
-    parts.untar(archive, state, keep_existing=True)
+    # The SQLite index travels whole or not at all: a saved -wal/-shm next to
+    # this session's own sessions.sqlite would be replayed into it (corrupt).
+    keep_db = any(p.name.startswith("sessions.sqlite") for p in had)
+    excludes = ("sessions.sqlite", "sessions.sqlite-*") if keep_db else ()
+    parts.untar(archive, state, keep_existing=True, excludes=excludes)
     out["restored"] = True
     # A running Chat lists sessions it already knew; new ones show after a restart.
     out["restart_required"] = any(p.name in DSH_MEMBERS for p in had)
@@ -765,7 +809,18 @@ def _restore_chats(snap: Path, rows: list[dict[str, Any]], home: Path) -> list[d
     for row in rows:
         if not row.get("archive"):
             continue
-        dest = parts.chat_dest(home, str(row["rel"]))
+        rel = row.get("rel")
+        if not parts.chat_rel(rel) or row["archive"] != _chat_archive(str(rel)):
+            out.append(
+                {
+                    "agent": row.get("agent"),
+                    "rel": rel,
+                    "ok": False,
+                    "error": "not a known chat folder; skipped",
+                }
+            )
+            continue
+        dest = parts.chat_dest(home, str(rel))
         try:
             parts.untar(snap / row["archive"], dest, keep_existing=True)
             out.append({"agent": row["agent"], "rel": row["rel"], "ok": True})
@@ -824,6 +879,11 @@ def restore(
     if (snap / SRC_ARCHIVE).is_file():
         log("Restoring code …")
         restored, skipped, replaced, aside = _restore_tar(snap, target, overwrite=overwrite)
+        if replaced and aside is not None:
+            log(
+                f"Moved your previous {', '.join(replaced)} to {aside}. "
+                "Saves leave that folder out: move anything you want to keep."
+            )
     elif manifest.get("code_mode") == "refs":
         for repo in manifest.get("repos") or []:
             rel = str(repo.get("path") or ".")
@@ -838,6 +898,8 @@ def restore(
     envs_out: list[dict[str, Any]] = []
     for env in manifest.get("envs") or []:
         rel = str(env.get("path") or ".")
+        if not parts.project_rel(rel):
+            continue
         project = target if rel == "." else target / rel
         if not project.is_dir():
             continue

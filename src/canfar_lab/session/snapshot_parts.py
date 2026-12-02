@@ -73,6 +73,28 @@ def chats_cap() -> int:
     return _mb_env("CANFAR_LAB_SNAPSHOT_CHATS_MB", 200)
 
 
+def plain_name(value: object) -> bool:
+    """One path component (no ``/``, not ``.`` or ``..``): a manifest field
+    that names a file in the snapshot or a folder in the code dir.
+
+    Manifests are data on ``/arc`` (possibly a group's shared folder), so
+    restore checks every name before it joins one to a path.
+    """
+    return isinstance(value, str) and value not in ("", ".", "..") and "/" not in value
+
+
+def project_rel(value: object) -> bool:
+    """A repo or project path as :func:`repo_summary` writes it: ``.`` or one folder."""
+    return value == "." or plain_name(value)
+
+
+def chat_rel(value: object) -> bool:
+    """One of the known agent chat stores (relative to ``$HOME``)."""
+    from canfar_lab.core.home_layout import AGENT_CHAT_DIRS
+
+    return any(value in rels for rels in AGENT_CHAT_DIRS.values())
+
+
 def safe_name(rel: str) -> str:
     """A repo or chat path as one file name: ``.`` -> ``_root``, ``/`` -> ``__``."""
     return "_root" if rel in (".", "") else rel.strip("/").replace("/", "__")
@@ -219,12 +241,15 @@ def _tar_files(root: Path, files: list[str], archive: Path) -> str:
     return archive.name
 
 
-def untar(archive: Path, dest: Path, *, keep_existing: bool = True) -> None:
+def untar(
+    archive: Path, dest: Path, *, keep_existing: bool = True, excludes: tuple[str, ...] = ()
+) -> None:
     """Unpack *archive* (tar + zstd) into *dest*; never overwrite by default."""
     dest.mkdir(parents=True, exist_ok=True)
     cmd = ["tar", "--use-compress-program=zstd -d", "-C", str(dest)]
     if keep_existing:
         cmd.append("--skip-old-files")
+    cmd += [f"--exclude={pattern}" for pattern in excludes]
     cmd += ["-xf", str(archive)]
     try:
         proc = run_bounded(cmd, timeout=3600)
@@ -241,7 +266,12 @@ def restore_repo(snap: Path, repo: dict[str, Any], dest: Path) -> dict[str, Any]
     """
     rel = str(repo.get("path") or ".")
     out: dict[str, Any] = {"path": rel, "branch": repo.get("branch") or None}
-    if dest.exists() and any(dest.iterdir()):
+    bad = [k for k in ("bundle", "diff", "untracked") if repo.get(k) and not plain_name(repo[k])]
+    if not project_rel(rel) or bad:
+        out["status"] = "failed"
+        out["error"] = "the snapshot's manifest names a path outside it; skipped"
+        return out
+    if dest.is_symlink() or (dest.exists() and (not dest.is_dir() or any(dest.iterdir()))):
         out["status"] = "kept"
         return out
     work = snap / REPOS_DIR

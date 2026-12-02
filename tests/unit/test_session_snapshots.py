@@ -524,3 +524,144 @@ def test_restore_installs_envs_when_asked(scratch: Path, monkeypatch: pytest.Mon
     monkeypatch.setattr(parts, "install_env", _install)
     out = snapshots.restore("e", install_envs=True)
     assert calls == [scratch / "src" / "proj"] and out["envs"][0]["ready"]
+
+
+# -- review fixes: shared /arc, concurrent saves, untrusted manifests ----------------
+
+
+def _edit_manifest(snap: Path, **changes: object) -> None:
+    path = snap / snapshots.MANIFEST
+    data = json.loads(path.read_text(encoding="utf-8"))
+    data.update(changes)
+    path.write_text(json.dumps(data), encoding="utf-8")
+
+
+def test_a_copied_snapshot_is_listed_and_pruned_by_its_folder_name(scratch: Path) -> None:
+    (scratch / "src" / "a").mkdir()
+    auto = snapshots.save(auto=True, include_dsh=False)
+    root = snapshots.snapshot_root()
+    shutil.copytree(auto["path"], root / "kept-copy")  # "keep this one"
+    names = sorted(r["name"] for r in snapshots.list_snapshots())
+    assert names == sorted([auto["name"], "kept-copy"])
+    assert snapshots.get_snapshot("kept-copy")["name"] == "kept-copy"
+    # Before: both rows carried the original's name and the second delete raised.
+    pruned = snapshots.prune_auto(1)
+    assert len(pruned) == 1 and len(snapshots.list_snapshots()) == 1
+
+
+def test_colleagues_snapshots_in_a_shared_folder_are_never_pruned_or_picked(
+    scratch: Path,
+) -> None:
+    (scratch / "src" / "a").mkdir()
+    theirs = snapshots.save("bobs", auto=True, include_dsh=False)
+    _edit_manifest(Path(theirs["path"]), user="bob", session_id="bob-session")
+    mine = snapshots.save(auto=True, include_dsh=False)
+    _edit_manifest(Path(mine["path"]), created_at="2000-01-01T00:00:00+00:00")
+    assert [r["name"] for r in snapshots.list_snapshots()] == [mine["name"]]
+    assert {r["name"] for r in snapshots.list_snapshots(everyone=True)} == {"bobs", mine["name"]}
+    for _ in range(snapshots.KEEP_OTHER_SESSIONS + 2):
+        snapshots.prune_auto(1, session="someone-else")
+    assert (Path(theirs["path"]) / snapshots.MANIFEST).is_file()
+    # Asked for by name, it still resumes.
+    assert snapshots.get_snapshot("bobs")["user"] == "bob"
+
+
+def test_save_never_replaces_a_snapshot_another_session_published_meanwhile(
+    scratch: Path,
+) -> None:
+    (scratch / "src" / "a").mkdir()
+    dest = snapshots.snapshot_root() / "same"
+
+    def other_session_finishes_first(line: str) -> None:
+        if line.startswith("Packing code") and not dest.exists():
+            (dest / "inner").mkdir(parents=True)
+            (dest / snapshots.MANIFEST).write_text('{"format": 2, "name": "same"}')
+
+    with pytest.raises(LabError, match="already exists"):
+        snapshots.save("same", include_dsh=False, log=other_session_finishes_first)
+    assert (dest / "inner").is_dir()
+    assert not list(dest.parent.glob(".same.staging-*"))
+
+
+def test_staging_of_a_long_save_is_not_swept_by_another_session(scratch: Path) -> None:
+    import time
+
+    root = snapshots.snapshot_root()
+    busy = root / ".big.staging-abc"
+    busy.mkdir(parents=True)
+    two_hours_ago = time.time() - 2 * 3600
+    os.utime(busy, (two_hours_ago, two_hours_ago))
+    snapshots._sweep_staging(root)
+    assert busy.is_dir()
+    os.utime(busy, (0, 0))
+    snapshots._sweep_staging(root)
+    assert not busy.exists()
+
+
+def test_restore_ignores_manifest_paths_that_leave_their_folders(
+    scratch: Path, tmp_path: Path
+) -> None:
+    home = Path.home()
+    _chats(home, scratch)
+    snap = Path(snapshots.save("evil", include_dsh=False)["path"])
+    archive = snap / snapshots._chat_archive(".claude/projects")
+    (snap / "x.tar.zst").write_bytes(archive.read_bytes())
+    outside = os.path.relpath(tmp_path / "outside", home)
+    _edit_manifest(
+        snap,
+        code_mode="refs",
+        repos=[{"path": "../escape", "remote": str(tmp_path / "nope")}],
+        envs=[{"path": "..", "kind": "pip", "command": "x"}],
+        chats=[{"agent": "claude", "rel": outside, "archive": "x.tar.zst"}],
+    )
+    (snap / snapshots.SRC_ARCHIVE).unlink(missing_ok=True)
+    target = tmp_path / "t" / "code"
+    out = snapshots.restore("evil", target=target)
+    assert out["repo_results"][0]["status"] == "failed"
+    assert out["chats"][0]["ok"] is False
+    assert out["envs"] == []
+    assert not (tmp_path / "t" / "escape").exists()
+    assert not (tmp_path / "outside").exists()
+
+
+def test_dsh_merge_never_puts_a_saved_wal_beside_the_live_database(scratch: Path) -> None:
+    state = _dsh_state(scratch)
+    (state / "sessions.sqlite").write_bytes(b"saved-db")
+    (state / "sessions.sqlite-wal").write_bytes(b"saved-wal")
+    snapshots.save("s")
+    shutil.rmtree(state)
+    state.mkdir(parents=True)
+    (state / "sessions.sqlite").write_bytes(b"live-db")  # checkpointed: no -wal
+
+    snapshots.restore("s")
+    assert (state / "sessions.sqlite").read_bytes() == b"live-db"
+    assert not (state / "sessions.sqlite-wal").exists()
+    assert (state / "sessions" / "a.jsonl").is_file()  # transcripts still merged
+
+    shutil.rmtree(state)  # a fresh session: the saved index comes back whole
+    snapshots.restore("s")
+    assert (state / "sessions.sqlite-wal").read_bytes() == b"saved-wal"
+
+
+def test_overwrite_says_where_the_previous_copy_went(scratch: Path) -> None:
+    (scratch / "src" / "a").mkdir()
+    snapshots.save("s", include_dsh=False)
+    lines: list[str] = []
+    out = snapshots.restore("s", overwrite=True, log=lines.append)
+    assert any(out["replaced_dir"] in line and "move anything" in line for line in lines)
+
+
+def test_resume_output_offers_yes_only_where_it_replaces(monkeypatch: pytest.MonkeyPatch) -> None:
+    from canfar_lab import ui
+    from canfar_lab.cli import snapshot_cmd
+
+    lines: list[str] = []
+    monkeypatch.setattr(ui, "print_hint", lines.append)
+    monkeypatch.setattr(ui, "print_ok", lines.append)
+    monkeypatch.setattr(ui, "print_warn", lines.append)
+    base = {"name": "s", "src": "/x", "restored": [], "skipped": ["proj"], "dsh": {}}
+    snapshot_cmd._print_resumed({**base, "repo_results": [{"path": "proj", "status": "kept"}]})
+    assert not any("--yes" in line for line in lines)  # a kept repo is never replaced
+    lines.clear()
+    snapshot_cmd._print_resumed({**base, "repo_results": []})
+    assert any("--yes replaces" in line for line in lines)
