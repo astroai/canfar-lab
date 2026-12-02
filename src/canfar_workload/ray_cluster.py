@@ -5,6 +5,7 @@ Moved from the ray-manager container (``ray/manager/ray_cluster.py``).
 
 from __future__ import annotations
 
+import json
 import os
 import subprocess
 from typing import Any
@@ -28,7 +29,7 @@ def ray_running() -> bool:
             timeout=15,
         )
         return "Started" in out.stdout or "node_" in out.stdout
-    except (subprocess.CalledProcessError, subprocess.TimeoutExpired, FileNotFoundError):
+    except (subprocess.CalledProcessError, subprocess.TimeoutExpired, OSError):
         return False
 
 
@@ -52,11 +53,15 @@ print(json.dumps(ray.nodes()))
             timeout=30,
             env=env,
         )
-        import json
-
-        return json.loads(out.stdout.strip() or "[]")
-    except (subprocess.CalledProcessError, subprocess.TimeoutExpired, json.JSONDecodeError):
+    except (subprocess.CalledProcessError, subprocess.TimeoutExpired, OSError):
         return []
+    # ray.init may log to stdout before the JSON line: read the last line.
+    lines = out.stdout.strip().splitlines()
+    try:
+        nodes = json.loads(lines[-1]) if lines else []
+    except json.JSONDecodeError:
+        return []
+    return nodes if isinstance(nodes, list) else []
 
 
 def parse_worker_ip_from_logs(logs: str) -> str | None:

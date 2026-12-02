@@ -76,7 +76,7 @@ def run_preflight(
 
     probe_id: str | None = None
     try:
-        launch = canfar.create_headless(
+        launches = canfar.create_headless(
             name=probe_name,
             image=settings.probe_image,
             cores=1,
@@ -86,7 +86,11 @@ def run_preflight(
                 "PROBE_MANAGER_IP": manager_ip,
                 "PROBE_PORTS": ports,
             },
-        )[0]
+        )
+        if not launches:
+            # Indexing [0] here used to raise IndexError: no report was saved.
+            raise RuntimeError("CANFAR created no probe session")
+        launch = launches[0]
     except RuntimeError as exc:
         report = PreflightReport(
             passed=False,
