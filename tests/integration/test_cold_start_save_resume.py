@@ -63,7 +63,7 @@ def test_cold_start_init_save_env_resume_loop(cold_env: Path) -> None:
 
     with pytest.MonkeyPatch.context() as m:
         m.chdir(project)
-        save = runner.invoke(app, ["save", "mylab"])
+        save = runner.invoke(app, ["save", "mylab", "--env-only"])
     assert save.exit_code == 0, save.output
 
     saves = list_saves(Path.home() / ".canfar" / "lab" / "saves")
@@ -108,7 +108,7 @@ def test_env_list_after_save(cold_env: Path) -> None:
     _pixi(project, "listed")
     with pytest.MonkeyPatch.context() as m:
         m.chdir(project)
-        save = runner.invoke(app, ["save", "listed"])
+        save = runner.invoke(app, ["save", "listed", "--env-only"])
     assert save.exit_code == 0, save.output
     out = runner.invoke(app, ["save", "--list", "--json"])
     assert out.exit_code == 0

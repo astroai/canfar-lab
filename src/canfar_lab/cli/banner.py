@@ -68,7 +68,7 @@ def show_banner(*, json_output: bool = False) -> None:
         ui.print_warn("  uncommitted changes — `git add -A && git commit -m 'session work'`")
     if project_kind:
         ui.print_hint(f"  project: {project_kind.value} in {cwd.name}")
-        ui.print_hint("  before you leave: push your code; `canfar lab save` keeps the environment")
+        ui.print_hint("  before you leave: `canfar lab save`; next session `canfar lab resume`")
     else:
         ui.print_hint("  start:   `canfar lab init mylab`  ·  `canfar lab clone owner/repo`")
     ui.print_hint("  cluster: `canfar lab cluster start`  ·  `canfar lab run train.py --cpus 2`")
