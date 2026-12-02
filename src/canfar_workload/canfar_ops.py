@@ -203,10 +203,13 @@ class CanfarOps:
         *,
         name: str,
         image: str,
-        cores: int = 2,
-        ram: int = 8,
+        cores: int | None = 2,
+        ram: int | None = 8,
     ) -> SessionLaunch:
-        """Launch a contributed session (ray-manager). Does not pass ``-e`` env."""
+        """Launch a contributed session (ray-manager). Does not pass ``-e`` env.
+
+        ``cores``/``ram`` None asks Skaha for flexible resources.
+        """
         session = self._fresh_session()
         create_error: Exception | None = None
         ids: list[str] = []

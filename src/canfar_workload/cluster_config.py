@@ -72,6 +72,9 @@ class ClusterConfig:
     manager_image: str = ""
     manager_cores: int = 2
     manager_ram_gb: int = 8
+    # Flexible by default: a fixed request can stay Pending for hours on a
+    # full platform; cores/ram are then only the nominal size.
+    manager_flexible: bool = True
     idle_timeout_minutes: int = 5
     # 1 = Ray's v1 StandardAutoscaler (default); 2 = autoscaler v2.
     autoscaler_version: int = 1
@@ -127,6 +130,7 @@ class ClusterConfig:
             "manager_image": self.manager_image,
             "manager_cores": self.manager_cores,
             "manager_ram_gb": self.manager_ram_gb,
+            "manager_flexible": self.manager_flexible,
             "autoscaler_version": self.autoscaler_version,
             "gcs_reconnect_timeout_s": self.gcs_reconnect_timeout_s,
         }

@@ -1,0 +1,417 @@
+"""Fan a manifest of independent units out as CANFAR headless sessions.
+
+``canfar lab fanout`` is the no-Ray path for embarrassingly parallel work
+(cfhtcast archive pulls, per-tile reductions): one headless session per unit,
+at most ``max_active`` at once, retries, and a ledger on /arc so a run can be
+stopped and resumed from any session. It generalises cfhtcast's
+``archive_supervisor.py``.
+
+Manifest (YAML or JSON)::
+
+    name: cfhtcast-w3            # job name: sessions are fo-<name>-<unit>-a<n>
+    image: improc                # short AstroAI name or a full image reference
+    cmd: bash
+    args: /arc/projects/cfht/run_unit.sh {unit}
+    env: {OMP_NUM_THREADS: "4"}
+    shape: {flexible: true, cores: 4, ram_gb: 16}   # a NodePool shape
+    max_active: 8
+    retries: 2
+    done_marker: /arc/projects/cfht/out/{unit}/DONE   # optional
+    units: [w3-001, w3-002, {id: w3-003, args: /arc/.../special.sh w3-003}]
+
+``{unit}`` is replaced in ``args``, ``env`` values and ``done_marker``.
+Skaha splits ``args`` on spaces and rejects ``$``; put logic in a script on
+/arc and pass the unit as an argument.
+
+Launch shapes come from :class:`canfar_workload.pools.NodePool`: flexible
+first; a fixed shape that stays Pending past ``pending_minutes`` is deleted
+and relaunched with the next shape (not counted as an attempt).
+
+Ledger: ``<ledger>/ledger.json`` (atomic rewrite every step) and
+``<ledger>/events.jsonl``. A unit is ``queued``, ``pending``, ``running``,
+``done`` or ``failed``. Re-running the same manifest with the same ledger
+resumes: done units are skipped, live sessions are re-attached by ID.
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+import re
+import time
+from collections.abc import Callable
+from dataclasses import asdict, dataclass, field
+from pathlib import Path
+from typing import Any
+
+from canfar_workload.pools import LaunchShape, NodePool
+
+logger = logging.getLogger(__name__)
+
+SESSION_PREFIX = "fo-"
+SUCCESS = {"Succeeded", "Completed"}
+FAILURE = {"Failed", "Error"}
+_UNIT_RE = re.compile(r"[^a-z0-9-]+")
+_JOB_RE = re.compile(r"^[a-z][a-z0-9-]{0,23}$")
+_EVENTS_KEPT = 2000
+
+
+@dataclass
+class Unit:
+    id: str
+    args: str | None = None
+    env: dict[str, str] = field(default_factory=dict)
+
+
+@dataclass
+class Manifest:
+    name: str
+    image: str
+    units: list[Unit]
+    cmd: str | None = None
+    args: str | None = None
+    env: dict[str, str] = field(default_factory=dict)
+    shape: dict[str, Any] = field(default_factory=lambda: {"flexible": True})
+    max_active: int = 4
+    retries: int = 1
+    done_marker: str | None = None
+
+    def validate(self) -> None:
+        if not _JOB_RE.match(self.name):
+            raise ValueError(
+                f"fanout name {self.name!r}: 1-24 lowercase letters, digits or '-', "
+                "starting with a letter"
+            )
+        if self.max_active < 1 or self.retries < 0:
+            raise ValueError("max_active must be >= 1 and retries >= 0")
+        ids = [u.id for u in self.units]
+        if len(ids) != len(set(ids)):
+            raise ValueError("unit ids must be unique")
+        for unit in self.units:
+            args = self.unit_args(unit) or ""
+            if "$" in args or any("$" in v for v in self.unit_env(unit).values()):
+                raise ValueError(
+                    f"unit {unit.id}: Skaha rejects '$' in args/env "
+                    "(HTTP 400 'Illegal group reference'); use a script on /arc"
+                )
+        self.pool().validate()
+
+    def pool(self) -> NodePool:
+        data = {"max_workers": self.max_active, **self.shape}
+        return NodePool.from_dict("fanout", data)
+
+    def shapes(self) -> list[LaunchShape]:
+        return self.pool().shapes()
+
+    def unit_args(self, unit: Unit) -> str | None:
+        raw = unit.args if unit.args is not None else self.args
+        return raw.replace("{unit}", unit.id) if raw else raw
+
+    def unit_env(self, unit: Unit) -> dict[str, str]:
+        env = {**self.env, **unit.env}
+        return {k: str(v).replace("{unit}", unit.id) for k, v in env.items()}
+
+    def marker(self, unit: Unit) -> Path | None:
+        return Path(self.done_marker.replace("{unit}", unit.id)) if self.done_marker else None
+
+
+def load_manifest(path: Path) -> Manifest:
+    import yaml
+
+    data = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
+    if not isinstance(data, dict):
+        raise ValueError(f"{path}: expected a mapping")
+    known = set(Manifest.__dataclass_fields__)
+    unknown = set(data) - known
+    if unknown:
+        raise ValueError(f"{path}: unknown keys {sorted(unknown)}")
+    units: list[Unit] = []
+    for item in data.pop("units", None) or []:
+        if isinstance(item, dict):
+            units.append(
+                Unit(
+                    id=str(item["id"]),
+                    args=item.get("args"),
+                    env={k: str(v) for k, v in (item.get("env") or {}).items()},
+                )
+            )
+        else:
+            units.append(Unit(id=str(item)))
+    if not units:
+        raise ValueError(f"{path}: no units")
+    data.setdefault("name", path.stem.lower())
+    manifest = Manifest(units=units, **data)
+    manifest.env = {k: str(v) for k, v in manifest.env.items()}
+    manifest.validate()
+    return manifest
+
+
+def session_name(job: str, unit_id: str, attempt: int) -> str:
+    slug = _UNIT_RE.sub("-", unit_id.lower()).strip("-")[:28] or "u"
+    return f"{SESSION_PREFIX}{job}-{slug}-a{attempt}"
+
+
+@dataclass
+class UnitState:
+    status: str = "queued"  # queued | pending | running | done | failed
+    attempts: int = 0
+    session_id: str | None = None
+    session_name: str | None = None
+    shape_level: int = 0
+    launched_at: float | None = None
+    finished_at: float | None = None
+    last_error: str | None = None
+
+
+class Ledger:
+    """Unit states on /arc; rewritten atomically after every step."""
+
+    def __init__(self, root: Path) -> None:
+        self.root = root
+        self.path = root / "ledger.json"
+        self.events_path = root / "events.jsonl"
+        self.units: dict[str, UnitState] = {}
+        self.meta: dict[str, Any] = {}
+
+    def load(self) -> Ledger:
+        try:
+            data = json.loads(self.path.read_text(encoding="utf-8"))
+        except FileNotFoundError:
+            return self
+        self.meta = dict(data.get("meta") or {})
+        known = set(UnitState.__dataclass_fields__)
+        for uid, raw in (data.get("units") or {}).items():
+            self.units[uid] = UnitState(**{k: v for k, v in raw.items() if k in known})
+        return self
+
+    def save(self) -> None:
+        from canfar_lab.utils.json_utils import atomic_write_text
+
+        self.root.mkdir(parents=True, exist_ok=True)
+        body = {"meta": self.meta, "units": {k: asdict(v) for k, v in self.units.items()}}
+        atomic_write_text(self.path, json.dumps(body, indent=1, sort_keys=True))
+
+    def event(self, unit: str, kind: str, **extra: Any) -> None:
+        self.root.mkdir(parents=True, exist_ok=True)
+        line = json.dumps({"t": round(time.time(), 1), "unit": unit, "event": kind, **extra})
+        with self.events_path.open("a", encoding="utf-8") as fh:
+            fh.write(line + "\n")
+
+    def counts(self) -> dict[str, int]:
+        out: dict[str, int] = {}
+        for st in self.units.values():
+            out[st.status] = out.get(st.status, 0) + 1
+        return out
+
+
+class Fanout:
+    """One supervisor step at a time; :meth:`run` loops until all units finish."""
+
+    def __init__(
+        self,
+        manifest: Manifest,
+        ledger: Ledger,
+        ops: Any,
+        *,
+        clock: Callable[[], float] = time.time,
+        image_resolver: Callable[[str], str] | None = None,
+    ) -> None:
+        self.m = manifest
+        self.ledger = ledger
+        self.ops = ops
+        self.clock = clock
+        if image_resolver is None:
+            from canfar_workload.cluster_config import expand_image
+
+            image_resolver = expand_image
+        self.image = image_resolver(manifest.image)
+        for unit in manifest.units:
+            ledger.units.setdefault(unit.id, UnitState())
+        ledger.meta.update(
+            {"name": manifest.name, "image": self.image, "total": len(manifest.units)}
+        )
+
+    # -- one step -------------------------------------------------------------------
+
+    def step(self) -> dict[str, int]:
+        now = self.clock()
+        units = {u.id: u for u in self.m.units}
+        try:
+            rows = self.ops.list_headless_sessions(name_prefix=f"{SESSION_PREFIX}{self.m.name}-")
+        except Exception as exc:  # noqa: BLE001 — keep state, try again next step
+            logger.warning("fanout: Skaha listing failed: %s", exc)
+            return self.ledger.counts()
+        by_id = {str(r.get("id")): r for r in rows if r.get("id")}
+
+        for uid, st in self.ledger.units.items():
+            unit = units.get(uid)
+            if unit is None or st.status in {"done", "failed"}:
+                continue
+            marker = self.m.marker(unit)
+            if st.status == "queued" and marker is not None and marker.exists():
+                self._finish(uid, st, "done", now, note="done marker present")
+                continue
+            if st.status not in {"pending", "running"}:
+                continue
+            row = by_id.get(st.session_id or "")
+            if row is None:
+                # Gone from the listing: Skaha cleaned it up or it never started.
+                if marker is not None and marker.exists():
+                    self._finish(uid, st, "done", now, note="session gone, marker present")
+                else:
+                    self._attempt_failed(uid, st, now, "session disappeared")
+                continue
+            status = str(row.get("status") or "")
+            if status in SUCCESS:
+                if marker is not None and not marker.exists():
+                    self._attempt_failed(uid, st, now, f"{status} but no done marker {marker}")
+                else:
+                    self._finish(uid, st, "done", now)
+                self._delete(st.session_id)
+            elif status in FAILURE:
+                self._attempt_failed(uid, st, now, self._failure_detail(row))
+                self._delete(st.session_id)
+            elif status == "Running":
+                if st.status != "running":
+                    st.status = "running"
+                    self.ledger.event(uid, "running", session=st.session_id)
+            elif status == "Pending":
+                self._check_pending(uid, st, now)
+
+        active = sum(1 for s in self.ledger.units.values() if s.status in {"pending", "running"})
+        pending = sum(1 for s in self.ledger.units.values() if s.status == "pending")
+        pool = self.m.pool()
+        for unit in self.m.units:
+            if active >= self.m.max_active:
+                break
+            st = self.ledger.units[unit.id]
+            if st.status != "queued":
+                continue
+            if pending >= max(pool.max_pending, 1) and not self.m.shapes()[0].flexible:
+                break  # fixed shapes: do not stack more Pending requests
+            if self._launch(unit, st, now):
+                active += 1
+                pending += 1
+        self.ledger.meta["updated_at"] = round(now, 1)
+        self.ledger.save()
+        return self.ledger.counts()
+
+    def finished(self) -> bool:
+        return all(s.status in {"done", "failed"} for s in self.ledger.units.values())
+
+    def run(
+        self,
+        *,
+        poll_s: float = 30.0,
+        sleep: Callable[[float], None] = time.sleep,
+        on_step: Callable[[dict[str, int]], None] | None = None,
+    ) -> dict[str, int]:
+        while True:
+            counts = self.step()
+            if on_step:
+                on_step(counts)
+            if self.finished():
+                return counts
+            sleep(poll_s)
+
+    def cancel(self) -> list[str]:
+        """Delete every live session of this fanout; units go back to queued."""
+        deleted: list[str] = []
+        for uid, st in self.ledger.units.items():
+            if st.status in {"pending", "running"} and st.session_id:
+                self._delete(st.session_id)
+                deleted.append(st.session_id)
+                st.status, st.session_id = "queued", None
+                self.ledger.event(uid, "cancelled")
+        self.ledger.save()
+        return deleted
+
+    # -- helpers --------------------------------------------------------------------
+
+    def _launch(self, unit: Unit, st: UnitState, now: float) -> bool:
+        shapes = self.m.shapes()
+        shape = shapes[min(st.shape_level, len(shapes) - 1)]
+        name = session_name(self.m.name, unit.id, st.attempts + 1)
+        try:
+            launches = self.ops.create_headless(
+                name=name,
+                image=self.image,
+                cores=None if shape.flexible else shape.cores,
+                ram=None if shape.flexible else shape.ram_gb,
+                gpu=self.m.pool().gpus or None,
+                cmd=self.m.cmd,
+                args=self.m.unit_args(unit),
+                env=self.m.unit_env(unit) or None,
+                replicas=1,
+            )
+        except Exception as exc:  # noqa: BLE001
+            st.last_error = str(exc)[:500]
+            self.ledger.event(unit.id, "launch-error", error=st.last_error)
+            logger.warning("fanout: launch %s failed: %s", name, exc)
+            return False
+        if not launches:
+            st.last_error = "Skaha returned no session"
+            return False
+        st.status = "pending"
+        st.attempts += 1
+        st.session_id = launches[0].session_id
+        st.session_name = name
+        st.launched_at = now
+        self.ledger.event(
+            unit.id, "launched", session=st.session_id, attempt=st.attempts, shape=shape.describe()
+        )
+        return True
+
+    def _check_pending(self, uid: str, st: UnitState, now: float) -> None:
+        shapes = self.m.shapes()
+        level = min(st.shape_level, len(shapes) - 1)
+        shape = shapes[level]
+        age = now - (st.launched_at or now)
+        if age <= shape.pending_minutes * 60 or level + 1 >= len(shapes):
+            return
+        self._delete(st.session_id)
+        self.ledger.event(
+            uid,
+            "pending-timeout",
+            session=st.session_id,
+            shape=shape.describe(),
+            next=shapes[level + 1].describe(),
+        )
+        st.shape_level = level + 1
+        st.status, st.session_id = "queued", None
+        st.attempts = max(0, st.attempts - 1)  # a Pending timeout is not a failed attempt
+
+    def _attempt_failed(self, uid: str, st: UnitState, now: float, detail: str) -> None:
+        st.last_error = detail[:500]
+        self.ledger.event(uid, "attempt-failed", session=st.session_id, error=st.last_error)
+        if st.attempts > self.m.retries:
+            self._finish(uid, st, "failed", now)
+        else:
+            st.status, st.session_id = "queued", None
+
+    def _finish(self, uid: str, st: UnitState, status: str, now: float, note: str = "") -> None:
+        st.status = status
+        st.finished_at = now
+        self.ledger.event(uid, status, session=st.session_id, note=note or None)
+
+    def _failure_detail(self, row: dict[str, Any]) -> str:
+        for key in ("statusMessage", "message", "reason", "exitCode"):
+            if row.get(key) not in (None, ""):
+                return f"{row.get('status')}: {row[key]}"
+        try:
+            tail = (self.ops.session_logs(str(row.get("id"))) or "").strip().splitlines()[-5:]
+        except Exception:  # noqa: BLE001
+            tail = []
+        return f"{row.get('status')}: " + (" | ".join(tail) if tail else "no detail")
+
+    def _delete(self, sid: str | None) -> None:
+        if not sid:
+            return
+        try:
+            self.ops.destroy(sid)
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("fanout: delete %s failed: %s", sid, exc)
+
+
+def default_ledger_dir(name: str) -> Path:
+    return Path.home() / ".canfar" / "lab" / "fanout" / name

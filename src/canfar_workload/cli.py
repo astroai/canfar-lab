@@ -67,8 +67,18 @@ mcp_app = typer.Typer(
     no_args_is_help=True,
     add_completion=False,
 )
+fanout_app = typer.Typer(
+    name="fanout",
+    help=(
+        "Run a manifest of independent units as headless sessions (no Ray): "
+        "at most N at once, retries, flexible first, resumable ledger on /arc."
+    ),
+    no_args_is_help=True,
+    add_completion=False,
+)
 cluster_app.add_typer(dashboard_app)
 app.add_typer(cluster_app)
+app.add_typer(fanout_app)
 app.add_typer(autoscaler_app, hidden=True)
 app.add_typer(mcp_app, hidden=True)
 
@@ -890,24 +900,22 @@ def _jobs_url_from_base(base: str) -> str:
 def _launch_manager(ops: Any, config: Any) -> None:
     """Create the ray-manager session: contributed (web UI) or headless."""
     image = _manager_image(config)
+    flexible = getattr(config, "manager_flexible", True)
+    cores = None if flexible else config.manager_cores
+    ram = None if flexible else config.manager_ram_gb
     if config.mode == "headless":
         # Headless: no interactive slot, no ingress. Clients reach the head
         # pod IP (head.json on /arc); Skaha passes env to headless sessions.
         ops.create_headless(
             name=_MANAGER_SESSION_NAME,
             image=image,
-            cores=config.manager_cores,
-            ram=config.manager_ram_gb,
+            cores=cores,
+            ram=ram,
             cmd="/skaha/startup.sh",
             env={"RAY_MANAGER_MODE": "headless", "RAY_CLUSTER_ID": config.name},
         )
         return
-    ops.create_contributed(
-        name=_MANAGER_SESSION_NAME,
-        image=image,
-        cores=config.manager_cores,
-        ram=config.manager_ram_gb,
-    )
+    ops.create_contributed(name=_MANAGER_SESSION_NAME, image=image, cores=cores, ram=ram)
 
 
 @cluster_app.command("start")
@@ -1479,6 +1487,119 @@ jobs_app.command("cancel")(cmd_cancel)
 jobs_app.command("list")(cmd_list)
 
 
+def _fanout_setup(manifest_path: Path, ledger_dir: Path | None) -> tuple[Any, Any]:
+    from canfar_workload.fanout import Ledger, default_ledger_dir, load_manifest
+
+    try:
+        manifest = load_manifest(manifest_path)
+    except (OSError, ValueError, KeyError, TypeError) as exc:
+        print(f"Error: {exc}", file=sys.stderr)
+        raise typer.Exit(2) from exc
+    ledger = Ledger(ledger_dir or default_ledger_dir(manifest.name)).load()
+    return manifest, ledger
+
+
+def _fanout_line(counts: dict[str, int], total: int) -> str:
+    order = ("done", "running", "pending", "queued", "failed")
+    parts = [f"{k} {counts.get(k, 0)}" for k in order]
+    return f"{time.strftime('%H:%M:%S')}  " + "  ".join(parts) + f"  of {total}"
+
+
+@fanout_app.command("run")
+def fanout_cmd_run(
+    manifest_path: Annotated[Path, typer.Argument(help="Manifest YAML/JSON (units, image, args).")],
+    ledger: Annotated[
+        Path | None,
+        typer.Option("--ledger", help="Ledger dir (default ~/.canfar/lab/fanout/<name>)."),
+    ] = None,
+    max_active: Annotated[
+        int | None, typer.Option("--max-active", help="Override the manifest's max_active.")
+    ] = None,
+    once: Annotated[bool, typer.Option("--once", help="One supervisor step, then exit.")] = False,
+    poll: Annotated[float, typer.Option("--poll", help="Seconds between steps.")] = 30.0,
+    dry_run: Annotated[
+        bool, typer.Option("--dry-run", help="Print the session names and args; launch nothing.")
+    ] = False,
+) -> None:
+    """Launch and supervise one headless session per unit until all finish.
+
+    Safe to stop and run again: done units are skipped and live sessions are
+    re-attached from the ledger.
+    """
+    from canfar_workload.canfar_ops import CanfarOps
+    from canfar_workload.fanout import Fanout, session_name
+
+    manifest, led = _fanout_setup(manifest_path, ledger)
+    if max_active:
+        manifest.max_active = max_active
+    if dry_run:
+        shape = manifest.shapes()[0].describe()
+        for unit in manifest.units:
+            st = led.units.get(unit.id)
+            if st and st.status == "done":
+                continue
+            print(
+                f"{session_name(manifest.name, unit.id, 1)}  {shape}  "
+                f"{manifest.cmd or ''} {manifest.unit_args(unit) or ''}".rstrip()
+            )
+        return
+    fan = Fanout(manifest, led, CanfarOps())
+    total = len(manifest.units)
+    print(
+        f"fanout {manifest.name}: {total} units, max {manifest.max_active} active, "
+        f"image {fan.image}, ledger {led.root}"
+    )
+    if once:
+        print(_fanout_line(fan.step(), total))
+        return
+    counts = fan.run(poll_s=poll, on_step=lambda c: print(_fanout_line(c, total), flush=True))
+    if counts.get("failed"):
+        print(f"{counts['failed']} unit(s) failed; see {led.root}/ledger.json", file=sys.stderr)
+        raise typer.Exit(1)
+
+
+@fanout_app.command("status")
+def fanout_cmd_status(
+    manifest_path: Annotated[Path, typer.Argument(help="The manifest the run used.")],
+    ledger: Annotated[Path | None, typer.Option("--ledger")] = None,
+    as_json: Annotated[bool, typer.Option("--json")] = False,
+) -> None:
+    """Counts per state and the failed units with their last error."""
+    manifest, led = _fanout_setup(manifest_path, ledger)
+    if as_json:
+        from dataclasses import asdict
+
+        print(
+            json.dumps(
+                {
+                    "meta": led.meta,
+                    "counts": led.counts(),
+                    "units": {k: asdict(v) for k, v in led.units.items()},
+                },
+                indent=2,
+            )
+        )
+        return
+    print(_fanout_line(led.counts(), len(manifest.units)))
+    for uid, st in sorted(led.units.items()):
+        if st.status == "failed" or (st.last_error and st.status != "done"):
+            print(f"  {uid:<24} {st.status:<8} attempts {st.attempts}  {st.last_error or ''}")
+
+
+@fanout_app.command("cancel")
+def fanout_cmd_cancel(
+    manifest_path: Annotated[Path, typer.Argument(help="The manifest the run used.")],
+    ledger: Annotated[Path | None, typer.Option("--ledger")] = None,
+) -> None:
+    """Delete this fanout's live sessions; their units go back to queued."""
+    from canfar_workload.canfar_ops import CanfarOps
+    from canfar_workload.fanout import Fanout
+
+    manifest, led = _fanout_setup(manifest_path, ledger)
+    deleted = Fanout(manifest, led, CanfarOps()).cancel()
+    print(f"deleted {len(deleted)} session(s)")
+
+
 def register(parent: typer.Typer, *, jobs_as: str = "jobs") -> None:
     """Mount cluster/job commands on the CLI.
 
@@ -1486,6 +1607,7 @@ def register(parent: typer.Typer, *, jobs_as: str = "jobs") -> None:
     ``run`` stays a top-level command.
     """
     parent.add_typer(cluster_app, name="cluster")
+    parent.add_typer(fanout_app, name="fanout")
     parent.add_typer(autoscaler_app, name="autoscaler", hidden=True)
     parent.add_typer(mcp_app, name="mcp", hidden=True)
     parent.command(

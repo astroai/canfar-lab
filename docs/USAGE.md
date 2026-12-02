@@ -196,20 +196,82 @@ vcp ./local.fits vos:…
 
 ## Ray cluster and jobs
 
-Usual path: one autoscaling manager, then a job with `--cpus`. Same as
-Studio **⚙ Settings → Cluster → Start a cluster**.
+Usual path: one autoscaling cluster per user, then jobs whose tasks ask for
+what they need. Same as Studio **⚙ Settings → Cluster → Start a cluster**.
 
 ```bash
 canfar lab cluster start                # autoscaling head; Ray adds workers on demand
-canfar lab run train.py --cpus 2        # discovers the manager; --cpus spins a worker
-canfar lab cluster status
+canfar lab run train.py                 # discovers the manager; the driver runs on the head
+canfar lab cluster status               # pools: running / starting / pending, errors
 ```
 
-Optional: `export CANFAR_RAY_JOBS_ADDRESS=…` overrides discovery (printed by
-`cluster start`; unnecessary in other sessions when a manager is Running).
-Inside the manager session the default is localhost.
-Size the ceiling with `--min-workers` / `--max-workers` / `--cores` / `--ram`
-/ `--gpus`. `canfar lab status` is this session's quota, not the cluster.
+### Node pools
+
+Your workloads share the cluster through typed pools; each pool is a Ray node
+type with its own image, shape and maximum:
+
+| Pool | Shape | Max |
+|------|-------|-----|
+| `cpu` | flexible 2c/8G | 8 |
+| `cpu-io` | flexible 4c/16G | 8 |
+| `mem-xl` | fixed 8c/64G, flexible fallback | 2 |
+| `gpu` | fixed 4c/16G + 1 GPU | 1 |
+
+Flexible pods start in under a minute on a full platform; fixed requests can
+wait for hours, so a fixed pool that stays Pending past its budget falls back
+to a flexible pod. Workers advertise `memory` and `object_store_memory` from
+the pool's RAM (capped by the pod's limit). Pin tasks with the pool's
+resource:
+
+```python
+import ray
+
+ray.init()
+
+
+@ray.remote(num_cpus=4, resources={"pool_cpu_io": 1})
+def fetch(exposure: str) -> str: ...
+
+
+@ray.remote(num_cpus=8, memory=40 * 2**30, resources={"pool_mem_xl": 1})
+def assemble(tile: str) -> str: ...
+```
+
+**cfhtcast and pensus on one cluster.** Downloads on `cpu-io` (with the
+improc image), big-memory assembly on `mem-xl`; each pool's `max` is its
+quota, and each scales to zero when its workload is idle:
+
+```bash
+canfar lab cluster start --pool cpu-io:image=ray-worker-improc,max=8 --pool mem-xl:max=2
+canfar lab run cfhtcast_fetch.py        # tasks pin pool_cpu_io
+canfar lab run pensus_assemble.py       # tasks pin pool_mem_xl
+```
+
+A pixi environment on `/arc` as the task interpreter (same Python minor and
+Ray version as the cluster):
+
+```python
+ray.init(
+    runtime_env={
+        "py_executable": "/arc/projects/<group>/envs/cfhtcast/.pixi/envs/default/bin/python"
+    }
+)
+```
+
+### Security and limits
+
+- The cluster uses Ray token auth. The manager creates `~/.ray/auth_token`
+  (0600); `canfar lab run`, `jobs` and `cluster status` send it. Nobody
+  else on the pod network can submit jobs or open the dashboard.
+- `cluster start` never replaces a manager with running jobs unless
+  `--force`. A head restart ends running work: workers wait
+  `--gcs-reconnect-timeout` seconds (default 60) for the head, then exit.
+- `--mode headless` runs the manager without an interactive slot; your
+  other sessions reach it on the head pod's IP.
+
+Optional: `export CANFAR_RAY_JOBS_ADDRESS=…` overrides discovery. Inside the
+manager session the default is localhost. `canfar lab status` is this
+session's quota, not the cluster.
 
 ```bash
 canfar lab cluster stop                 # destroys workers AND the manager
@@ -218,8 +280,15 @@ canfar lab jobs list
 ```
 
 Do not use `ray job submit`. The job command is `canfar lab run`.
-Manager memory **≥8 GiB**. Shared data on `/arc`; `/scratch` is per-pod.
+Shared data on `/arc`; `/scratch` is per-pod.
 More: [containers RAY.md](https://github.com/astroai/canfar-containers/blob/main/docs/RAY.md).
+
+### Many independent jobs without Ray
+
+`canfar lab fanout run manifest.yaml` launches one headless session per unit
+(flexible first, at most `max_active` at once, retries) and keeps a ledger on
+`/arc`, so you can stop it and resume from another session. Manifest format:
+[cli.md](cli.md#canfar-lab-fanout).
 
 ---
 
@@ -253,7 +322,9 @@ vls vos:…
 | Free home space | `canfar lab clean` |
 | Start Ray cluster | `canfar lab cluster start` |
 | Is the cluster up? | `canfar lab cluster status` |
-| Run a job | `canfar lab run SCRIPT --cpus N` |
+| Run a job | `canfar lab run SCRIPT` |
+| Cluster pools | `canfar lab cluster pools` |
+| Many headless jobs | `canfar lab fanout run MANIFEST` |
 | Studio tab URL | `canfar lab open [chat\|terminal\|jupyter\|marimo\|vscode\|settings\|FILE]` |
 | Studio on a laptop | `canfar lab studio` |
 | Agents | `canfar lab agent setup` / `install` / `verify` |

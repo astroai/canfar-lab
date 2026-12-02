@@ -729,7 +729,8 @@ class TestClusterStart:
         home, ops, _ = env
         result = cluster_start_payload(pools=["cpu-io:max=6", "mem-xl"])
         assert result["created_manager"] is True
-        assert ops.created[0]["name"] == "raymgr" and ops.created[0]["cores"] == 2
+        # Flexible manager by default: a fixed request can Pend for hours.
+        assert ops.created[0]["name"] == "raymgr" and ops.created[0]["cores"] is None
         config = load_cluster_config()
         assert config is not None and set(config.pools) == {"cpu-io", "mem-xl"}
         assert config.pools["cpu-io"].max_workers == 6

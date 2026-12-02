@@ -74,32 +74,80 @@ canfar lab run train.py --cpus 2
 canfar lab run train.py --cpus 2 --gpus 1 --memory 8GiB
 ```
 
-`--cpus` is what makes an autoscaling cluster add a worker.
+`--cpus` reserves CPUs for the driver (default 0: the driver runs on the
+head and only its tasks need workers). Tasks' own `num_cpus`, `memory` and
+pool resources are what make the autoscaler add workers.
 
 ### `canfar lab cluster`
 
+One Ray cluster per user. Workloads share it through typed node pools.
+
 | Command | What it does |
 |---------|----------------|
-| `cluster start` | Start (or reuse) the autoscaling cluster. Writes the manager env file, creates the manager if needed; Ray adds `ray-as-*` workers when a job needs CPUs |
-| `cluster status` | Up or not, joined workers, Dashboard URL |
-| `cluster stop` | Tear down the whole cluster: workers **and** the manager, plus persisted state |
+| `cluster start` | Write the cluster config (`~/.canfar/lab/ray/clusters/<name>/`) and start the manager if needed. Ray adds `ray-as-*` workers per pool when jobs need them |
+| `cluster status` | Up or not, joined workers, per-pool running/starting/pending (with ages), launches, failures, OOM kills, backoff and Skaha's last error |
+| `cluster pools` | Pools, launch shapes and the Ray resource each pool advertises |
+| `cluster stop` | Tear down the workers **and** the manager (the config stays) |
 | `cluster dashboard` | Print the Ray Dashboard URL. `proxy` / `iframe` for notebooks |
 
-`start` options: `--min-workers` (kept alive when idle), `--max-workers`
-(ceiling), `--cores`, `--ram`, `--gpus`, `--address`, `--timeout`, `--json`.
+`start` options:
+
+| Option | Meaning |
+|--------|---------|
+| `--pool SPEC` (repeat) | `cpu-io`, `mem-xl`, `gpu`, `cpu` (built-ins), a built-in with overrides (`cpu-io:max=16,image=ray-worker-improc`), or a new pool (`mine:cores=4,ram=16,max=8,fixed`). Keys: `cores ram gpus min max max_pending pending image fixed flexible res.NAME=N label.K=V` |
+| `--pools-file FILE` | YAML/JSON `pools:` mapping (`from: <built-in>` to start from one) |
+| `--name` | Cluster name (default `default`) |
+| `--mode headless` | Manager as a headless session (no interactive slot); clients use the head pod IP from `head.json` |
+| `--autoscaler-version 2` | Ray autoscaler v2 (default v1) |
+| `--gcs-reconnect-timeout S` | How long workers survive a lost head (Ray default 60 s) |
+| `--force` | Replace a manager even while jobs are running |
+| `--min-workers --max-workers --cores --ram --gpus` | Shape the `cpu` pool (older flags) |
 
 ```bash
 canfar lab cluster start
-canfar lab cluster start --max-workers 8 --cores 2 --ram 8
-canfar lab cluster start --min-workers 1 --gpus 1 --timeout 1800
+canfar lab cluster start --pool cpu-io:image=ray-worker-improc --pool mem-xl
+canfar lab cluster pools
 canfar lab cluster status
-canfar lab cluster dashboard
 ```
 
-`start` is safe to run again (no second manager). If a manager was already
-running, the output says so — restart it to pick up new sizing. `--json`
-returns `manager_url`, `jobs_address`, `dashboard_url`,
-`cluster_phase`, `joined_workers`, `autoscaling`.
+`start` is safe to run again. Pool changes apply to the running manager.
+Changing the manager itself (mode, image, autoscaler version, GCS timeout)
+replaces it, but never while jobs are RUNNING or PENDING unless `--force`.
+`--json` returns `cluster`, `mode`, `manager_url`, `jobs_address`,
+`dashboard_url`, `cluster_phase`, `joined_workers`, `autoscaling`, `pools`.
+
+Pin tasks to a pool with its resource: `@ray.remote(resources={"pool_cpu_io": 1})`.
+
+Authentication: every client sends the Ray token from `~/.ray/auth_token`
+(the manager creates it, 0600). `run`, `jobs` and `cluster status` do this
+for you.
+
+### `canfar lab fanout`
+
+Many independent units as headless sessions, without Ray: at most N at once,
+flexible first, retries, and a resumable ledger.
+
+| Command | What it does |
+|---------|----------------|
+| `fanout run MANIFEST` | Launch and supervise until every unit is done or failed (`--once` for one step, `--dry-run`, `--max-active`, `--ledger DIR`, `--poll S`) |
+| `fanout status MANIFEST` | Counts per state; failed units with Skaha's or the log's last error (`--json`) |
+| `fanout cancel MANIFEST` | Delete this fanout's live sessions; units go back to queued |
+
+```yaml
+name: cfht-w3
+image: improc
+cmd: bash
+args: /arc/projects/cfht/run_unit.sh {unit}   # no `$`; Skaha splits on spaces
+shape: {flexible: true, cores: 4, ram_gb: 16}
+max_active: 8
+retries: 2
+done_marker: /arc/projects/cfht/out/{unit}/DONE
+units: [w3-001, w3-002, w3-003]
+```
+
+Sessions are `fo-<name>-<unit>-a<attempt>`. The ledger
+(`~/.canfar/lab/fanout/<name>/ledger.json` and `events.jsonl`) lives on
+`/arc`: stop `fanout run` and start it again from any session to resume.
 
 ### `canfar lab jobs`
 
