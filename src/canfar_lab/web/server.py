@@ -200,8 +200,18 @@ def lab_state(
             returning=returning,
             started_at=started_at,
             restore_code=restore_code,
+            local_model=_local_model_state(),
         ),
     }
+
+
+def _local_model_state() -> dict[str, Any] | None:
+    from canfar_lab import local_model
+
+    try:
+        return local_model.summary()
+    except Exception:  # noqa: BLE001 — the page must render without it
+        return None
 
 
 def _workspace_state() -> dict[str, Any]:
@@ -377,6 +387,18 @@ def start_action(runner: JobRunner, op: str, **kw: Any) -> Job:
             f"Restore {name}",
             lambda _j: snapshots.restore(name, overwrite=overwrite, replace_dsh=replace_dsh),
         )
+    if op == "local_model":
+        from canfar_lab import local_model
+
+        return runner.start(
+            "local_model", "Start the local model", lambda _j: local_model.use_local()
+        )
+    if op == "local_model_off":
+        from canfar_lab import local_model
+
+        return runner.start(
+            "local_model_off", "Stop the local model", lambda _j: local_model.use_provider()
+        )
     if op == "cluster_start":
         return runner.start("cluster", "Start cluster", lambda _j: cluster.start())
     if op == "cluster_stop":
@@ -435,6 +457,7 @@ _ROUTES: list[tuple[str, re.Pattern[str], str]] = [
     ("POST", re.compile(r"/api/snapshots/(?P<name>[^/]+)/restore"), "snapshot_restore"),
     ("DELETE", re.compile(r"/api/snapshots/(?P<name>[^/]+)"), "snapshot_delete"),
     ("POST", re.compile(r"/api/cluster/(?P<verb>start|stop)"), "cluster_verb"),
+    ("POST", re.compile(r"/api/model/(?P<which>local|provider)"), "model_use"),
     ("GET", re.compile(r"/api/workspace"), "workspace"),
     ("POST", re.compile(r"/api/workspace/code-dir"), "workspace_code_dir"),
     ("POST", re.compile(r"/api/workspace/options"), "workspace_options"),
@@ -712,6 +735,10 @@ class LabHandler(BaseHTTPRequestHandler):
         if self.lab.runner.current() is not None:
             raise Busy("Busy: wait for the running job to finish.")
         self._json(HTTPStatus.OK, snapshots.delete(name))
+
+    def _r_model_use(self, *, which: str, query: dict[str, list[str]]) -> None:
+        op = "local_model" if which == "local" else "local_model_off"
+        self._job_reply(start_action(self.lab.runner, op))
 
     def _r_cluster_verb(self, *, verb: str, query: dict[str, list[str]]) -> None:
         self._job_reply(start_action(self.lab.runner, f"cluster_{verb}"))

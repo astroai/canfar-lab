@@ -225,8 +225,17 @@ vls vos:…
 | Studio tab URL | `canfar lab open [chat\|terminal\|jupyter\|marimo\|vscode\|settings\|FILE]` |
 | Studio on a laptop | `canfar lab studio` |
 | Agents | `canfar lab agent setup` / `install` / `verify` |
+| Free local model for Chat | `canfar lab model use local` / `use provider` |
 
 Flags: [cli.md](cli.md).
+
+### A free local model for Chat
+
+`canfar lab model use local` runs Gemma 4 E2B on this session's CPU (needs 6 GB
+of RAM and 2 cores; weights go to `$SCRATCH`). `canfar lab model use provider`
+turns it off and restores your previous Chat model. `canfar lab model status`
+shows where things are. Operators: `canfar lab model stage --to DIR` and
+`CANFAR_LAB_MODEL_DIR`; details in [studio.md](studio.md#a-free-local-model-opt-in).
 
 Two sessions share `/arc/home` — what is safe to run concurrently and where
 agent runtimes live: [concurrency.md](concurrency.md).

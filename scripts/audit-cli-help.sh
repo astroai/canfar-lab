@@ -93,7 +93,7 @@ check_help_ok "status" status
 check_help_ok "clean" clean
 
 echo "=== Nested typers ==="
-for grp in env config kernel agent cluster jobs sync desk; do
+for grp in env config kernel agent cluster jobs sync desk model; do
     check_help_ok "$grp" "$grp"
 done
 check_help_ok "cluster dashboard" cluster dashboard
@@ -153,6 +153,8 @@ check_flag_in_help "desk" "--no-install-dsh" desk
 check_flag_in_help "desk" "--no-open" desk
 check_flag_in_help "studio" "--dsh-version" studio
 check_flag_in_help "studio" "--install-dsh" studio
+check_flag_in_help "model stage" "--to" model stage
+check_flag_in_help "model stage" "--from" model stage
 
 echo "=== Flag placement (global OR subcommand) ==="
 # Bash 3.2 (macOS /bin/bash) has no negative array indices — peel the flag off
@@ -196,6 +198,8 @@ check_invocation "env export" env export
 check_invocation "env export json sub" env export --json
 check_invocation "env export json global" --json env export
 check_invocation "agent list" agent list
+check_invocation "model status" --json model status
+check_invocation "model ensure (off)" model ensure
 check_invocation "agent list ui" agent list --ui
 check_invocation "agent plugins list" agent plugins list
 check_invocation "agent plugins list kind" agent plugins list --kind mcp

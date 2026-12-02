@@ -65,6 +65,33 @@ def _studio_step(keys: list[dict[str, Any]]) -> dict[str, Any]:
     }
 
 
+def _with_local_model(
+    step: dict[str, Any], local: dict[str, Any] | None, running: str
+) -> dict[str, Any]:
+    """Chat step plus the opt-in local model (see :mod:`canfar_lab.local_model`)."""
+    if not local:
+        return step
+    name = local.get("model") or "the local model"
+    if running == "local_model":
+        return {**step, "status": "running", "detail": f"Getting {name} ready…"}
+    if local.get("enabled"):
+        return {
+            **step,
+            "status": "done",
+            "detail": f"Chat uses {name} on this session's CPU: private and free, but slower "
+            "and weaker than a provider model. Add a key any time for a stronger one.",
+            "more": {"label": "Stop using it", "op": "local_model_off"},
+        }
+    if step["status"] != "todo" or not local.get("available"):
+        return step
+    return {
+        **step,
+        "detail": f"{step['detail']} No key? Use a free local model ({name}): it runs on "
+        "this session's CPU, private but slower.",
+        "more": {"label": "Use a free local model", "op": "local_model"},
+    }
+
+
 def _agents_step(agents: list[dict[str, Any]], running: str) -> dict[str, Any]:
     installed = [a for a in agents if a["installed"]]
     missing = [a for a in agents if a["needs_restore"]]
@@ -287,6 +314,7 @@ def build(
     returning: bool | None = None,
     started_at: float | None = None,
     restore_code: bool = True,
+    local_model: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Onboarding steps for the Lab page (see module docstring).
 
@@ -300,7 +328,8 @@ def build(
     running = _job_kind(job)
     if returning is None:
         returning = is_returning(agents=agents, keys=keys, snapshots=snapshots)
-    steps = [_studio_step(keys), _agents_step(agents, running)]
+    steps = [_with_local_model(_studio_step(keys), local_model, running)]
+    steps.append(_agents_step(agents, running))
     signin = _signin_step(agents)
     if signin:
         steps.append(signin)
