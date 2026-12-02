@@ -693,7 +693,7 @@ def save(
         manifest = {
             "format": FORMAT_VERSION,
             "name": name,
-            "created_at": datetime.now(UTC).isoformat(timespec="seconds"),
+            "created_at": datetime.now(UTC).isoformat(timespec="microseconds"),
             "user": os.environ.get("USER", "").strip() or "unknown",
             "session_id": session,
             "src": str(src) if has_src else None,

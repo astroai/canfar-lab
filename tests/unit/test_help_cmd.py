@@ -12,6 +12,15 @@ import canfar_lab.cli.help_cmd as help_cmd
 from canfar_lab.cli.main import app
 
 
+@pytest.fixture(autouse=True)
+def _plain_rich_output(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Typer forces a colour terminal when GITHUB_ACTIONS / FORCE_COLOR is set
+    (read at import), so help text compared here would carry ANSI codes in CI."""
+    import typer.rich_utils as rich_utils
+
+    monkeypatch.setattr(rich_utils, "FORCE_TERMINAL", None, raising=False)
+
+
 def _expected_paths() -> list[tuple[str, ...]]:
     """Independently enumerate every registered command path from the click group.
 
