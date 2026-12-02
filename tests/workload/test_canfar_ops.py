@@ -149,6 +149,39 @@ def test_create_headless_partial_replicas_kept() -> None:
         raise AssertionError("expected LaunchError")
 
 
+def test_create_headless_names_replicas() -> None:
+    sess = _cred_session(None)
+    sess.create.return_value = ["a", "b", "c"]
+    launches = _ops_with(sess).create_headless(name="ray-w", image="i/x:1", replicas=3)
+    assert [launch.name for launch in launches] == ["ray-w-1", "ray-w-2", "ray-w-3"]
+    assert [launch.session_id for launch in launches] == ["a", "b", "c"]
+
+
+def test_create_headless_empty_create_recovers_by_name() -> None:
+    sess = _cred_session(None)
+    sess.create.return_value = []
+    ops = _ops_with(sess)
+    ops._resolve_ids_by_name = MagicMock(return_value=["recovered"])
+    launches = ops.create_headless(name="ray-w", image="i/x:1")
+    assert [launch.session_id for launch in launches] == ["recovered"]
+    ops._resolve_ids_by_name.assert_called_once_with(name="ray-w", replicas=1)
+
+
+def test_create_headless_empty_create_and_no_match_raises() -> None:
+    from canfar_workload.canfar_ops import LaunchError
+
+    sess = _cred_session(None)
+    sess.create.return_value = []
+    ops = _ops_with(sess)
+    ops._resolve_ids_by_name = MagicMock(return_value=[])
+    try:
+        ops.create_headless(name="ray-w", image="i/x:1")
+    except LaunchError as exc:
+        assert "no session ID" in str(exc)
+    else:  # pragma: no cover
+        raise AssertionError("expected LaunchError")
+
+
 def test_create_headless_flexible_passes_no_cores() -> None:
     sess = _cred_session(None)
     sess.create.return_value = ["x"]
