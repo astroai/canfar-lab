@@ -5,16 +5,16 @@ from __future__ import annotations
 from typing import Any
 
 import pytest
-import typer
 
 import canfar_workload.cli as wl
 from canfar_lab.errors import LabError
 from canfar_lab.session import cluster
+from canfar_workload.manager_client import NoManagerError
 
 
 def test_status_not_running_when_no_manager(monkeypatch: pytest.MonkeyPatch) -> None:
     def _no_address(address: str | None = None) -> dict[str, Any]:
-        raise typer.BadParameter("No Ray manager address.")
+        raise NoManagerError("No Ray manager address.")
 
     monkeypatch.setattr(wl, "cluster_status_payload", _no_address)
     monkeypatch.setattr(wl, "dashboard_url_payload", _no_address)
@@ -77,7 +77,7 @@ def test_manager_without_address_is_starting(monkeypatch: pytest.MonkeyPatch) ->
         monkeypatch.delenv(name, raising=False)
 
     def _none(address: str | None = None) -> dict[str, Any]:
-        raise typer.BadParameter("No Ray manager address.")
+        raise NoManagerError("No Ray manager address.")
 
     monkeypatch.setattr(wl, "cluster_status_payload", _none)
     monkeypatch.setattr(cluster, "_live_manager", lambda: (None, True, "pend1"))

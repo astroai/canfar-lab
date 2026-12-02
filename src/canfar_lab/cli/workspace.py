@@ -13,8 +13,15 @@ from canfar_lab.errors import LabError
 workspace_app = typer.Typer(
     name="workspace",
     help="Choose where code lives ($SCRATCH/src, ~/src or your own folder) and where caches go.",
-    no_args_is_help=True,
+    invoke_without_command=True,
 )
+
+
+@workspace_app.callback(invoke_without_command=True)
+def workspace_root(ctx: typer.Context) -> None:
+    """With no subcommand, show the folders (like ``show``)."""
+    if ctx.invoked_subcommand is None:
+        ctx.invoke(show_cmd, ctx=ctx, json_output=False)
 
 
 def _fail(exc: LabError, as_json: bool) -> None:
@@ -51,6 +58,7 @@ def show_cmd(
 
 @workspace_app.command("path")
 def path_cmd(
+    ctx: typer.Context,
     ensure: Annotated[bool, typer.Option("--ensure", help="Create the folder if missing.")] = False,
 ) -> None:
     """Print the code folder (what the session uses as $SRCDIR)."""
@@ -59,6 +67,9 @@ def path_cmd(
     path = workspace.code_dir()
     if ensure:
         path.mkdir(parents=True, exist_ok=True)
+    if merge_opts(ctx).json:
+        ui.print_json({"ok": True, "path": str(path)})
+        return
     typer.echo(str(path))
 
 

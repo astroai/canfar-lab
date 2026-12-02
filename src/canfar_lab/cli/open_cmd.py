@@ -12,6 +12,7 @@ import typer
 from canfar_lab import ui
 from canfar_lab.cli.context import merge_opts
 from canfar_lab.session_urls import contrib_url, local_base_url
+from canfar_lab.studio_tabs import CHAT_PORT
 
 #: Tab names people type, mapped to the Studio tab id.
 TABS = {
@@ -38,7 +39,7 @@ NAMES = {
     "settings": "Settings",
 }
 #: Chat port of ``canfar lab studio`` on a laptop (no Studio proxy there).
-LAPTOP_CHAT_PORT = 3080
+LAPTOP_CHAT_PORT = CHAT_PORT
 
 
 def _session_id() -> str:

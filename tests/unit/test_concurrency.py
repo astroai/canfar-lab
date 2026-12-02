@@ -99,3 +99,43 @@ def test_merge_mcp_config_roundtrip_yaml_and_json(tmp_path: Path) -> None:
     _write_config(ypath, {"extensions": {"b": {"command": "y"}}}, yaml_target.fmt)
     assert _read_config(jpath, json_target.fmt)["mcpServers"]["a"]["command"] == "x"
     assert _read_config(ypath, yaml_target.fmt)["extensions"]["b"]["command"] == "y"
+
+
+def test_stale_takeover_never_deletes_a_fresh_lock(tmp_path: Path) -> None:
+    """Two waiters judged the same lock stale; the first already replaced it
+    with its own fresh lock. The second waiter's takeover must leave it."""
+    import os
+    import time
+
+    from canfar_lab.core import pathlock
+
+    lock = tmp_path / "race.lock"
+    lock.write_text("999999 0\n", encoding="utf-8")
+    judged = pathlock._snapshot(lock)
+    # Waiter A wins: removes the stale file and writes its own fresh lock.
+    lock.unlink()
+    fresh = f"{pathlock._hostname()} {os.getpid()} {time.time()}\n"
+    lock.write_text(fresh, encoding="utf-8")
+    # Waiter B acts on its earlier (stale) judgement.
+    pathlock._break_stale(lock, judged)
+    assert lock.read_text(encoding="utf-8") == fresh
+    assert [p.name for p in tmp_path.iterdir()] == ["race.lock"]
+    # The judged file itself is removed.
+    stale_judged = pathlock._snapshot(lock)
+    pathlock._break_stale(lock, stale_judged)
+    assert not lock.exists()
+
+
+def test_empty_lock_is_not_stale_while_holder_writes(tmp_path: Path) -> None:
+    """An O_EXCL file whose holder has not written its line yet is not stale."""
+    import os
+    import time
+
+    from canfar_lab.core import pathlock
+
+    lock = tmp_path / "new.lock"
+    lock.touch()
+    assert pathlock._lock_is_stale(lock) is False
+    old = time.time() - 60
+    os.utime(lock, (old, old))
+    assert pathlock._lock_is_stale(lock) is True

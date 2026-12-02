@@ -75,14 +75,6 @@ def mcp_hosts() -> tuple[str, ...]:
     return tuple(sorted(MCP_TARGETS))
 
 
-def skill_path(home: Path, agent: str, name: str) -> Path | None:
-    """``<home>/<skill-dir>/<name>`` for a skill-host agent, else None."""
-    rel = AGENT_SKILL_DIRS.get(agent)
-    if not rel:
-        return None
-    return home / rel / name
-
-
 def expand_home(path: str, home: Path) -> Path:
     """Resolve ``~/…`` or bare relative paths as home-relative."""
     raw = path.strip()

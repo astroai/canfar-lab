@@ -64,19 +64,37 @@ def test_dir_size_prefers_ceph_rbytes(tmp_path: Path, monkeypatch) -> None:
 
 
 def test_dir_bytes_does_not_retry_du_after_timeout(tmp_path: Path) -> None:
+    import subprocess
+
     from canfar_lab.core.storage import dir_bytes
 
     d = tmp_path / "d"
     d.mkdir()
     calls: list[list[str]] = []
 
-    def _du(cmd: list[str], **kwargs: object) -> str:
+    def _du(cmd: list[str], **kwargs: object) -> object:
         calls.append(cmd)
-        raise LabError("Command timed out after 2.0s: du -sb")
+        raise subprocess.TimeoutExpired(cmd, 2.0)
 
-    with patch("canfar_lab.utils.subprocess.run_capture", side_effect=_du):
+    with patch("canfar_lab.core.storage.subprocess.run", side_effect=_du):
         assert dir_bytes(d, timeout_sec=2.0) is None
     assert calls == [["du", "-sb", str(d)]]
+
+
+def test_dir_bytes_counts_a_tree_with_an_unreadable_subfolder(tmp_path: Path) -> None:
+    """du exits 1 on an unreadable subfolder but prints the total it read."""
+    import subprocess
+
+    from canfar_lab.core.storage import dir_bytes
+
+    d = tmp_path / "d"
+    d.mkdir()
+
+    def _du(cmd: list[str], **kwargs: object) -> object:
+        return subprocess.CompletedProcess(cmd, 1, f"4096\t{d}\n", "du: cannot read 'x'")
+
+    with patch("canfar_lab.core.storage.subprocess.run", side_effect=_du):
+        assert dir_bytes(d) == 4096
 
 
 def test_home_breakdown(tmp_path: Path) -> None:

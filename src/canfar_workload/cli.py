@@ -74,7 +74,10 @@ app.add_typer(mcp_app, hidden=True)
 
 
 def _print_json(payload: Any) -> None:
+    from canfar_lab.ui import mark_json_emitted
+
     print(json.dumps(payload, indent=2, sort_keys=True, default=str))
+    mark_json_emitted()
 
 
 _CLUSTER_LOCK_TIMEOUT = int(os.environ.get("CANFAR_LAB_CLUSTER_LOCK_TIMEOUT", "120"))
@@ -113,7 +116,9 @@ def _manager_base_url(address: str | None) -> str:
 
         resolved = resolve_dashboard_url() or ""
         if not resolved:
-            raise typer.BadParameter(
+            from .manager_client import NoManagerError
+
+            raise NoManagerError(
                 "No Ray manager address. Run `canfar lab cluster start` first, "
                 "or set CANFAR_RAY_JOBS_ADDRESS / pass --address."
             )
@@ -279,7 +284,10 @@ def _dry_run(action: str, as_json: bool) -> NoReturn:
 
 
 def _cli_fail(exc: BaseException) -> NoReturn:
+    from canfar_lab import ui
+
     print(str(exc), file=sys.stderr)
+    ui.note_error(str(exc))
     raise typer.Exit(1)
 
 
@@ -778,6 +786,8 @@ def cluster_cmd_start(
     Example:
       canfar lab cluster start --max-workers 8 --cores 2 --ram 8
     """
+    import httpx
+
     as_json = as_json or _root_opts(ctx).json
     if _root_opts(ctx).dry_run:
         _dry_run("cluster start", as_json)
@@ -792,7 +802,7 @@ def cluster_cmd_start(
             idle_timeout_minutes=idle_timeout_minutes,
             timeout=timeout,
         )
-    except RuntimeError as exc:
+    except (RuntimeError, ValueError, httpx.HTTPError) as exc:
         _cli_fail(exc)
     if as_json:
         _print_json(result)
@@ -825,10 +835,13 @@ def cluster_cmd_status(
     as_json: Annotated[bool, typer.Option("--json")] = False,
 ) -> None:
     """See if the cluster is up, and get the Ray Dashboard URL."""
+    import httpx
+
     as_json = as_json or _root_opts(ctx).json
     try:
         payload = cluster_status_payload(address)
-    except (RuntimeError, ConnectionError, OSError) as exc:
+    except (RuntimeError, OSError, ValueError, httpx.HTTPError) as exc:
+        # Unreachable manager, HTTP error, or a non-JSON (login) page.
         _cli_fail(exc)
     if as_json:
         _print_json(payload)

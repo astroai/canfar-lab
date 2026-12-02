@@ -336,19 +336,3 @@ def parse_probe_logs(logs: str) -> dict[str, Any]:
         if line.startswith("PROBE_RESULT "):
             overall = line.split(" ", 1)[1].strip()
     return {"worker_ip": worker_ip, "checks": checks, "result": overall}
-
-
-def manager_to_worker_probe(
-    manager_ip: str, worker_ip: str, ports: list[int]
-) -> list[dict[str, str]]:
-    import socket
-
-    results: list[dict[str, str]] = []
-    for port in ports:
-        label = f"manager->worker:{port}"
-        try:
-            with socket.create_connection((worker_ip, port), timeout=10):
-                results.append({"check": label, "result": "PASS"})
-        except OSError:
-            results.append({"check": label, "result": "FAIL"})
-    return results

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import os
+import subprocess
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path
@@ -60,23 +61,43 @@ def df_line(path: Path, label: str, *, current: bool = False) -> QuotaLine | Non
     )
 
 
-def _du_bytes(path: Path, timeout_sec: float) -> int | None:
-    from canfar_lab.utils.subprocess import run_capture
+class _DuTimeout(Exception):
+    pass
 
+
+def _du(flag: str, path: Path, timeout_sec: float) -> int | None:
+    """First field of ``du <flag> path``. Exit 1 with a total still counts.
+
+    ``du`` exits 1 when any subfolder is unreadable (common on shared /arc
+    trees) but still prints the total of what it could read; treating that
+    as failure reported the whole folder as size unknown.
+    """
     try:
-        out = run_capture(["du", "-sb", str(path)], timeout=timeout_sec)
-        return int(out.split()[0])
+        proc = subprocess.run(
+            ["du", flag, str(path)], capture_output=True, text=True, timeout=timeout_sec
+        )
+    except subprocess.TimeoutExpired as exc:
+        raise _DuTimeout from exc
+    except OSError:
+        return None
+    if proc.returncode not in (0, 1):
+        return None
+    try:
+        return int(proc.stdout.split()[0])
     except (ValueError, IndexError):
         return None
-    except LabError as exc:
-        # A timeout must not start a second walk with `du -sk`.
-        if "timed out" in str(exc).lower():
-            return None
+
+
+def _du_bytes(path: Path, timeout_sec: float) -> int | None:
     try:
-        out = run_capture(["du", "-sk", str(path)], timeout=timeout_sec)
-        return int(out.split()[0]) * 1024
-    except (LabError, ValueError, IndexError):
+        size = _du("-sb", path, timeout_sec)
+        if size is not None:
+            return size
+        # BSD/macOS du has no -b. A timeout must not start a second walk.
+        kib = _du("-sk", path, timeout_sec)
+    except _DuTimeout:
         return None
+    return None if kib is None else kib * 1024
 
 
 def dir_bytes(path: Path, *, timeout_sec: float = DIR_SIZE_TIMEOUT_SEC) -> int | None:

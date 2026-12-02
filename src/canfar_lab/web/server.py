@@ -57,12 +57,13 @@ from typing import Any, cast
 from urllib.parse import parse_qs, urlsplit
 
 from canfar_lab.errors import LabError
+from canfar_lab.studio_tabs import SETTINGS_PORT
 from canfar_lab.web import onboarding
 from canfar_lab.web.autosave import AutoSaver
 from canfar_lab.web.jobs import Busy, Job, JobRunner
 
 PAGE = Path(__file__).resolve().parent.parent / "data" / "web" / "index.html"
-DEFAULT_PORT = 4792
+DEFAULT_PORT = SETTINGS_PORT
 COOKIE = "lab_token"
 WRITE_HEADER = "X-Canfar-Lab"
 MAX_BODY = 64 * 1024

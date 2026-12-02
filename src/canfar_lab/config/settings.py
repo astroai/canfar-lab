@@ -45,10 +45,9 @@ class LabSettings(BaseSettings):
     sync_publish_mode: Literal["commit", "report"] = "commit"
     sync_absorb_mode: Literal["ff", "rebase"] | None = None
     sync_exclude: list[str] = Field(default_factory=list)
-    # dsh spec for `canfar lab desk`: pin|alpha|next|latest|newest|<version>.
-    dsh_version: str = "newest"
+    # dsh spec for `canfar lab studio` on a laptop: pin|alpha|next|latest|newest|<version>.
+    dsh_version: str = "newest"  # used by the `desk` alias
     desk_port: int = 5080
-    apps_editor: str = "vscode"
     apps_terminal: str = "auto"
     session_name: str = "astroai-studio"
     session_image: str = "images.canfar.net/astroai/studio:latest"

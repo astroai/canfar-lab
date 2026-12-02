@@ -199,9 +199,9 @@ def _raise_curl_install_failure(url: str, text: str) -> None:
 
 
 def _stream_installer(
-    cmd: list[str], script: bytes, env: dict[str, str], budget: float
+    cmd: list[str], script: bytes, env: dict[str, str], budget: float, *, echo: bool = True
 ) -> tuple[int, str, bool]:
-    """Run ``bash -s`` on *script*, echoing useful output live.
+    """Run ``bash -s`` on *script*, echoing useful output live when *echo*.
 
     Returns ``(returncode, output, timed_out)``. The budget is enforced by a
     watchdog that kills the installer's whole process group: ``wait(timeout)``
@@ -242,7 +242,7 @@ def _stream_installer(
         for raw in iter(proc.stdout.readline, b""):
             chunks.append(raw)
             line = raw.decode(errors="replace").rstrip("\r\n")
-            if line and not _installer_noise(line):
+            if echo and line and not _installer_noise(line):
                 sys.stderr.buffer.write(raw)
                 if not raw.endswith(b"\n"):
                     sys.stderr.buffer.write(b"\n")
@@ -315,37 +315,22 @@ def _curl_pipe_bash(
             hint="Check network / auth, then retry",
         ) from exc
 
+    # Both modes share one runner: its watchdog kills the installer's whole
+    # process group, so a child that keeps the output pipe open cannot hang
+    # past the budget (subprocess.run(timeout=) only kills bash, then waits).
     if stream:
         print(
             "Running installer (self-bootstrapping agents can take 5–15 minutes)…",
             file=sys.stderr,
             flush=True,
         )
-        returncode, text, timed_out = _stream_installer(cmd, script, merged, bash_budget)
-        if timed_out:
-            raise LabError(
-                f"Install timed out after {total}s running installer from {url}",
-                hint="Retry later or raise CANFAR_LAB_AGENT_INSTALL_TIMEOUT",
-            )
-        if returncode != 0:
-            _raise_curl_install_failure(url, text)
-        return
-
-    proc = subprocess.run(
-        cmd,
-        input=script,
-        capture_output=True,
-        check=False,
-        env=merged,
-        timeout=bash_budget,
-    )
-    out = b""
-    if isinstance(proc.stdout, bytes):
-        out += proc.stdout
-    if isinstance(proc.stderr, bytes):
-        out += proc.stderr
-    text = out.decode(errors="replace").strip()
-    if proc.returncode != 0:
+    returncode, text, timed_out = _stream_installer(cmd, script, merged, bash_budget, echo=stream)
+    if timed_out:
+        raise LabError(
+            f"Install timed out after {total}s running installer from {url}",
+            hint="Retry later or raise CANFAR_LAB_AGENT_INSTALL_TIMEOUT",
+        )
+    if returncode != 0:
         _raise_curl_install_failure(url, text)
 
 

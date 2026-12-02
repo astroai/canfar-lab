@@ -16,20 +16,6 @@ def bundle_root() -> Path:
     raise FileNotFoundError(f"Agent bundle not found: {pkg}")
 
 
-def bundled_skill_src(name: str) -> Path:
-    """Legacy lookup for bundled SKILL.md trees (no longer shipped by AstroAI).
-
-    Skills install via ``npx skills``. Kept for one-shot reconcile cleanup of
-    old ``.astroai-managed`` trees that referenced package paths.
-    """
-    root = bundle_root()
-    for rel in (Path("skills") / name, Path("cursor") / "skills" / name):
-        src = root / rel
-        if (src / "SKILL.md").is_file():
-            return src
-    return root / "skills" / name
-
-
 def review_bench_root() -> Path:
     """Vendored review-bench tree (``data/review-bench``).
 

@@ -26,10 +26,15 @@ def run_cmd(
     try:
         return subprocess.run(cmd, **kwargs)
     except FileNotFoundError as exc:
+        if cwd is not None and not Path(cwd).is_dir():
+            # subprocess reports a missing cwd as FileNotFoundError too.
+            raise LabError(f"Folder not found: {cwd}") from exc
         raise LabError(
             f"Required command not found: {cmd[0]}",
             hint=f"Install {cmd[0]} or check your PATH",
         ) from exc
+    except OSError as exc:  # PermissionError, not executable, …
+        raise LabError(f"Could not run {cmd[0]}: {exc.strerror or exc}") from exc
     except subprocess.TimeoutExpired as exc:
         raise LabError(
             f"Command timed out after {timeout}s: {' '.join(cmd)}",

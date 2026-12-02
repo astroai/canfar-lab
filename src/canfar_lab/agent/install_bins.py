@@ -296,8 +296,8 @@ def _install_landing_paths(name: str, *, home: Path | None = None) -> list[Path]
     seen: set[Path] = set()
     out: list[Path] = []
     candidates = [
-        user_bin_dir() / binary,
-        npm_prefix_dir() / "bin" / binary,
+        _bin_dir() / binary,
+        _npm_prefix() / "bin" / binary,
         *home_bin_candidates(binary, home=home),
     ]
     for path in candidates:
@@ -307,8 +307,8 @@ def _install_landing_paths(name: str, *, home: Path | None = None) -> list[Path]
         out.append(path)
     if binary == "sg":
         for path in [
-            user_bin_dir() / "ast-grep",
-            npm_prefix_dir() / "bin" / "ast-grep",
+            _bin_dir() / "ast-grep",
+            _npm_prefix() / "bin" / "ast-grep",
             *home_bin_candidates("ast-grep", home=home),
         ]:
             if path not in seen:

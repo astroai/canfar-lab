@@ -72,14 +72,27 @@ class RepoSyncStatus:
 
 
 def _git_run(args: list[str], cwd: Path) -> subprocess.CompletedProcess[str]:
-    return subprocess.run(
-        ["git", *args],
-        cwd=cwd,
-        capture_output=True,
-        text=True,
-        check=False,
-        timeout=30,
-    )
+    """Run git; a hung (NFS) or missing git is a failed result, not a traceback."""
+    try:
+        return subprocess.run(
+            ["git", *args],
+            cwd=cwd,
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=30,
+        )
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        return subprocess.CompletedProcess(["git", *args], 124, "", str(exc))
+
+
+def discover_repos(root: Path) -> list[str]:
+    """``org/name`` for every git checkout two levels below *root*."""
+    try:
+        found = {f"{git.parent.parent.name}/{git.parent.name}" for git in root.glob("*/*/.git")}
+    except OSError:
+        found = set()
+    return sorted(found)
 
 
 def inspect_repo(repo_slug: str, root: Path) -> RepoSyncStatus:
@@ -137,6 +150,7 @@ def inspect_repo(repo_slug: str, root: Path) -> RepoSyncStatus:
 
 @sync_app.command("status")
 def cmd_status(
+    ctx: typer.Context,
     root: Annotated[
         Path | None,
         typer.Option(
@@ -147,24 +161,27 @@ def cmd_status(
     json_output: Annotated[bool, typer.Option("--json", help="Machine-readable output.")] = False,
 ) -> None:
     """Show sync status for core science repositories."""
+    opts = merge_opts(ctx, json_output=json_output)
     ws_root = resolve_workspace_root(root)
-    if json_output:
-        repos = []
-        for repo_slug in DEFAULT_REPOSITORIES:
-            st = inspect_repo(repo_slug, ws_root)
-            repos.append(
-                {
-                    "name": st.name,
-                    "exists": st.exists,
-                    "branch": st.branch,
-                    "dirty": st.dirty,
-                    "ahead_origin": st.ahead_origin,
-                    "behind_origin": st.behind_origin,
-                    "ahead_upstream": st.ahead_upstream,
-                    "behind_upstream": st.behind_upstream,
-                    "upstream": st.upstream_configured,
-                }
-            )
+    slugs = list(DEFAULT_REPOSITORIES)
+    if all_repos:
+        slugs += [slug for slug in discover_repos(ws_root) if slug not in slugs]
+    statuses = [inspect_repo(slug, ws_root) for slug in slugs]
+    if opts.json:
+        repos = [
+            {
+                "name": st.name,
+                "exists": st.exists,
+                "branch": st.branch,
+                "dirty": st.dirty,
+                "ahead_origin": st.ahead_origin,
+                "behind_origin": st.behind_origin,
+                "ahead_upstream": st.ahead_upstream,
+                "behind_upstream": st.behind_upstream,
+                "upstream": st.upstream_configured,
+            }
+            for st in statuses
+        ]
         ui.print_json({"ok": True, "root": str(ws_root), "repos": repos})
         return
     console.print(f"[bold]Workspace Root:[/bold] {ws_root}")
@@ -180,11 +197,9 @@ def cmd_status(
     table.add_column("vs Upstream (Canon)", justify="center")
     table.add_column("Status", style="green")
 
-    repo_list = DEFAULT_REPOSITORIES
-    for repo_slug in repo_list:
-        st = inspect_repo(repo_slug, ws_root)
+    for st in statuses:
         if not st.exists:
-            table.add_row(repo_slug, "-", "-", "-", "-", "[dim]Not Cloned[/dim]")
+            table.add_row(st.name, "-", "-", "-", "-", "[dim]Not Cloned[/dim]")
             continue
 
         dirty_str = "[red]Dirty[/red]" if st.dirty else "[green]Clean[/green]"

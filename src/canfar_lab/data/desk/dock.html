@@ -189,9 +189,6 @@
   }
 
   function act(btn, node) {
-    if (btn.action === "cluster" && (btn.payload || {}).mode === "start") {
-      if (!window.confirm("Start the CANFAR Ray cluster (on CANFAR, not locally)?")) { return; }
-    }
     if (btn.href) {
       window.open(btn.href + "#" + encodeURIComponent(cfg.token), "_blank");
       return;

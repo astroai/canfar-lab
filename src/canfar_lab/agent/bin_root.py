@@ -97,14 +97,20 @@ def bin_dir_override(home: Path, scratch: Path | None) -> Path | None:
     return path
 
 
-def managed_bin_dir(home: Path, scratch: Path | None) -> Path:
-    """Directory new CLIs land in. A user ``CANFAR_LAB_BIN_DIR`` wins."""
+def session_bin_dir(home: Path, scratch: Path) -> Path:
+    """Where new CLIs land in a CANFAR session (scratch mounted).
+
+    A user ``CANFAR_LAB_BIN_DIR`` wins, else the remembered root:
+    ``$SCRATCH/.local/bin`` (default) or ``~/.local/bin``. The one place this
+    choice is made; ``shell.session_env.user_bin_dir`` adds the laptop
+    fallbacks and creates the directory.
+    """
     override = bin_dir_override(home, scratch)
     if override is not None:
         return override
-    if scratch is not None and effective_root(home, scratch) == ROOT_SCRATCH:
-        return scratch / ".local" / "bin"
-    return home / ".local" / "bin"
+    if effective_root(home, scratch) == ROOT_HOME:
+        return home / ".local" / "bin"
+    return scratch / ".local" / "bin"
 
 
 def _same(path: Path, other: Path) -> bool:
@@ -208,7 +214,7 @@ def align_home_bin_drops(
     """
     if scratch is None:
         return []
-    bin_dir = managed_bin_dir(home, scratch)
+    bin_dir = session_bin_dir(home, scratch)
     actions: list[str] = []
     for rel in DROP_DIR_RELS:
         src = home / rel
