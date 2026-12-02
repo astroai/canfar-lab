@@ -232,3 +232,31 @@ def test_fast_io_hook_creates_tmpdir(tmp_path: Path, monkeypatch: pytest.MonkeyP
     )
     assert out.returncode == 0, out.stderr
     assert out.stdout.startswith(str(scratch))
+
+
+def test_bin_dir_and_drop_links_share_one_root_choice(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """session_bin_dir is the single selector: user_bin_dir and the drop
+    symlinks must agree for every root (they used to be two copies)."""
+    from canfar_lab.agent.bin_root import session_bin_dir
+
+    home, scratch = _session(tmp_path, monkeypatch, scratch=True)
+    assert scratch is not None
+    for root in (ROOT_HOME, ROOT_SCRATCH):
+        write_bin_root(home, root)
+        assert user_bin_dir() == session_bin_dir(home, scratch)
+    override = tmp_path / "mine"
+    monkeypatch.setenv("CANFAR_LAB_BIN_DIR", str(override))
+    assert session_bin_dir(home, scratch) == override == user_bin_dir()
+
+
+def test_unwritable_scratch_bin_falls_back_off_home(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    home, scratch = _session(tmp_path, monkeypatch, scratch=True)
+    assert scratch is not None
+    (scratch / ".local").write_text("not a dir", encoding="utf-8")
+    bin_dir = user_bin_dir()
+    assert bin_dir == tmp_path / "work" / ".runtime-test" / "bin"
+    assert not str(bin_dir).startswith(str(home))

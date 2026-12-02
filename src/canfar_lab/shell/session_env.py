@@ -128,18 +128,15 @@ def user_bin_dir(work: Path, scratch: Path | None) -> Path:
     ``/arc/home`` (``~/.local/bin``) is NFS and too slow for agent CLI installs.
     Override with ``CANFAR_LAB_BIN_DIR``. Configs still live under ``$HOME``.
     """
-    from canfar_lab.agent.bin_root import ROOT_HOME, bin_dir_override, effective_root
+    from canfar_lab.agent.bin_root import bin_dir_override, session_bin_dir
 
-    override = bin_dir_override(Path.home(), scratch)
+    home = Path.home()
+    override = bin_dir_override(home, scratch)
     if override is not None:
         override.mkdir(parents=True, exist_ok=True)
         return override
     if scratch is not None:
-        if effective_root(Path.home(), scratch) == ROOT_HOME:
-            path = Path.home() / ".local" / "bin"
-            path.mkdir(parents=True, exist_ok=True)
-            return path
-        path = scratch / ".local" / "bin"
+        path = session_bin_dir(home, scratch)
         try:
             path.mkdir(parents=True, exist_ok=True)
             return path
@@ -173,7 +170,7 @@ def team_bin_dir() -> Path | None:
         return None
 
 
-def npm_prefix_dir(bin_dir: Path) -> Path:
+def _npm_prefix(bin_dir: Path) -> Path:
     """npm global prefix — parent of the managed bin dir (scratch ``.local``)."""
     for key in ("CANFAR_LAB_NPM_PREFIX", "NPM_CONFIG_PREFIX"):
         raw = os.environ.get(key, "").strip()
@@ -378,7 +375,7 @@ def resolve_session_env(*, ensure: bool = True) -> SessionEnv:
         project_dir=find_arc_project_root(),
         canfar_lab_bin_dir=bin_dir,
         canfar_lab_team_bin=team_bin_dir(),
-        canfar_lab_npm_prefix=npm_prefix_dir(bin_dir),
+        canfar_lab_npm_prefix=_npm_prefix(bin_dir),
         canfar_lab_runtime_root=runtime,
         canfar_lab_save_dir=get_settings().resolve_save_dir(),
         canfar_lab_config_dir=config_dir(),
