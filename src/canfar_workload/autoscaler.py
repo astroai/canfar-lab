@@ -1,225 +1,540 @@
-"""Ray-native autoscaler backed by CANFAR headless sessions.
+"""Ray autoscaler node provider backed by CANFAR headless sessions.
 
-Implements :class:`ray.autoscaler.node_provider.NodeProvider` (public path in
-Ray 2.56+; the old ``_private.node_provider`` module no longer exists) so
-Ray's own autoscaler (started on the head with ``--autoscaling-config``) can
-launch and terminate Skaha ``ray-worker`` sessions on demand. Node IDs are
-CANFAR session IDs.
+Ray's own autoscaler (started on the head with ``--autoscaling-config``) asks
+this provider for workers; workers are Skaha headless sessions named
+``ray-as-<cluster>-<pool>-s<shape>-<ms>[-<replica>]`` and node IDs are Skaha
+session IDs.
 
-The provider is used from inside the ray-manager head pod, so it requires
-the canfar client. It does **not** need Ray's
-autoscaler internals beyond the NodeProvider base class; all session work goes
-through :class:`canfar_workload.canfar_ops.CanfarOps`.
+Design (see the review, items F5, F6, F7, F11, F13):
 
-Provider config (``provider.config`` in the autoscaling YAML)::
+* :class:`CanfarNodeProvider` is a Ray ``BatchingNodeProvider``: one Skaha
+  listing per autoscaler update (Skaha answers in ~1.5 s; the old provider
+  listed several times per update), and one ``replicas=N`` create per pool.
+* Node types are the user's pools (:mod:`canfar_workload.pools`), read from
+  ``cluster.json`` on every update, so pool edits apply without a restart.
+* Pending budgets: a pool has at most ``max_pending`` sessions Pending; a
+  session Pending longer than its shape's ``pending_minutes`` is deleted and
+  the pool falls back to its next launch shape (fixed → flexible by default).
+* Launch failures carry Skaha's error text into ``autoscaler-status.json``
+  (shown by the manager and ``canfar lab cluster status``); repeated failures
+  back off exponentially and move to the next shape.
+* Failed/finished ``ray-as-*`` sessions are deleted (after keeping their error)
+  so they do not pile up in ``canfar ps``.
+* Registry: a public launch first, the Harbor credential only as a fallback
+  (:meth:`CanfarOps.create_headless`); the credential never enters worker env.
 
-    worker_image: images.canfar.net/astroai/ray-worker:<tag>
-    cores: 1
-    ram_gb: 4
-    gpus: 0
-    max_workers: 8
-    pending_timeout_minutes: 15
-    heartbeat_path: /arc/home/<user>/.canfar/lab/ray/clusters/<id>/manager-heartbeat
-    cluster_id: default
-    node_manager_port, object_manager_port, ...  (optional Ray port pins)
-
-Ray polls :meth:`internal_ip` until the worker is Running and its pod IP is
-known (parsed from the session log's ``Worker <ip> joining`` line), so
-asynchronous Skaha startup is handled natively.
+Ray autoscaler v2 (``autoscaler_version: 2``) wraps this provider in Ray's
+``NodeProviderAdapter``, which never calls ``post_process``; in that mode
+``create_node``/``terminate_nodes`` act immediately and workers report
+``RAY_CLOUD_INSTANCE_ID=<session id>`` so v2 can match instances to nodes.
 """
 
 from __future__ import annotations
 
 import contextlib
+import json
 import logging
 import os
+import re
 import threading
 import time
+from collections.abc import Callable
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from canfar_workload.canfar_ops import CanfarOps
+from canfar_workload.canfar_ops import CanfarOps, LaunchError
+from canfar_workload.cluster_config import ClusterConfig, expand_image
+from canfar_workload.pools import LaunchShape, NodePool, pool_resource_name, ray_memory_split
 from canfar_workload.ray_cluster import parse_worker_ip_from_logs
-from canfar_workload.settings import manager_pod_ip, ray_image
+from canfar_workload.settings import manager_pod_ip
 
 logger = logging.getLogger(__name__)
 
-# Ray 2.56 moved the provider base to the public `ray.autoscaler.node_provider`
-# module (the old `_private.node_provider` path no longer exists). Keep the
-# module importable without ray (py3.13 images) but never swallow the failure
-# silently — record it so the RuntimeError below names the real cause. Catch
-# only ImportError (which covers ModuleNotFoundError for a missing ray): a
-# genuine bug elsewhere in ray's import chain must fail loudly, not silently
-# degrade the provider to an object subclass.
-_RAY_NODE_PROVIDER_IMPORT_ERROR: ImportError | None = None
+# Keep the module importable without Ray (unit tests, laptops); record why so
+# constructing the provider names the real cause. Only ImportError is caught:
+# a genuine bug inside Ray's import chain must fail loudly.
+_RAY_IMPORT_ERROR: ImportError | None = None
 try:  # pragma: no cover - exercised in images where ray is installed
-    from ray.autoscaler.node_provider import NodeProvider as _RayNodeProvider
+    from ray.autoscaler.batching_node_provider import (
+        BatchingNodeProvider as _BatchingBase,
+    )
+    from ray.autoscaler.batching_node_provider import NodeData
 except ImportError as exc:
-    _RayNodeProvider = object  # type: ignore[assignment,misc]
-    _RAY_NODE_PROVIDER_IMPORT_ERROR = exc
-    logger.debug("Ray NodeProvider import failed; autoscaler disabled: %r", exc)
+    _BatchingBase = object  # type: ignore[assignment,misc]
+    _RAY_IMPORT_ERROR = exc
 
-_TERMINAL_SESSION_STATUSES = {"Failed", "Error", "Succeeded", "Completed", "Terminating"}
-_RUNNING_SESSION_STATUSES = {"Running"}
-_PENDING_SESSION_STATUSES = {"Pending"}
-_DEFAULT_PENDING_TIMEOUT_MINUTES = 15
-_DESTROY_RETRIES = 3
-_DESTROY_RETRY_SLEEP_S = 0.5
+    @dataclass
+    class NodeData:  # type: ignore[no-redef]
+        kind: str
+        type: str
+        ip: str | None
+        status: str
+        replica_index: str | None = None
 
-# Ray autoscaler tag names (ray.autoscaler.tags). Workers start Ray themselves
-# (start-worker.sh); the head is this manager process, not a Skaha session.
-_HEAD_NODE_ID = "ray-head"
+
+TERMINAL_STATUSES = frozenset({"Failed", "Error", "Succeeded", "Completed", "Terminating"})
+FAILED_STATUSES = frozenset({"Failed", "Error"})
+HEAD_NODE_ID = "ray-head"
+HEAD_TYPE = "ray.head.default"
+STATUS_UP_TO_DATE = "up-to-date"
 TAG_RAY_NODE_KIND = "ray-node-type"
 TAG_RAY_USER_NODE_TYPE = "ray-user-node-type"
 TAG_RAY_NODE_STATUS = "ray-node-status"
 TAG_RAY_NODE_NAME = "ray-node-name"
+TAG_RAY_LAUNCH_REQUEST = "ray-launch-request"
 NODE_KIND_HEAD = "head"
 NODE_KIND_WORKER = "worker"
-STATUS_UP_TO_DATE = "up-to-date"
-_HEAD_TAGS = {
-    TAG_RAY_NODE_KIND: NODE_KIND_HEAD,
-    TAG_RAY_USER_NODE_TYPE: "ray.head.default",
-    TAG_RAY_NODE_STATUS: STATUS_UP_TO_DATE,
-    TAG_RAY_NODE_NAME: _HEAD_NODE_ID,
-}
-_WORKER_TAG_DEFAULTS = {
-    TAG_RAY_NODE_KIND: NODE_KIND_WORKER,
-    TAG_RAY_USER_NODE_TYPE: "ray.worker.default",
-    TAG_RAY_NODE_STATUS: STATUS_UP_TO_DATE,
-}
+WORKER_PREFIX = "ray-as-"
+_EVENTS_KEPT = 60
+_ERRORS_KEPT = 20
+_LEVEL_HOLD_S = 30 * 60
+_BACKOFF_BASE_S = 20
+_BACKOFF_MAX_S = 600
+_SHAPE_ESCALATE_AFTER = 2
+_LOG_LOOKUPS_PER_REFRESH = 4
+_STATUS_WRITE_EVERY_S = 30
 
 
-def _autoscaler_worker_prefix(cluster_name: str) -> str:
-    """Name prefix for autoscaler workers of *cluster_name*.
+def autoscaler_worker_prefix(cluster_name: str) -> str:
+    """``ray-as-<cluster>-``: every autoscaler worker of *cluster_name*."""
+    return f"{WORKER_PREFIX}{cluster_name}-"
 
-    Names are ``ray-as-{cluster}-{ms}`` capped at 60 chars. Reserve 13 digits
-    for the millisecond token so age parsing and list/destroy prefixes stay
-    aligned when the cluster id is long.
+
+def autoscaler_worker_name(cluster: str, pool: str, level: int, *, ms: int | None = None) -> str:
+    ms = int(time.time() * 1000) if ms is None else ms
+    return f"{WORKER_PREFIX}{cluster}-{pool}-s{level}-{ms}"
+
+
+def parse_worker_name(cluster: str, name: str) -> tuple[str, int] | None:
+    """``(pool, shape level)`` from a worker session name, or None if not ours."""
+    match = re.match(
+        rf"^{re.escape(WORKER_PREFIX + cluster)}-(?P<pool>[a-z][a-z0-9-]*?)-s(?P<lvl>\d+)"
+        r"-(?P<ms>\d{12,})(?:-r\d+)?(?:-\d+)?$",
+        name,
+    )
+    if not match:
+        return None
+    return match.group("pool"), int(match.group("lvl"))
+
+
+@dataclass
+class WorkerSession:
+    session_id: str
+    name: str
+    pool: str
+    level: int
+    status: str
+    age_s: float | None
+    ip: str | None = None
+
+
+@dataclass
+class PoolState:
+    """Per-pool counters kept across updates (and monitor restarts)."""
+
+    level: int = 0
+    level_until: float = 0.0
+    consecutive_failures: int = 0
+    backoff_until: float = 0.0
+    launched_total: int = 0
+    failed_total: int = 0
+    pending_timeouts: int = 0
+    oom_kills: int = 0
+    last_error: str | None = None
+    last_error_at: float | None = None
+    desired: int = 0
+
+    def to_dict(self) -> dict[str, Any]:
+        return dict(self.__dict__)
+
+
+@dataclass
+class ScalerStatus:
+    pools: dict[str, PoolState] = field(default_factory=dict)
+    events: list[dict[str, Any]] = field(default_factory=list)
+    errors: list[dict[str, Any]] = field(default_factory=list)
+
+
+class PoolScaler:
+    """Skaha side of the provider: list, launch, delete, budgets, status.
+
+    No Ray imports, so it is unit-testable and usable from the manager.
     """
-    room = 60 - len("ray-as-") - 1 - 13
-    return f"ray-as-{cluster_name[: max(1, room)]}"
 
+    def __init__(
+        self,
+        cluster_name: str,
+        load_config: Callable[[], ClusterConfig],
+        *,
+        ops: CanfarOps | None = None,
+        clock: Callable[[], float] = time.time,
+        status_path: Path | None = None,
+        nodes_dir: Path | None = None,
+    ) -> None:
+        self.cluster = cluster_name
+        self._load_config = load_config
+        self.ops = ops or CanfarOps()
+        self.clock = clock
+        self.config = load_config()
+        self.status_path = status_path or self.config.status_path
+        self.nodes_dir = nodes_dir or self.config.nodes_dir
+        self.state = self._load_state()
+        self.workers: dict[str, WorkerSession] = {}
+        self.list_error: str | None = None
+        self._ips: dict[str, str] = {}
+        self._deleted: dict[str, float] = {}
+        self.launch_requests: dict[str, str] = {}
+        self._last_written: tuple[float, str] = (0.0, "")
+        self._lock = threading.RLock()
 
-def _autoscaler_worker_name(cluster_name: str, *, ms: int | None = None) -> str:
-    ms_s = str(int(time.time() * 1000) if ms is None else ms)
-    room = 60 - len("ray-as-") - 1 - len(ms_s)
-    return f"ray-as-{cluster_name[: max(1, room)]}-{ms_s}"
+    # -- state persistence -------------------------------------------------
 
-
-def _default_worker_image() -> str:
-    return ray_image("ray-worker")
-
-
-class CanfarNodeProvider(_RayNodeProvider):  # type: ignore[misc,valid-type]
-    """Ray autoscaler node provider that creates CANFAR headless sessions."""
-
-    def __init__(self, provider_config: dict[str, Any], cluster_name: str) -> None:
-        if _RayNodeProvider is object:  # pragma: no cover - guard for py3.13-only envs
-            raise RuntimeError(
-                "Ray autoscaler support requires Ray installed. "
-                f"NodeProvider import failed: {_RAY_NODE_PROVIDER_IMPORT_ERROR!r}"
-            )
-        super().__init__(provider_config, cluster_name)
-        self.provider_config = provider_config or {}
-        # Ray constructs external providers with the whole provider dict
-        # (type/module/config). Merge the nested ``config`` so the accessors
-        # below (which read top-level keys) see the written options either way.
-        nested = self.provider_config.get("config")
-        if isinstance(nested, dict):
-            self.provider_config = {**self.provider_config, **nested}
-        self.cluster_name = cluster_name
-        self._ops = CanfarOps()
-        self._tags: dict[str, dict[str, str]] = {}
-        self._inflight: set[str] = set()
-        self._lock = threading.Lock()
-
-    # -- config helpers -----------------------------------------------------
-
-    def _worker_image(self) -> str:
-        return str(self.provider_config.get("worker_image") or _default_worker_image())
-
-    def _max_workers(self) -> int:
-        raw = self.provider_config.get("max_workers")
-        if raw is None:
-            raw = os.environ.get("RAY_AUTOSCALING_MAX_WORKERS", "8")
+    def _load_state(self) -> ScalerStatus:
+        status = ScalerStatus()
         try:
-            return max(0, int(raw))
-        except (TypeError, ValueError):
-            return 8
+            data = json.loads(self.status_path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return status
+        for name, raw in (data.get("pools") or {}).items():
+            known = {k: v for k, v in raw.items() if k in PoolState.__dataclass_fields__}
+            with contextlib.suppress(TypeError):
+                status.pools[name] = PoolState(**known)
+        status.events = list(data.get("events") or [])[-_EVENTS_KEPT:]
+        status.errors = list(data.get("errors") or [])[-_ERRORS_KEPT:]
+        return status
 
-    def _pending_timeout_minutes(self) -> int:
-        raw = self.provider_config.get("pending_timeout_minutes")
-        if raw is None:
-            raw = os.environ.get(
-                "RAY_AUTOSCALING_PENDING_TIMEOUT_MINUTES",
-                str(_DEFAULT_PENDING_TIMEOUT_MINUTES),
-            )
+    def pool_state(self, name: str) -> PoolState:
+        return self.state.pools.setdefault(name, PoolState())
+
+    def event(self, pool: str, kind: str, detail: str = "", **extra: Any) -> None:
+        item = {"ts": round(self.clock(), 1), "pool": pool, "kind": kind, "detail": detail}
+        item.update(extra)
+        self.state.events.append(item)
+        del self.state.events[:-_EVENTS_KEPT]
+        log = logger.warning if kind in {"launch_failed", "session_failed"} else logger.info
+        log("autoscaler %s %s: %s", pool, kind, detail)
+
+    def error(self, pool: str, message: str) -> None:
+        now = self.clock()
+        st = self.pool_state(pool)
+        st.last_error = message
+        st.last_error_at = now
+        self.state.errors.append({"ts": round(now, 1), "pool": pool, "error": message})
+        del self.state.errors[:-_ERRORS_KEPT]
+
+    # -- reading Skaha -------------------------------------------------------
+
+    def reload_config(self) -> ClusterConfig:
         try:
-            return max(1, int(raw))
-        except (TypeError, ValueError):
-            return _DEFAULT_PENDING_TIMEOUT_MINUTES
+            self.config = self._load_config()
+        except Exception as exc:  # noqa: BLE001 — keep the last good config
+            self.error("*", f"cluster config unreadable, keeping previous: {exc}")
+        return self.config
 
-    def _worker_spec(self) -> dict[str, Any]:
-        return {
-            "cores": int(self.provider_config.get("cores", 1)),
-            "ram_gb": int(self.provider_config.get("ram_gb", 4)),
-            "gpus": int(self.provider_config.get("gpus", 0)),
-        }
-
-    def _list_autoscaler_sessions(self) -> list[dict[str, Any]]:
-        """Non-terminal listing; raises on CANFAR list failure (fail closed)."""
-        return list(
-            self._ops.list_headless_sessions(
-                name_prefix=_autoscaler_worker_prefix(self.cluster_name)
-            )
-        )
-
-    def _count_live_workers(self, rows: list[dict[str, Any]] | None = None) -> int:
-        if rows is None:
-            rows = self._list_autoscaler_sessions()
-        n = 0
-        for row in rows:
-            status = str(row.get("status") or "Unknown")
-            if status in _TERMINAL_SESSION_STATUSES:
-                continue
-            if str(row.get("id") or "").strip():
-                n += 1
+    def refresh(self) -> dict[str, WorkerSession]:
+        """One Skaha listing → live workers. Also GC, Pending budgets, status."""
         with self._lock:
-            n += len(self._inflight)
-        return n
+            self.reload_config()
+            now = self.clock()
+            try:
+                rows = self.ops.list_headless_sessions(
+                    name_prefix=autoscaler_worker_prefix(self.cluster)
+                )
+                self.list_error = None
+            except Exception as exc:  # noqa: BLE001 — keep last view; never scale blind
+                self.list_error = f"Skaha list failed: {exc}"
+                self.error("*", self.list_error)
+                self.write_status(force=True)
+                return dict(self.workers)
+            live: dict[str, WorkerSession] = {}
+            terminal: list[tuple[dict[str, Any], tuple[str, int] | None]] = []
+            for row in rows:
+                sid = str(row.get("id") or "").strip()
+                name = str(row.get("name") or "")
+                if not sid:
+                    continue
+                parsed = parse_worker_name(self.cluster, name)
+                status = str(row.get("status") or "Unknown")
+                if status in TERMINAL_STATUSES:
+                    terminal.append((row, parsed))
+                    continue
+                if sid in self._deleted:
+                    continue
+                if parsed is None:
+                    continue  # another naming scheme (older provider); leave it alone
+                pool, level = parsed
+                if pool not in self.config.pools:
+                    self._destroy(sid, pool, "pool removed from cluster config")
+                    continue
+                live[sid] = WorkerSession(
+                    session_id=sid,
+                    name=name,
+                    pool=pool,
+                    level=level,
+                    status=status,
+                    age_s=session_age_seconds(row, now=now),
+                )
+            self._gc_terminal(terminal)
+            self._resolve_ips(live)
+            self._enforce_pending_budgets(live, now)
+            self._expire_levels(now)
+            self._forget_deleted(now)
+            self.workers = live
+            self.write_status()
+            return dict(live)
 
-    def _heartbeat_path(self) -> str:
-        return str(
-            self.provider_config.get("heartbeat_path")
-            or os.environ.get("RAY_MANAGER_HEARTBEAT_PATH", "")
+    def _gc_terminal(self, rows: list[tuple[dict[str, Any], tuple[str, int] | None]]) -> None:
+        """Record why sessions failed, then delete every finished worker session."""
+        lookups = 0
+        for row, parsed in rows:
+            sid = str(row.get("id") or "").strip()
+            status = str(row.get("status") or "")
+            pool = parsed[0] if parsed else "?"
+            if status == "Terminating":
+                continue
+            if status in FAILED_STATUSES and sid not in self._deleted:
+                detail = _row_failure_detail(row)
+                if not detail and lookups < 2:
+                    lookups += 1
+                    detail = self._failure_from_logs(sid)
+                st = self.pool_state(pool)
+                st.failed_total += 1
+                if detail and re.search(r"OOM|out of memory|memory", detail, re.IGNORECASE):
+                    st.oom_kills += 1
+                message = f"worker {sid} {status}" + (f": {detail}" if detail else "")
+                self.error(pool, message)
+                self.event(pool, "session_failed", message, session=sid)
+            with contextlib.suppress(Exception):
+                self.ops.destroy(sid)
+            self._deleted[sid] = self.clock()
+            self._ips.pop(sid, None)
+
+    def _failure_from_logs(self, sid: str) -> str | None:
+        try:
+            logs = self.ops.session_logs(sid)
+        except Exception:  # noqa: BLE001
+            return None
+        lines = [ln for ln in (logs or "").splitlines() if ln.strip()]
+        picked = [ln for ln in lines if re.search(r"ERROR|Error|OOM|Killed|denied", ln)]
+        tail = (picked or lines)[-3:]
+        return " | ".join(tail)[-500:] or None
+
+    def _resolve_ips(self, live: dict[str, WorkerSession]) -> None:
+        lookups = 0
+        for sid, worker in live.items():
+            if worker.status != "Running":
+                continue
+            ip = self._ips.get(sid) or self._ip_from_registry(sid)
+            if not ip and lookups < _LOG_LOOKUPS_PER_REFRESH:
+                lookups += 1
+                with contextlib.suppress(Exception):
+                    ip = parse_worker_ip_from_logs(self.ops.session_logs(sid) or "")
+            if ip:
+                self._ips[sid] = ip
+                worker.ip = ip
+
+    def _ip_from_registry(self, sid: str) -> str | None:
+        path = self.nodes_dir / f"{sid}.json"
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return None
+        ip = str(data.get("ip") or "").strip()
+        return ip or None
+
+    def _enforce_pending_budgets(self, live: dict[str, WorkerSession], now: float) -> None:
+        """Delete sessions Pending past their shape's budget; fall back a shape."""
+        for sid, worker in list(live.items()):
+            if worker.status != "Pending" or worker.age_s is None:
+                continue
+            pool = self.config.pools.get(worker.pool)
+            if pool is None:
+                continue
+            shapes = pool.shapes()
+            level = min(worker.level, len(shapes) - 1)
+            budget_s = shapes[level].pending_minutes * 60
+            if worker.age_s < budget_s or level + 1 >= len(shapes):
+                continue
+            st = self.pool_state(worker.pool)
+            st.pending_timeouts += 1
+            st.level = max(st.level, level + 1)
+            st.level_until = now + _LEVEL_HOLD_S
+            self.event(
+                worker.pool,
+                "fallback",
+                f"{sid} Pending {int(worker.age_s)}s as {shapes[level].describe()}; "
+                f"next launches use {shapes[st.level].describe()}",
+                session=sid,
+            )
+            self._destroy(sid, worker.pool, "pending budget exceeded")
+            live.pop(sid, None)
+
+    def _expire_levels(self, now: float) -> None:
+        for name, st in self.state.pools.items():
+            if st.level and st.level_until and now >= st.level_until:
+                st.level = 0
+                st.level_until = 0.0
+                self.event(name, "fallback_reset", "trying the primary shape again")
+
+    def _forget_deleted(self, now: float) -> None:
+        for sid, ts in list(self._deleted.items()):
+            if now - ts > 600:
+                self._deleted.pop(sid, None)
+
+    # -- changing Skaha ------------------------------------------------------
+
+    def _destroy(self, sid: str, pool: str, why: str) -> None:
+        ok = False
+        with contextlib.suppress(Exception):
+            ok = bool(self.ops.destroy(sid))
+        self._deleted[sid] = self.clock()
+        self._ips.pop(sid, None)
+        self.launch_requests.pop(sid, None)
+        self.event(
+            pool,
+            "deleted",
+            f"{sid}: {why}" + ("" if ok else " (destroy not confirmed)"),
+            session=sid,
         )
 
-    def _worker_env(self) -> dict[str, str]:
-        spec = self._worker_spec()
-        env: dict[str, str] = {
-            "RAY_CLUSTER_ID": self.cluster_name,
-            "RAY_HEAD_IP": manager_pod_ip(),
-            "RAY_HEAD_PORT": str(
-                self.provider_config.get("ray_head_port") or os.environ.get("RAY_HEAD_PORT", "6379")
-            ),
-            "RAY_VERSION_EXPECTED": str(
-                self.provider_config.get("ray_version")
-                or os.environ.get("RAY_VERSION_EXPECTED", "")
-            ),
-            "RAY_WORKER_CPUS": str(spec["cores"]),
-            "RAY_WORKER_GPUS": str(spec["gpus"]),
-            "RAY_SPILL_DIR": str(
-                self.provider_config.get("spill_dir")
-                or f"{os.environ.get('SCRATCH', '/scratch')}/ray/{self.cluster_name}"
-            ),
+    def delete(self, session_ids: set[str] | list[str], why: str = "autoscaler") -> None:
+        with self._lock:
+            for sid in session_ids:
+                if sid == HEAD_NODE_ID:
+                    continue
+                worker = self.workers.pop(sid, None)
+                self._destroy(sid, worker.pool if worker else "?", why)
+            self.write_status(force=True)
+
+    def launch(self, pool_name: str, count: int, *, request_id: str | None = None) -> list[str]:
+        """Start up to *count* workers of *pool_name*, within its budgets."""
+        with self._lock:
+            pool = self.config.pools.get(pool_name)
+            if pool is None or count <= 0:
+                return []
+            now = self.clock()
+            st = self.pool_state(pool_name)
+            if now < st.backoff_until:
+                self.event(
+                    pool_name,
+                    "backoff",
+                    f"skipping {count} launch(es) for "
+                    f"{int(st.backoff_until - now)}s after {st.consecutive_failures} "
+                    "failure(s)",
+                )
+                return []
+            mine = [w for w in self.workers.values() if w.pool == pool_name]
+            pending = sum(1 for w in mine if w.status == "Pending")
+            room = min(pool.max_workers - len(mine), pool.max_pending - pending)
+            if room <= 0:
+                reason = "max_workers" if len(mine) >= pool.max_workers else "max_pending"
+                self.event(pool_name, "throttled", f"{count} wanted; at {reason}")
+                return []
+            count = min(count, room)
+            shapes = pool.shapes()
+            level = min(st.level, len(shapes) - 1)
+            shape = shapes[level]
+            name = autoscaler_worker_name(self.cluster, pool_name, level)
+            try:
+                launches = self.ops.create_headless(
+                    name=name,
+                    image=expand_image(pool.image),
+                    cores=None if shape.flexible else shape.cores,
+                    ram=None if shape.flexible else shape.ram_gb,
+                    gpu=pool.gpus or None,
+                    env=self.worker_env(pool, shape),
+                    replicas=count,
+                )
+                error: str | None = None
+            except LaunchError as exc:
+                launches = exc.launches
+                error = str(exc)
+            except Exception as exc:  # noqa: BLE001 — any client failure is a launch failure
+                launches = []
+                error = f"{type(exc).__name__}: {exc}"
+            started = [launch.session_id for launch in launches]
+            for sid in started:
+                self.workers[sid] = WorkerSession(sid, name, pool_name, level, "Pending", 0.0)
+                if request_id:
+                    self.launch_requests[sid] = request_id
+            st.launched_total += len(started)
+            if started:
+                self.event(
+                    pool_name,
+                    "launched",
+                    f"{len(started)} x {shape.describe()} ({name})",
+                    sessions=started,
+                )
+            if error:
+                st.consecutive_failures += 1
+                delay = min(_BACKOFF_MAX_S, _BACKOFF_BASE_S * 2 ** (st.consecutive_failures - 1))
+                st.backoff_until = now + delay
+                if st.consecutive_failures >= _SHAPE_ESCALATE_AFTER and level + 1 < len(shapes):
+                    st.level = level + 1
+                    st.level_until = now + _LEVEL_HOLD_S
+                self.error(pool_name, error)
+                self.event(pool_name, "launch_failed", f"{error} (retry in {delay}s)")
+            elif started:
+                st.consecutive_failures = 0
+                st.backoff_until = 0.0
+            self.write_status(force=True)
+            return started
+
+    def reconcile(self, desired: dict[str, int], to_delete: set[str]) -> None:
+        """Apply a Ray scale request: delete named nodes, then launch the gap."""
+        with self._lock:
+            if to_delete:
+                self.delete(to_delete, "idle or not needed (autoscaler)")
+            for name, pool in self.config.pools.items():
+                mine = [w for w in self.workers.values() if w.pool == name]
+                want = max(0, min(int(desired.get(name, len(mine))), pool.max_workers))
+                self.pool_state(name).desired = want
+                if want > len(mine):
+                    self.launch(name, want - len(mine))
+                elif want < len(mine):
+                    pending = sorted(
+                        (w for w in mine if w.status == "Pending"), key=lambda w: w.age_s or 0
+                    )
+                    extra = [w.session_id for w in pending[: len(mine) - want]]
+                    if extra:
+                        self.delete(set(extra), "scale request lowered")
+            self.write_status(force=True)
+
+    # -- worker contract -------------------------------------------------------
+
+    def worker_env(self, pool: NodePool, shape: LaunchShape) -> dict[str, str]:
+        from canfar_workload.ray_auth import worker_auth_env
+        from canfar_workload.settings import _default_ray_version
+
+        config = self.config
+        heap, store = ray_memory_split(shape.ram_gb)
+        resources = {
+            k: v for k, v in pool.ray_resources().items() if k not in {"CPU", "GPU", "memory"}
         }
-        hb = self._heartbeat_path()
-        if hb:
-            env["RAY_MANAGER_HEARTBEAT_PATH"] = hb
-            env["RAY_MANAGER_HEARTBEAT_TIMEOUT_SECONDS"] = str(
-                self.provider_config.get("heartbeat_timeout_seconds")
-                or os.environ.get("RAY_MANAGER_HEARTBEAT_TIMEOUT_SECONDS", "120")
-            )
+        heartbeat = os.environ.get("RAY_MANAGER_HEARTBEAT_PATH") or str(
+            config.dir / "manager-heartbeat"
+        )
+        env: dict[str, str] = {
+            "RAY_CLUSTER_ID": self.cluster,
+            "RAY_HEAD_IP": manager_pod_ip(),
+            "RAY_HEAD_PORT": os.environ.get("RAY_HEAD_PORT", "6379"),
+            "RAY_VERSION_EXPECTED": os.environ.get("RAY_VERSION_EXPECTED")
+            or _default_ray_version(),
+            "RAY_WORKER_CPUS": str(shape.cores),
+            "RAY_WORKER_GPUS": str(pool.gpus),
+            "RAY_WORKER_MEMORY_BYTES": str(heap),
+            "RAY_WORKER_OBJECT_STORE_BYTES": str(store),
+            "RAY_WORKER_RESOURCES": ",".join(f"{k}:{_num(v)}" for k, v in resources.items()),
+            "RAY_WORKER_LABELS": ",".join(f"{k}:{v}" for k, v in pool.ray_labels().items()),
+            "RAY_NODE_TYPE_NAME": pool.name,
+            "RAY_NODE_REGISTRY_DIR": str(self.nodes_dir),
+            "RAY_SPILL_DIR": f"{os.environ.get('SCRATCH', '/scratch')}/ray/{self.cluster}",
+            "RAY_MANAGER_HEARTBEAT_PATH": heartbeat,
+            "RAY_MANAGER_HEARTBEAT_TIMEOUT_SECONDS": str(config.heartbeat_timeout_seconds),
+            "RAY_GCS_RECONNECT_TIMEOUT_S": str(config.gcs_reconnect_timeout_s),
+            **worker_auth_env(),
+        }
         for key in (
             "RAY_NODE_MANAGER_PORT",
             "RAY_OBJECT_MANAGER_PORT",
@@ -228,208 +543,309 @@ class CanfarNodeProvider(_RayNodeProvider):  # type: ignore[misc,valid-type]
             "RAY_MIN_WORKER_PORT",
             "RAY_MAX_WORKER_PORT",
         ):
-            val = self.provider_config.get(key) or os.environ.get(key)
+            val = os.environ.get(key)
             if val:
-                env[key] = str(val)
+                env[key] = val
+        bad = [k for k, v in env.items() if "$" in v or " " in v]
+        if bad:
+            raise ValueError(f"worker env values may not contain '$' or spaces: {bad}")
         return env
 
-    # -- NodeProvider contract ---------------------------------------------
+    # -- status --------------------------------------------------------------
 
-    def create_node(
-        self, node_config: dict[str, Any], tags: dict[str, str], count: int
-    ) -> dict[str, str]:
-        """Launch *count* headless ray-worker sessions; return {node_id: ip}.
+    def status_payload(self) -> dict[str, Any]:
+        now = self.clock()
+        pools: dict[str, Any] = {}
+        for name, pool in self.config.pools.items():
+            mine = [w for w in self.workers.values() if w.pool == name]
+            st = self.pool_state(name)
+            shapes = pool.shapes()
+            pending = [w for w in mine if w.status == "Pending"]
+            pools[name] = {
+                "image": expand_image(pool.image),
+                "shape": shapes[min(st.level, len(shapes) - 1)].describe(),
+                "shapes": [s.describe() for s in shapes],
+                "resource": pool_resource_name(name),
+                "min_workers": pool.min_workers,
+                "max_workers": pool.max_workers,
+                "max_pending": pool.max_pending,
+                "running": sum(1 for w in mine if w.status == "Running" and w.ip),
+                "starting": sum(1 for w in mine if w.status == "Running" and not w.ip),
+                "pending": len(pending),
+                "pending_ages_s": sorted(int(w.age_s or 0) for w in pending),
+                "backoff_s": max(0, int(st.backoff_until - now)),
+                **st.to_dict(),
+            }
+        return {
+            "cluster": self.cluster,
+            "updated_at": round(now, 1),
+            "autoscaler_version": self.config.autoscaler_version,
+            "list_error": self.list_error,
+            "pools": pools,
+            "workers": [w.__dict__ for w in self.workers.values()],
+            "events": self.state.events[-_EVENTS_KEPT:],
+            "errors": self.state.errors[-_ERRORS_KEPT:],
+        }
 
-        Hard-caps against ``max_workers`` using a live Skaha listing (Pending
-        counts) plus an in-process inflight set so overlapping creates cannot
-        overshoot. List failures fail closed (no create).
-        """
-        kind = (tags or {}).get(TAG_RAY_NODE_KIND)
-        if kind == NODE_KIND_HEAD or count <= 0:
-            # Head is this manager. Ray may still ask; do not spawn a worker.
-            return {_HEAD_NODE_ID: manager_pod_ip()} if kind == NODE_KIND_HEAD else {}
-
-        self._reap_stale_pending()
-
+    def write_status(self, *, force: bool = False) -> None:
+        payload = self.status_payload()
+        body = json.dumps(
+            {k: v for k, v in payload.items() if k != "updated_at"}, sort_keys=True, default=str
+        )
+        now = self.clock()
+        last_at, last_body = self._last_written
+        if not force and body == last_body and now - last_at < _STATUS_WRITE_EVERY_S:
+            return
         try:
-            rows = self._list_autoscaler_sessions()
-        except Exception as exc:  # noqa: BLE001 — fail closed on catalog errors
-            logger.error("Refusing create_node: list_headless_sessions failed (%s)", exc)
+            from canfar_lab.utils.json_utils import atomic_write_text
+
+            self.status_path.parent.mkdir(parents=True, exist_ok=True)
+            atomic_write_text(self.status_path, json.dumps(payload, indent=1, default=str))
+            self._last_written = (now, body)
+        except OSError as exc:
+            logger.warning("cannot write %s: %s", self.status_path, exc)
+
+
+def _num(value: float) -> str:
+    return str(int(value)) if float(value).is_integer() else str(value)
+
+
+def _row_failure_detail(row: dict[str, Any]) -> str | None:
+    for key in ("statusMessage", "message", "reason", "statusDetails", "exitCode"):
+        val = row.get(key)
+        if val not in (None, ""):
+            return f"{key}={val}"
+    return None
+
+
+def _load_config_from(
+    provider_config: dict[str, Any], cluster_name: str
+) -> Callable[[], ClusterConfig]:
+    path = provider_config.get("cluster_config_path")
+    inline = provider_config.get("cluster")
+
+    def load() -> ClusterConfig:
+        if path:
+            with contextlib.suppress(OSError, ValueError):
+                return ClusterConfig.from_dict(json.loads(Path(path).read_text(encoding="utf-8")))
+        if isinstance(inline, dict):
+            return ClusterConfig.from_dict(inline)
+        raise RuntimeError(f"no cluster config for {cluster_name} (path={path!r})")
+
+    return load
+
+
+class CanfarNodeProvider(_BatchingBase):  # type: ignore[misc,valid-type]
+    """Ray ``BatchingNodeProvider`` whose nodes are CANFAR headless sessions."""
+
+    def __init__(self, provider_config: dict[str, Any], cluster_name: str) -> None:
+        if _BatchingBase is object:  # pragma: no cover - guard for Ray-less envs
             raise RuntimeError(
-                f"Cannot list autoscaler sessions; refusing create (fail closed): {exc}"
-            ) from exc
-
-        max_w = self._max_workers()
-        current = self._count_live_workers(rows)
-        allowed = max(0, max_w - current)
-        if allowed <= 0:
-            logger.warning(
-                "create_node refused: already at max_workers=%s (live+inflight=%s)",
-                max_w,
-                current,
+                "The CANFAR autoscaler needs Ray installed. "
+                f"BatchingNodeProvider import failed: {_RAY_IMPORT_ERROR!r}"
             )
-            return {}
-        if count > allowed:
-            logger.warning(
-                "create_node clamping count %s -> %s (max_workers=%s live+inflight=%s)",
-                count,
-                allowed,
-                max_w,
-                current,
+        merged = dict(provider_config or {})
+        nested = merged.get("config")
+        if isinstance(nested, dict):
+            merged = {**merged, **nested}
+        super().__init__(merged, cluster_name)
+        self.cluster_name = cluster_name
+        self.v2 = int(merged.get("autoscaler_version") or 1) == 2 or (
+            os.environ.get("RAY_enable_autoscaler_v2") == "1"  # noqa: SIM112 — Ray's own name
+        )
+        self.scaler = PoolScaler(
+            cluster_name,
+            _load_config_from(merged, cluster_name),
+            ops=merged.get("_ops"),
+        )
+
+    # BatchingNodeProvider contract ------------------------------------------------
+
+    def get_node_data(self) -> dict[str, Any]:
+        workers = self.scaler.refresh()
+        data: dict[str, Any] = {
+            HEAD_NODE_ID: NodeData(
+                kind=NODE_KIND_HEAD, type=HEAD_TYPE, ip=manager_pod_ip(), status=STATUS_UP_TO_DATE
             )
-            count = allowed
-
-        # Reserve inflight slots before the slow Skaha create so concurrent
-        # create_node calls see the reservation in _count_live_workers.
-        placeholders = [f"inflight-{time.time_ns()}-{i}" for i in range(count)]
-        with self._lock:
-            self._inflight.update(placeholders)
-
-        spec = self._worker_spec()
-        # Distinct ``ray-as-`` prefix (autoscaler-managed) so the manager's
-        # orphan GC (which owns ``ray-w-``/``ray-retry-``/``ray-preflight-``)
-        # never destroys autoscaler nodes, and Ray's autoscaler never adopts
-        # manager-created workers (non_terminated_nodes matches this prefix).
-        name = _autoscaler_worker_name(self.cluster_name)
-        try:
-            launches = self._ops.create_headless(
-                name=name,
-                image=self._worker_image(),
-                cores=spec["cores"],
-                ram=spec["ram_gb"],
-                gpu=spec["gpus"] or None,
-                env=self._worker_env(),
-                replicas=count,
+        }
+        for sid, worker in workers.items():
+            if worker.status == "Running" and worker.ip:
+                status = STATUS_UP_TO_DATE
+            elif worker.status == "Running":
+                status = "waiting-for-ray"
+            else:
+                age = int(worker.age_s or 0)
+                status = f"skaha-{worker.status.lower()}-{age}s"
+            data[sid] = NodeData(
+                kind=NODE_KIND_WORKER, type=worker.pool, ip=worker.ip, status=status
             )
-        except Exception:
-            with self._lock:
-                self._inflight.difference_update(placeholders)
-            raise
+        return data
 
-        result: dict[str, str] = {}
-        stored = {**_WORKER_TAG_DEFAULTS, **(tags or {})}
-        with self._lock:
-            self._inflight.difference_update(placeholders)
-            for launch in launches:
-                self._tags[launch.session_id] = dict(stored)
-                # Ray resolves IPs lazily via internal_ip(); session may still be Pending.
-                result[launch.session_id] = ""
-        return result
+    def submit_scale_request(self, scale_request: Any) -> None:
+        self.scaler.reconcile(
+            dict(scale_request.desired_num_workers), set(scale_request.workers_to_delete)
+        )
 
-    def terminate_node(self, node_id: str) -> None:
-        if node_id == _HEAD_NODE_ID:
-            return
-        with self._lock:
-            self._tags.pop(node_id, None)
-        _destroy_session_with_retries(self._ops, node_id)
-
-    def terminate_nodes(self, node_ids: list[str]) -> None:
-        for node_id in node_ids:
-            self.terminate_node(node_id)
-
-    def non_terminated_nodes(self, tag_filters: dict[str, str]) -> list[str]:
-        self._reap_stale_pending()
-        ids = [_HEAD_NODE_ID]
-        try:
-            rows = self._list_autoscaler_sessions()
-        except Exception as exc:  # noqa: BLE001 — return head-only on list failure
-            logger.error("non_terminated_nodes list failed (%s); returning head only", exc)
-            return (
-                [_HEAD_NODE_ID]
-                if not tag_filters
-                else (
-                    [_HEAD_NODE_ID]
-                    if _tags_match(self.node_tags(_HEAD_NODE_ID), tag_filters)
-                    else []
-                )
-            )
-        for row in rows:
-            sid = str(row.get("id") or "")
-            if not sid:
-                continue
-            status = str(row.get("status") or "Unknown")
-            if status in _TERMINAL_SESSION_STATUSES:
-                continue
-            ids.append(sid)
-        if not tag_filters:
-            return ids
-        return [nid for nid in ids if _tags_match(self.node_tags(nid), tag_filters)]
-
-    def _reap_stale_pending(self) -> None:
-        """Destroy Pending ray-as-* sessions older than the Pending TTL."""
-        timeout_s = self._pending_timeout_minutes() * 60
-        now = time.time()
-        try:
-            rows = self._list_autoscaler_sessions()
-        except Exception as exc:  # noqa: BLE001 — reaper must not block create
-            logger.warning("pending reaper skipped: list failed (%s)", exc)
-            return
-        for row in rows:
-            status = str(row.get("status") or "Unknown")
-            if status not in _PENDING_SESSION_STATUSES:
-                continue
-            sid = str(row.get("id") or "").strip()
-            if not sid:
-                continue
-            age = _session_age_seconds(row, now=now)
-            if age is None or age < timeout_s:
-                continue
-            logger.warning(
-                "Reaping stale Pending autoscaler session %s (age=%.0fs > %ss)",
-                sid,
-                age,
-                timeout_s,
-            )
-            try:
-                _destroy_session_with_retries(self._ops, sid)
-            except Exception as exc:  # noqa: BLE001 — continue reaping others
-                logger.error("Failed to reap Pending session %s: %s", sid, exc)
-            with self._lock:
-                self._tags.pop(sid, None)
-
-    def is_running(self, node_id: str) -> bool:
-        if node_id == _HEAD_NODE_ID:
-            return True
-        return self._ops.session_status(node_id) in _RUNNING_SESSION_STATUSES
-
-    def is_terminated(self, node_id: str) -> bool:
-        if node_id == _HEAD_NODE_ID:
-            return False
-        return self._ops.session_status(node_id) in _TERMINAL_SESSION_STATUSES
+    # Autoscaler v2 (NodeProviderAdapter) -------------------------------------------
 
     def node_tags(self, node_id: str) -> dict[str, str]:
-        if node_id == _HEAD_NODE_ID:
-            return dict(_HEAD_TAGS)
-        with self._lock:
-            stored = dict(self._tags.get(node_id) or {})
-        # Discovered workers (manager restart) have no in-memory tags; Ray
-        # indexes node_tags()[ray-node-type] and KeyErrors on {}.
-        return {**_WORKER_TAG_DEFAULTS, **stored}
+        tags = dict(super().node_tags(node_id))
+        tags.setdefault(TAG_RAY_NODE_NAME, node_id)
+        request = self.scaler.launch_requests.get(node_id)
+        if request:
+            tags[TAG_RAY_LAUNCH_REQUEST] = request
+        return tags
 
-    def set_node_tags(self, node_id: str, tags: dict[str, str]) -> None:
-        if node_id == _HEAD_NODE_ID:
+    def is_running(self, node_id: str) -> bool:
+        if node_id == HEAD_NODE_ID:
+            return True
+        worker = self.scaler.workers.get(node_id)
+        return bool(worker and worker.status == "Running")
+
+    def is_terminated(self, node_id: str) -> bool:
+        return node_id != HEAD_NODE_ID and node_id not in self.scaler.workers
+
+    def create_node(self, node_config: dict[str, Any], tags: dict[str, str], count: int) -> Any:
+        if not self.v2:
+            return super().create_node(node_config, tags, count)
+        pool = tags.get(TAG_RAY_USER_NODE_TYPE, "")
+        if not self.scaler.workers:
+            self.scaler.refresh()
+        started = self.scaler.launch(pool, count, request_id=tags.get(TAG_RAY_LAUNCH_REQUEST))
+        if len(started) < count:
+            raise RuntimeError(
+                f"launched {len(started)} of {count} {pool} worker(s); "
+                f"see {self.scaler.status_path}"
+            )
+        return {sid: {} for sid in started}
+
+    def terminate_nodes(self, node_ids: list[str]) -> Any:
+        if not self.v2:
+            for node_id in node_ids:
+                self.terminate_node(node_id)
+            return None
+        self.scaler.delete(set(node_ids), "terminated by autoscaler v2")
+        return None
+
+    def safe_to_scale(self) -> bool:
+        # Never scale on a stale view: a failed listing would look like 0 workers.
+        return self.scaler.list_error is None
+
+
+def gc_autoscaler_sessions(
+    ops: CanfarOps, cluster_name: str | None = None, *, include_live: bool = False
+) -> list[str]:
+    """Delete finished ``ray-as-*`` sessions (Failed/Error/Completed/Succeeded).
+
+    The manager runs this at start and on each status poll (review item F9/F14
+    cleanup: when a manager dies its workers exit as Failed). With
+    ``include_live`` it deletes every worker of the cluster (``cluster stop``).
+    Returns the deleted session IDs.
+    """
+    prefix = autoscaler_worker_prefix(cluster_name) if cluster_name else WORKER_PREFIX
+    try:
+        rows = ops.list_headless_sessions(name_prefix=prefix)
+    except Exception as exc:  # noqa: BLE001
+        logger.error("autoscaler GC: list failed (%s)", exc)
+        return []
+    deleted: list[str] = []
+    for row in rows:
+        status = str(row.get("status") or "Unknown")
+        sid = str(row.get("id") or "").strip()
+        if not sid or status == "Terminating":
+            continue
+        if status in TERMINAL_STATUSES or include_live:
+            try:
+                _destroy_session_with_retries(ops, sid)
+                deleted.append(sid)
+            except Exception as exc:  # noqa: BLE001
+                logger.error("autoscaler GC: destroy %s failed (%s)", sid, exc)
+    return deleted
+
+
+def destroy_autoscaler_workers(
+    ops: CanfarOps | None = None, *, cluster_name: str | None = None
+) -> list[str]:
+    """Delete every ``ray-as-*`` session (of one cluster when named)."""
+    return gc_autoscaler_sessions(ops or CanfarOps(), cluster_name, include_live=True)
+
+
+_DESTROY_RETRIES = 3
+_DESTROY_RETRY_SLEEP_S = 0.5
+
+
+def _destroy_session_with_retries(ops: CanfarOps, session_id: str) -> None:
+    """Retry Skaha destroy; raise if the session still looks non-terminal."""
+    last_ok = False
+    for attempt in range(1, _DESTROY_RETRIES + 1):
+        last_ok = bool(ops.destroy(session_id))
+        if last_ok:
             return
-        with self._lock:
-            cur = self._tags.setdefault(node_id, {})
-            cur.update(tags or {})
+        if attempt < _DESTROY_RETRIES:
+            time.sleep(_DESTROY_RETRY_SLEEP_S)
+    status = "Unknown"
+    with contextlib.suppress(Exception):
+        status = ops.session_status(session_id)
+    if status in TERMINAL_STATUSES or status == "Unknown":
+        return
+    raise RuntimeError(
+        f"Failed to destroy session {session_id} after {_DESTROY_RETRIES} attempts "
+        f"(status={status}, destroy_ok={last_ok})"
+    )
 
-    def internal_ip(self, node_id: str) -> str:
-        if node_id == _HEAD_NODE_ID:
-            return manager_pod_ip()
-        info = self._ops.session_info(node_id)
-        status = str(info.get("status") or "Unknown")
-        if status not in _RUNNING_SESSION_STATUSES:
-            return ""
-        # Prefer an explicit IP field, else parse the worker log's join line.
-        ip = str(info.get("podIP") or info.get("nodeIP") or info.get("ip") or "").strip()
-        if ip:
-            return ip
-        logs = self._ops.session_logs(node_id)
-        parsed = parse_worker_ip_from_logs(logs)
-        return parsed or ""
 
-    def external_ip(self, node_id: str) -> str:
-        return self.internal_ip(node_id)
+def session_age_seconds(row: dict[str, Any], *, now: float | None = None) -> float | None:
+    """Age of a Skaha session row: start/creation time, else the ms in its name."""
+    now = time.time() if now is None else now
+    for key in ("startTime", "starttime", "creationTime", "created", "createdAt", "startDate"):
+        raw = row.get(key)
+        if raw in (None, ""):
+            continue
+        parsed = _parse_time_to_epoch(raw)
+        if parsed is not None:
+            return max(0.0, now - parsed)
+    name = str(row.get("name") or "")
+    matches = re.findall(r"(?<!\d)(\d{12,})(?!\d)", name)
+    if matches:
+        ms = int(matches[-1])
+        epoch = ms / 1000.0 if ms > 10_000_000_000 else float(ms)
+        return max(0.0, now - epoch)
+    return None
+
+
+def _parse_time_to_epoch(raw: Any) -> float | None:
+    if isinstance(raw, (int, float)):
+        val = float(raw)
+        return val / 1000.0 if val > 10_000_000_000 else val
+    text = str(raw).strip()
+    if not text:
+        return None
+    if text.isdigit():
+        return _parse_time_to_epoch(int(text))
+    try:
+        from datetime import datetime
+
+        if text.endswith("Z"):
+            text = text[:-1] + "+00:00"
+        return datetime.fromisoformat(text).timestamp()
+    except ValueError:
+        return None
+
+
+def read_autoscaler_status(config: ClusterConfig | None = None) -> dict[str, Any] | None:
+    """The provider's last ``autoscaler-status.json`` for the active cluster."""
+    from canfar_workload.cluster_config import load_cluster_config
+
+    config = config or load_cluster_config()
+    if config is None:
+        return None
+    try:
+        return json.loads(config.status_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+
+
+# --- one-pool YAML from flags (older ray-head-start.sh, `autoscaler write-config`) ---
 
 
 def write_autoscaling_config(
@@ -447,101 +863,51 @@ def write_autoscaling_config(
     heartbeat_path: str | None = None,
     spill_dir: str | None = None,
     idle_timeout_minutes: int | None = None,
+    flexible: bool = False,
 ) -> Path:
-    """Write a Ray autoscaling YAML using the CANFAR node provider.
+    """Write a one-pool autoscaler YAML (pool ``cpu``) with the config inline.
 
-    ``worker_count`` is the initial ``min_workers``; the autoscaler grows to
-    ``max_workers`` on demand and shrinks back when idle.
-
-    ``idle_timeout_minutes`` overrides the baked 5-minute idle timeout
-    (default: env ``RAY_AUTOSCALING_IDLE_TIMEOUT_MINUTES`` or 5) — tests and
-    operators can shrink idle workers faster without rebuilding.
+    Kept for managers started from the old ``ray-manager.env``; new clusters
+    write ``cluster.json`` and the YAML with :func:`save_cluster_config`.
+    ``ray_head_port``/``heartbeat_path``/``spill_dir`` now come from the
+    manager env at launch time and are accepted for compatibility.
     """
-    from canfar_workload.settings import _default_ray_version
+    del ray_head_port, heartbeat_path, spill_dir
+    from canfar_workload.cluster_config import autoscaling_yaml_text
 
-    version = ray_version or os.environ.get("RAY_VERSION_EXPECTED", "") or _default_ray_version()
-    image = worker_image or _default_worker_image()
-    hb = heartbeat_path or os.environ.get("RAY_MANAGER_HEARTBEAT_PATH", "")
-    spill = spill_dir or f"{os.environ.get('SCRATCH', '/scratch')}/ray/{cluster_name}"
     idle = (
         idle_timeout_minutes
         if idle_timeout_minutes is not None
         else int(os.environ.get("RAY_AUTOSCALING_IDLE_TIMEOUT_MINUTES", "5"))
     )
+    pool = NodePool(
+        name="cpu",
+        image=worker_image or "ray-worker",
+        flexible=flexible,
+        cores=max(1, cores),
+        ram_gb=max(1, ram_gb),
+        gpus=gpus,
+        min_workers=min(worker_count, max_workers),
+        max_workers=max_workers,
+        pending_minutes=int(os.environ.get("RAY_AUTOSCALING_PENDING_TIMEOUT_MINUTES", "15")),
+    )
+    config = ClusterConfig(
+        name=cluster_name, idle_timeout_minutes=max(1, idle), pools={"cpu": pool}
+    )
+    text = autoscaling_yaml_text(config, ray_version=ray_version)
+    doc = json.loads(text.split("\n", 1)[1])
+    doc["provider"]["config"].pop("cluster_config_path", None)
+    doc["provider"]["config"]["cluster"] = config.to_dict()
+    target = Path(path)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text(
+        text.split("\n", 1)[0] + "\n" + json.dumps(doc, indent=2, sort_keys=True) + "\n",
+        encoding="utf-8",
+    )
+    return target
 
-    provider_config: dict[str, Any] = {
-        "worker_image": image,
-        "cores": cores,
-        "ram_gb": ram_gb,
-        "gpus": gpus,
-        "max_workers": int(max_workers),
-        "pending_timeout_minutes": int(
-            os.environ.get(
-                "RAY_AUTOSCALING_PENDING_TIMEOUT_MINUTES",
-                str(_DEFAULT_PENDING_TIMEOUT_MINUTES),
-            )
-        ),
-        "ray_head_port": ray_head_port,
-        "ray_version": version,
-        "spill_dir": spill,
-    }
-    if hb:
-        provider_config["heartbeat_path"] = hb
-        provider_config["heartbeat_timeout_seconds"] = int(
-            os.environ.get("RAY_MANAGER_HEARTBEAT_TIMEOUT_SECONDS", "120")
-        )
 
-    # Ray 2.x autoscaler requires these keys; workers join the cluster natively
-    # (start-worker.sh in the worker image), so the command lists stay empty.
-    # ``head_node_type``/``auth``/``idle_timeout_minutes`` are mandatory reads
-    # in StandardAutoscaler.reset() — omitting them crashes the monitor with
-    # KeyError the moment `ray start --head --autoscaling-config` boots.
-    # disable_node_updaters: workers have no SSH; Ray setup is start-worker.sh.
-    # disable_launch_config_check: tags are not persisted across monitor restarts.
-    # foreground_node_launch: Skaha create is slow; launch in the autoscaler thread.
-    yaml = f"""\
-# Generated by astroai ({__name__}); do not edit by hand.
-cluster_name: {cluster_name}
-max_workers: {max_workers}
-head_node_type: ray.head.default
-idle_timeout_minutes: {idle}
-
-auth: {{}}
-
-provider:
-  type: external
-  module: canfar_workload.autoscaler.CanfarNodeProvider
-  disable_node_updaters: true
-  disable_launch_config_check: true
-  foreground_node_launch: true
-  config: {_yaml_inline(provider_config)}
-
-available_node_types:
-  ray.head.default:
-    resources:
-      CPU: 0
-      memory: 0
-    node_config: {{}}
-  ray.worker.default:
-    min_workers: {worker_count}
-    max_workers: {max_workers}
-    resources:
-      CPU: {cores}
-      memory: {ram_gb * 1024 * 1024 * 1024}
-    node_config: {{}}
-
-file_mounts: {{}}
-cluster_synced_files: []
-env_vars: {{}}
-head_setup_commands: []
-head_start_ray_commands: []
-worker_setup_commands: []
-worker_start_ray_commands: []
-"""
-    path = Path(path)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(yaml, encoding="utf-8")
-    return path
+# --- legacy ~/.config/canfar/lab/ray-manager.env (managers from older CLIs) ---
 
 
 def manager_autoscaling_env_path() -> Path:
@@ -558,7 +924,7 @@ def write_manager_autoscaling_env(
     gpus: int = 0,
     idle_timeout_minutes: int = 5,
 ) -> Path:
-    """Write ``~/.config/canfar/lab/ray-manager.env`` so the next manager autoscales.
+    """Write the legacy ``~/.config/canfar/lab/ray-manager.env`` (one fixed pool).
 
     Skaha will not pass ``-e`` into a contributed session. The manager sources
     this file at start. ``enabled=False`` deletes the file.
@@ -626,120 +992,3 @@ def read_manager_autoscaling_env(path: Path | None = None) -> dict[str, int] | N
         except ValueError:
             return None
     return out
-
-
-def destroy_autoscaler_workers(
-    ops: CanfarOps | None = None,
-    *,
-    cluster_name: str | None = None,
-) -> list[str]:
-    """Destroy ``ray-as-*`` sessions (optionally limited to one cluster name).
-
-    Used by ``cluster stop`` so teardown is not limited to manager-owned
-    ``ray-w-*`` workers tracked in the state store. Returns destroyed session IDs.
-    """
-    ops = ops or CanfarOps()
-    prefix = _autoscaler_worker_prefix(cluster_name) if cluster_name else "ray-as-"
-    destroyed: list[str] = []
-    try:
-        rows = ops.list_headless_sessions(name_prefix=prefix)
-    except Exception as exc:  # noqa: BLE001
-        logger.error("destroy_autoscaler_workers: list failed (%s)", exc)
-        return destroyed
-    for row in rows:
-        status = str(row.get("status") or "Unknown")
-        if status in _TERMINAL_SESSION_STATUSES:
-            continue
-        sid = str(row.get("id") or "").strip()
-        if not sid:
-            continue
-        try:
-            _destroy_session_with_retries(ops, sid)
-            destroyed.append(sid)
-        except Exception as exc:  # noqa: BLE001
-            logger.error("destroy_autoscaler_workers: failed for %s (%s)", sid, exc)
-    return destroyed
-
-
-def _destroy_session_with_retries(ops: CanfarOps, session_id: str) -> None:
-    """Retry Skaha destroy; raise if the session still looks non-terminal."""
-    last_ok = False
-    for attempt in range(1, _DESTROY_RETRIES + 1):
-        last_ok = bool(ops.destroy(session_id))
-        if last_ok:
-            return
-        if attempt < _DESTROY_RETRIES:
-            time.sleep(_DESTROY_RETRY_SLEEP_S)
-    status = "Unknown"
-    with contextlib.suppress(Exception):
-        status = ops.session_status(session_id)
-    if status in _TERMINAL_SESSION_STATUSES:
-        return
-    raise RuntimeError(
-        f"Failed to destroy session {session_id} after {_DESTROY_RETRIES} attempts "
-        f"(status={status}, destroy_ok={last_ok})"
-    )
-
-
-def _session_age_seconds(row: dict[str, Any], *, now: float | None = None) -> float | None:
-    """Best-effort age for a Skaha session row.
-
-    Prefers explicit start/creation fields; falls back to a millisecond
-    epoch embedded in ``ray-as-<cluster>-<ms>`` names (including replica
-    suffixes like ``…-<ms>-1``).
-    """
-    import re
-
-    now = time.time() if now is None else now
-    for key in (
-        "startTime",
-        "starttime",
-        "creationTime",
-        "created",
-        "createdAt",
-        "startDate",
-    ):
-        raw = row.get(key)
-        if raw in (None, ""):
-            continue
-        parsed = _parse_time_to_epoch(raw)
-        if parsed is not None:
-            return max(0.0, now - parsed)
-    name = str(row.get("name") or "")
-    # Prefer a 12+ digit token (ms since epoch); ignore short replica indices.
-    matches = re.findall(r"(?<!\d)(\d{12,})(?!\d)", name)
-    if matches:
-        ms = int(matches[-1])
-        epoch = ms / 1000.0 if ms > 10_000_000_000 else float(ms)
-        return max(0.0, now - epoch)
-    return None
-
-
-def _parse_time_to_epoch(raw: Any) -> float | None:
-    if isinstance(raw, (int, float)):
-        val = float(raw)
-        return val / 1000.0 if val > 10_000_000_000 else val
-    text = str(raw).strip()
-    if not text:
-        return None
-    if text.isdigit():
-        return _parse_time_to_epoch(int(text))
-    # ISO-8601 (optional trailing Z).
-    try:
-        from datetime import datetime
-
-        if text.endswith("Z"):
-            text = text[:-1] + "+00:00"
-        return datetime.fromisoformat(text).timestamp()
-    except ValueError:
-        return None
-
-
-def _yaml_inline(data: dict[str, Any]) -> str:
-    import json
-
-    return json.dumps(data, sort_keys=True)
-
-
-def _tags_match(tags: dict[str, str], filters: dict[str, str]) -> bool:
-    return all(tags.get(key) == value for key, value in filters.items())

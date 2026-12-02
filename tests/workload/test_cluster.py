@@ -158,7 +158,6 @@ class TestCanfarOpsCreateHeadless:
         ops = CanfarOps()
         with (
             patch("canfar_workload.canfar_ops._registry_credential", return_value=MagicMock()),
-            patch("canfar_workload.canfar_ops._registry_env", return_value={}),
             patch.object(ops, "_fresh_session") as mock_new,
         ):
             mock_sess = MagicMock()
@@ -175,7 +174,6 @@ class TestCanfarOpsCreateHeadless:
         ops = CanfarOps()
         with (
             patch("canfar_workload.canfar_ops._registry_credential", return_value=MagicMock()),
-            patch("canfar_workload.canfar_ops._registry_env", return_value={}),
             patch.object(ops, "_fresh_session") as mock_new,
         ):
             mock_sess = MagicMock()
@@ -185,19 +183,30 @@ class TestCanfarOpsCreateHeadless:
             assert len(results) == 3
             assert results[1].name == "ray-w-test-2"
 
-    def test_no_registry_credentials(self, monkeypatch: pytest.MonkeyPatch) -> None:
+    def test_no_registry_credentials_launches_public(self) -> None:
         ops = CanfarOps()
         with (
             patch("canfar_workload.canfar_ops._registry_credential", return_value=None),
-            pytest.raises(RuntimeError, match="Harbor registry credentials"),
+            patch.object(ops, "_fresh_session") as mock_new,
         ):
-            ops.create_headless(name="x", image="img")
+            mock_new.return_value.create.return_value = ["sid-pub"]
+            results = ops.create_headless(name="x", image="img")
+            assert results[0].session_id == "sid-pub"
+            assert mock_new.return_value.create.call_args.kwargs["private"] is False
+
+    def test_private_without_credential_is_refused(self) -> None:
+        ops = CanfarOps()
+        with (
+            patch("canfar_workload.canfar_ops._registry_credential", return_value=None),
+            patch.object(ops, "_fresh_session"),
+            pytest.raises(RuntimeError, match="needs a Harbor credential"),
+        ):
+            ops.create_headless(name="x", image="img", private=True)
 
     def test_create_empty_recovers_via_name_probe(self, monkeypatch: pytest.MonkeyPatch) -> None:
         ops = CanfarOps()
         with (
             patch("canfar_workload.canfar_ops._registry_credential", return_value=MagicMock()),
-            patch("canfar_workload.canfar_ops._registry_env", return_value={}),
             patch.object(ops, "_fresh_session") as mock_new,
             patch.object(ops, "_resolve_ids_by_name", return_value=["recovered-sid"]) as probe,
         ):

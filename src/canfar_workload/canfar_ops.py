@@ -7,13 +7,20 @@ canfar client.
 
 from __future__ import annotations
 
+import logging
 import re
 import time
 from dataclasses import dataclass
 from typing import Any
 
-from canfar.models.config import Configuration
-from canfar.sessions import Session
+from canfar_workload.canfar_config import use_private_canfar_config
+
+use_private_canfar_config()
+
+from canfar.models.config import Configuration  # noqa: E402
+from canfar.sessions import Session  # noqa: E402
+
+logger = logging.getLogger(__name__)
 
 
 @dataclass
@@ -30,9 +37,23 @@ class SessionLaunch:
     name: str
 
 
+class LaunchError(RuntimeError):
+    """A Skaha launch failed; ``launches`` lists sessions that did start."""
+
+    def __init__(self, message: str, *, launches: list[SessionLaunch] | None = None) -> None:
+        super().__init__(message)
+        self.launches = list(launches or [])
+
+
 class CanfarOps:
+    @property
+    def _private_images(self) -> set[str]:
+        """Images that needed the Harbor credential (this process)."""
+        return self.__dict__.setdefault("_private_image_cache", set())
+
     def _fresh_session(self) -> Session:
         """New session client so registry/auth config reflects current env."""
+        use_private_canfar_config()
         return Session()
 
     def auth_status(self) -> AuthStatus:
@@ -79,58 +100,103 @@ class CanfarOps:
         args: str | None = None,
         env: dict[str, Any] | None = None,
         replicas: int = 1,
+        private: bool | None = None,
     ) -> list[SessionLaunch]:
+        """Launch *replicas* headless sessions; ``cores``/``ram`` None = flexible.
+
+        ``private=None`` (default) tries a public launch first and retries with
+        the saved Harbor credential only when Skaha rejects it and a
+        credential exists (CANFAR_REGISTRY__* or ``canfar registry login``).
+        Images that needed it are remembered for this process. The credential
+        is sent to Skaha as a header only, never in the session env.
+
+        Raises :class:`LaunchError` carrying Skaha's error text; sessions that
+        did start before a failure are in ``LaunchError.launches``.
+        """
         session = self._fresh_session()
-        credential = _registry_credential(session, image)
-        if credential is None:
+        want_private = private if private is not None else image in self._private_images
+        has_credential = _registry_credential(session, image) is not None
+        if want_private and not has_credential:
             host = registry_host(image)
-            raise RuntimeError(
-                f"Harbor registry credentials required for headless worker launches "
-                f"({host}). Run: canfar registry login {host} "
-                "or set CANFAR_REGISTRY__USERNAME/SECRET in the manager session."
+            raise LaunchError(
+                f"{image} needs a Harbor credential for {host}. Run: canfar registry "
+                f"login {host}, or ask the image owner to label the tag public."
             )
-        merged_env = _registry_env(credential)
-        if env:
-            merged_env.update(env)
-        create_error: Exception | None = None
-        ids: list[str] = []
-        try:
-            ids = list(
-                session.create(
-                    name=name,
-                    image=image,
-                    cores=cores,
-                    ram=ram,
-                    gpu=gpu,
-                    kind="headless",
-                    cmd=cmd,
-                    args=args,
-                    env=merged_env or None,
-                    replicas=replicas,
-                    # canfar>=1.6 sends X-Skaha-Registry-Auth only for private launches.
-                    private=True,
-                )
-                or []
+        kwargs: dict[str, Any] = {
+            "name": name,
+            "image": image,
+            "cores": cores,
+            "ram": ram,
+            "gpu": gpu,
+            "kind": "headless",
+            "cmd": cmd,
+            "args": args,
+            "env": dict(env) if env else None,
+        }
+        ids, error = self._create_with_policy(session, kwargs, replicas, private=want_private)
+        retry_private = (
+            error is not None
+            and not want_private
+            and private is None
+            and has_credential
+            and _is_client_error(error)
+        )
+        if retry_private and error is not None:
+            logger.info(
+                "public launch of %s rejected (%s); retrying private",
+                image,
+                _skaha_error_text(error),
             )
-        except Exception as exc:  # noqa: BLE001 — Skaha may still accept the session
-            create_error = exc
-            ids = []
-
-        if not ids:
-            # Client timeout / empty ID list is common on slow pulls; Skaha often
-            # still accepted the create. Resolve by exact name (and replica suffixes).
+            remaining = replicas - len(ids)
+            more, error = self._create_with_policy(
+                session, kwargs, remaining, private=True, offset=len(ids)
+            )
+            if more or error is None:
+                self._private_images.add(image)
+            ids = ids + more
+        if not ids and (error is None or not _is_client_error(error)):
+            # Client timeout on a slow pull: Skaha often accepted the create.
             ids = self._resolve_ids_by_name(name=name, replicas=replicas)
-        if not ids:
-            detail = f" ({create_error})" if create_error else ""
-            raise RuntimeError(
-                f"CANFAR session create returned no session ID{detail}"
-            ) from create_error
-
-        launches: list[SessionLaunch] = []
-        for idx, session_id in enumerate(ids):
-            worker_name = name if replicas == 1 else f"{name}-{idx + 1}"
-            launches.append(SessionLaunch(session_id=str(session_id).strip(), name=worker_name))
+            if ids:
+                error = None
+        launches = [
+            SessionLaunch(
+                session_id=str(sid).strip(),
+                name=name if replicas == 1 else f"{name}-{idx + 1}",
+            )
+            for idx, sid in enumerate(ids)
+        ]
+        if error is not None:
+            raise LaunchError(
+                f"Skaha refused {replicas - len(ids)} of {replicas} '{name}' session(s): "
+                f"{_skaha_error_text(error)}",
+                launches=launches,
+            ) from error
+        if not launches:
+            raise LaunchError("CANFAR session create returned no session ID")
         return launches
+
+    def _create_with_policy(
+        self,
+        session: Session,
+        kwargs: dict[str, Any],
+        replicas: int,
+        *,
+        private: bool,
+        offset: int = 0,
+    ) -> tuple[list[str], BaseException | None]:
+        """``session.create`` with ``errors='raise'``: (ids that started, error)."""
+        if replicas <= 0:
+            return [], None
+        call = dict(kwargs)
+        if offset and replicas > 0:
+            call["name"] = f"{kwargs['name']}-r{offset}"
+        try:
+            ids = session.create(**call, replicas=replicas, private=private, errors="raise")
+            return [str(i) for i in ids or []], None
+        except Exception as exc:  # noqa: BLE001 — classify below
+            partial = getattr(exc, "results", None) or []
+            return [str(i) for i in partial], exc
 
     def create_contributed(
         self,
@@ -310,15 +376,38 @@ def _registry_credential(session: Session, image: str) -> Any:
     return None
 
 
-def _registry_env(credential: Any) -> dict[str, str]:
-    """Harbor pull credentials forwarded to headless workers."""
-    secret = credential.secret
-    if hasattr(secret, "get_secret_value"):
-        secret = secret.get_secret_value()
-    return {
-        "CANFAR_REGISTRY__USERNAME": str(credential.username),
-        "CANFAR_REGISTRY__SECRET": str(secret),
-    }
+def _is_client_error(exc: BaseException) -> bool:
+    """True for a Skaha 4xx (bad request, image not allowed); False otherwise."""
+    for err in _http_errors(exc):
+        status = getattr(getattr(err, "response", None), "status_code", None)
+        if status is not None and 400 <= int(status) < 500:
+            return True
+    return False
+
+
+def _http_errors(exc: BaseException) -> list[BaseException]:
+    errors = getattr(exc, "errors", None)
+    if isinstance(errors, dict) and errors:
+        return list(errors.values())
+    return [exc]
+
+
+def _skaha_error_text(exc: BaseException, *, limit: int = 400) -> str:
+    """Skaha's own error text (HTTP status + body) for status and logs."""
+    parts: list[str] = []
+    for err in _http_errors(exc):
+        response = getattr(err, "response", None)
+        status = getattr(response, "status_code", None)
+        body = ""
+        try:
+            body = (response.text or "").strip() if response is not None else ""
+        except Exception:  # noqa: BLE001 — streamed or closed body
+            body = ""
+        text = f"HTTP {status}: {body}" if status is not None else (body or str(err))
+        text = " ".join(text.split())
+        if text not in parts:
+            parts.append(text)
+    return ("; ".join(parts) or type(exc).__name__)[:limit]
 
 
 def parse_probe_logs(logs: str) -> dict[str, Any]:

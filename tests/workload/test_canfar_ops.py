@@ -54,33 +54,107 @@ def test_registry_host_matches_canfar_client() -> None:
     assert registry_host("ray") == "images.canfar.net"
 
 
-def test_create_headless_sends_registry_auth_as_private_launch(monkeypatch) -> None:
-    """canfar>=1.6 drops ``Configuration.registry`` and sends registry auth only
-    for ``private=True``; workers must still get the Harbor credential."""
-    from canfar.models.registry import RegistryCredential
-    from pydantic import SecretStr
+class _HTTPErr(Exception):
+    def __init__(self, status: int, text: str) -> None:
+        super().__init__(f"HTTP {status}")
+        self.response = MagicMock(status_code=status, text=text)
 
+
+class _ReqErr(Exception):
+    def __init__(self, errors, results=None) -> None:  # noqa: ANN001
+        super().__init__("create failed")
+        self.errors = errors
+        self.results = results or []
+
+
+def _ops_with(sess) -> CanfarOps:  # noqa: ANN001
+    ops = CanfarOps.__new__(CanfarOps)
+    ops._fresh_session = MagicMock(return_value=sess)
+    return ops
+
+
+def _cred_session(cred) -> MagicMock:  # noqa: ANN001
+    sess = MagicMock()
+    sess.config.registry_credential.side_effect = lambda host: cred
+    return sess
+
+
+def test_create_headless_public_first_and_no_secret_in_env(monkeypatch) -> None:
+    """P0.4: public launch first; the Harbor secret never goes into worker env."""
     monkeypatch.delenv("CANFAR_REGISTRY__USERNAME", raising=False)
     monkeypatch.delenv("CANFAR_REGISTRY__SECRET", raising=False)
-    cred = RegistryCredential(username="u", secret=SecretStr("s3cret"))
-    ops = CanfarOps.__new__(CanfarOps)
-    sess = MagicMock()
-    sess.config.registry_credential.side_effect = lambda host: (
-        cred if host == "images.canfar.net" else None
-    )
+    sess = _cred_session(MagicMock(username="u", secret="s3cret"))
     sess.create.return_value = ["sid-1"]
-    ops._fresh_session = MagicMock(return_value=sess)
+    ops = _ops_with(sess)
     launches = ops.create_headless(
         name="w", image="images.canfar.net/astroai/ray:1", env={"A": "1"}
     )
     assert launches[0].session_id == "sid-1"
     kwargs = sess.create.call_args.kwargs
-    assert kwargs["private"] is True
-    assert kwargs["env"] == {
-        "CANFAR_REGISTRY__USERNAME": "u",
-        "CANFAR_REGISTRY__SECRET": "s3cret",
-        "A": "1",
-    }
+    assert kwargs["private"] is False
+    assert kwargs["env"] == {"A": "1"}
+    assert kwargs["errors"] == "raise"
+
+
+def test_create_headless_falls_back_to_private_when_credential(monkeypatch) -> None:
+    sess = _cred_session(MagicMock(username="u", secret="s3cret"))
+    calls = []
+
+    def create(**kw):  # noqa: ANN003
+        calls.append(kw)
+        if not kw["private"]:
+            raise _ReqErr({1: _HTTPErr(400, "image not labelled for headless")})
+        return ["sid-p"]
+
+    sess.create.side_effect = create
+    ops = _ops_with(sess)
+    out = ops.create_headless(name="w", image="images.canfar.net/astroai/ray:1")
+    assert [launch.session_id for launch in out] == ["sid-p"]
+    assert [c["private"] for c in calls] == [False, True]
+    assert all("CANFAR_REGISTRY__SECRET" not in (c["env"] or {}) for c in calls)
+    # Remembered: the next launch of that image goes private directly.
+    calls.clear()
+    ops.create_headless(name="w2", image="images.canfar.net/astroai/ray:1")
+    assert [c["private"] for c in calls] == [True]
+
+
+def test_create_headless_no_credential_reports_skaha_text() -> None:
+    from canfar_workload.canfar_ops import LaunchError
+
+    sess = _cred_session(None)
+    sess.create.side_effect = _ReqErr({1: _HTTPErr(400, "Illegal group reference")})
+    ops = _ops_with(sess)
+    try:
+        ops.create_headless(name="w", image="images.canfar.net/astroai/ray:1")
+    except LaunchError as exc:
+        assert "HTTP 400: Illegal group reference" in str(exc)
+        assert exc.launches == []
+    else:  # pragma: no cover
+        raise AssertionError("expected LaunchError")
+    assert sess.create.call_count == 1  # no private retry without a credential
+
+
+def test_create_headless_partial_replicas_kept() -> None:
+    from canfar_workload.canfar_ops import LaunchError
+
+    sess = _cred_session(None)
+    sess.create.side_effect = _ReqErr({2: _HTTPErr(500, "quota")}, results=["a"])
+    ops = _ops_with(sess)
+    try:
+        ops.create_headless(name="w", image="i/x:1", replicas=2)
+    except LaunchError as exc:
+        assert [launch.session_id for launch in exc.launches] == ["a"]
+        assert "1 of 2" in str(exc)
+    else:  # pragma: no cover
+        raise AssertionError("expected LaunchError")
+
+
+def test_create_headless_flexible_passes_no_cores() -> None:
+    sess = _cred_session(None)
+    sess.create.return_value = ["x"]
+    _ops_with(sess).create_headless(name="w", image="i/x:1")
+    kwargs = sess.create.call_args.kwargs
+    assert kwargs["cores"] is None and kwargs["ram"] is None
 
 
 def test_registry_credential_falls_back_to_env(monkeypatch, tmp_path) -> None:
