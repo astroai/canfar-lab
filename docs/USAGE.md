@@ -68,7 +68,7 @@ flowchart TB
 
 ```bash
 pip install canfar-lab
-canfar-lab --help
+canfar lab --help
 ```
 
 Do not pass `--user`. On a CANFAR session that writes `/arc/home/.local`. If the image Python is not writable, `uv pip install --python /opt/canfar canfar-lab`. Upgrade with `pip install -U canfar-lab`. Images that already include the package ship `canfar-lab` on PATH (`/opt/canfar`).

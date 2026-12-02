@@ -12,4 +12,4 @@ alwaysApply: false
 - **Platform CLIs** (`canfar`, `cadcdata`, `astroai`): image venv at `/opt/astroai/venv/cadc`; in-session bump via `upgrade-cadc-tools.sh`, not project pixi/uv.
 - Docs: Context7 MCP or official pixi/uv docs — not invented wrapper commands.
 - Type hints on public functions; run project linters when present.
-- Jupyter: `astroai kernel register` after env resume when paths change.
+- Jupyter: `canfar lab kernel register` after env resume when paths change.

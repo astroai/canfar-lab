@@ -103,7 +103,7 @@ def _validate(name: str, value: str | None = None) -> None:
     if not KEY_NAME_RE.match(name) or name not in known:
         raise LabError(
             f"Unknown key name {name!r}.",
-            hint="See `canfar-lab agent keys list` for the supported names.",
+            hint="See `canfar lab agent keys list` for the supported names.",
         )
     if value is not None and not KEY_VALUE_RE.match(value):
         raise LabError(

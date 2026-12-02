@@ -1,4 +1,4 @@
-"""``canfar-lab studio``: CANFAR Studio, the dsh chat in the browser (laptop + CANFAR)."""
+"""``canfar lab studio``: CANFAR Studio, the dsh chat in the browser (laptop + CANFAR)."""
 
 from __future__ import annotations
 

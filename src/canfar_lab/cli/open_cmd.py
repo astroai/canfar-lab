@@ -1,4 +1,4 @@
-"""``canfar-lab open``: print the Studio URL for a tab or file."""
+"""``canfar lab open``: print the Studio URL for a tab or file."""
 
 from __future__ import annotations
 

@@ -64,7 +64,7 @@ Help: `canfar lab --help` · one command: `canfar lab cluster --help` · cheat s
 
 ```bash
 pip install canfar-lab
-canfar-lab --help
+canfar lab --help
 ```
 
 Do not pass `--user`. On a CANFAR session that writes `/arc/home/.local`. If the image Python is not writable, `uv pip install --python /opt/canfar canfar-lab`. Upgrade with `pip install -U canfar-lab`. Session images that already include the package put `canfar-lab` on PATH.

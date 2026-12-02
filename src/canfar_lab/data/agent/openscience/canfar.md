@@ -14,7 +14,7 @@ started by Skaha). Treat these facts as ground truth over general habits.
 
 - Download archive data to `$SCRATCH`, not to `/arc/home` (quota).
 - Before the user leaves, copy results worth keeping to `/arc/projects/<project>` or
-  `$HOME`, or tell them to run `canfar-lab save`. Say explicitly when something lives
+  `$HOME`, or tell them to run `canfar lab save`. Say explicitly when something lives
   only on scratch.
 - `/arc` is CephFS shared between sessions: avoid SQLite databases and lock-heavy
   writes there; write-then-rename for outputs other sessions read.

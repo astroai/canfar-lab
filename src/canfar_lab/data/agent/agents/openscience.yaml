@@ -32,5 +32,5 @@ plugins: [skill, mcp, config]
 notes: >-
   Launch the openscience session for the web workspace; elsewhere run
   `openscience run "…"` in a terminal. Uses the model keys saved in the AstroAI
-  hub; `canfar-lab agent setup openscience` adds the astroai MCP (Ray compute +
+  hub; `canfar lab agent setup openscience` adds the astroai MCP (Ray compute +
   CADC/VO data tools), a CANFAR primer and astronomy skills.
