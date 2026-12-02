@@ -21,12 +21,6 @@ def _errors() -> tuple[type[BaseException], ...]:
     """Errors the workload layer raises for an absent or unreachable manager."""
     extra: list[type[BaseException]] = []
     try:
-        import typer
-
-        extra.append(typer.BadParameter)  # raised when no manager address resolves
-    except ImportError:
-        pass
-    try:
         import httpx
 
         extra.append(httpx.HTTPError)

@@ -54,10 +54,14 @@ def config_show(
 
 
 @config_app.command("path")
-def config_path_cmd() -> None:
+def config_path_cmd(ctx: typer.Context) -> None:
     """Print path to optional config file.
 
     Examples:
         canfar lab config path
     """
-    typer.echo(str(config_file_path()))
+    path = config_file_path()
+    if get_opts(ctx).json:
+        ui.print_json({"ok": True, "path": str(path), "exists": path.is_file()})
+        return
+    typer.echo(str(path))

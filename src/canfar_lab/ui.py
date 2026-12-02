@@ -12,9 +12,36 @@ from rich.table import Table
 from canfar_lab.utils.console import console
 from canfar_lab.version import display_version
 
+_state: dict[str, Any] = {"json": False, "error": None}
+
+
+def reset_output_state() -> None:
+    """Forget what the previous command printed (one CLI run = one command)."""
+    _state.update(json=False, error=None)
+
+
+def mark_json_emitted() -> None:
+    """Record that a JSON document reached stdout (for helpers outside ui)."""
+    _state["json"] = True
+
+
+def json_emitted() -> bool:
+    return bool(_state["json"])
+
+
+def note_error(message: str) -> None:
+    """Remember an error printed some other way, for the ``--json`` fallback."""
+    _state["error"] = str(message).split("\n  ", 1)[0]
+
+
+def last_error() -> str | None:
+    """The last message passed to :func:`print_error` in this command."""
+    return _state["error"]
+
 
 def print_json(data: Any) -> None:
-    print(json.dumps(data, indent=2))
+    print(json.dumps(data, indent=2, default=str))
+    _state["json"] = True
 
 
 def _format_text(text: str) -> str:
@@ -26,6 +53,7 @@ def _format_text(text: str) -> str:
 
 
 def print_error(message: str) -> None:
+    note_error(message)
     formatted = _format_text(message)
     if "\n  " in formatted:
         msg, hint = formatted.split("\n  ", 1)

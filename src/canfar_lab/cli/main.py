@@ -15,6 +15,7 @@ from canfar_lab.cli.config import config_app
 from canfar_lab.cli.context import GlobalOpts, merge_opts
 from canfar_lab.cli.desk import desk_app
 from canfar_lab.cli.env import env_app
+from canfar_lab.cli.errors import LabGroup
 from canfar_lab.cli.help_cmd import command_path_completer, help_cmd_body
 from canfar_lab.cli.kernel import kernel_app
 from canfar_lab.cli.panel import panel_app
@@ -26,6 +27,7 @@ from canfar_workload.cli import register as register_workload
 
 app = typer.Typer(
     name="lab",
+    cls=LabGroup,
     help="In-session workbench for CANFAR Science Platform.",
     no_args_is_help=False,
     rich_markup_mode="rich",
