@@ -81,6 +81,10 @@ def _str_list(value: Any, name: str) -> list[str] | None:
     return [str(item) for item in value]
 
 
+def _opt_int(args: dict[str, Any], key: str) -> int | None:
+    return None if args.get(key) is None else int(args[key])
+
+
 def _tool_cluster_start(args: dict[str, Any]) -> dict[str, Any]:
     return cluster_start_payload(
         address=args.get("address"),
@@ -89,9 +93,22 @@ def _tool_cluster_start(args: dict[str, Any]) -> dict[str, Any]:
         cores=int(args.get("cores", 1)),
         ram=int(args.get("ram", 4)),
         gpus=int(args.get("gpus", 0)),
-        idle_timeout_minutes=int(args.get("idle_timeout_minutes", 5)),
+        idle_timeout_minutes=_opt_int(args, "idle_timeout_minutes"),
         timeout=int(args.get("timeout", 1800)),
+        pools=_str_list(args.get("pools"), "pools"),
+        pools_file=args.get("pools_file"),
+        name=args.get("name"),
+        mode=args.get("mode"),
+        autoscaler_version=_opt_int(args, "autoscaler_version"),
+        force=bool(args.get("force", False)),
     )
+
+
+def _tool_cluster_pools(args: dict[str, Any]) -> dict[str, Any]:
+    from canfar_workload.cli import cluster_pools_payload
+
+    del args
+    return cluster_pools_payload()
 
 
 def _tool_cluster_status(args: dict[str, Any]) -> dict[str, Any]:
@@ -278,10 +295,11 @@ TOOLS: list[dict[str, Any]] = [
     {
         "name": "cluster_start",
         "description": (
-            "Start (or reuse) the autoscaling Ray cluster: writes the manager "
-            "env file, creates the ray-manager session when none is running, "
-            "and Ray adds workers when jobs need CPUs. Safe to call again. "
-            "Returns the cluster URL to use as CANFAR_RAY_JOBS_ADDRESS."
+            "Start the user's one autoscaling Ray cluster, or change its worker "
+            "pools. Ray adds `ray-as-*` workers per pool when jobs need them. "
+            "Calling it again with new pools updates the running cluster; it "
+            "refuses to replace a manager that has running jobs unless force. "
+            "Returns the URL to use as CANFAR_RAY_JOBS_ADDRESS."
         ),
         "inputSchema": {
             "type": "object",
@@ -313,14 +331,51 @@ TOOLS: list[dict[str, Any]] = [
                     "description": "Wait timeout (seconds).",
                     "default": 1800,
                 },
+                "pools": {
+                    "type": "array",
+                    "items": {"type": "string"},
+                    "description": (
+                        "Worker pools, e.g. ['cpu-io:image=ray-worker-improc,max=16', "
+                        "'mem-xl']. Built-ins: cpu, cpu-io, mem-xl, gpu. Replaces the "
+                        "cluster's pools; cores/ram/gpus/min/max then do not apply."
+                    ),
+                },
+                "pools_file": {
+                    "type": "string",
+                    "description": "YAML/JSON pools file ({pools: {name: {...}}}).",
+                },
+                "name": {"type": "string", "description": "Cluster name (one per user)."},
+                "mode": {
+                    "type": "string",
+                    "enum": ["contributed", "headless"],
+                    "description": "headless saves an interactive slot (no web UI).",
+                },
+                "autoscaler_version": {"type": "integer", "enum": [1, 2]},
+                "force": {
+                    "type": "boolean",
+                    "description": "Replace the manager even if jobs are running.",
+                    "default": False,
+                },
             },
         },
         "handler": _tool_cluster_start,
     },
     {
+        "name": "cluster_pools",
+        "description": (
+            "List built-in worker pools and the cluster's pools, with the "
+            "resource name that pins a task to each pool "
+            "(@ray.remote(resources={'pool_cpu_io': 1}))."
+        ),
+        "inputSchema": {"type": "object", "properties": {}},
+        "handler": _tool_cluster_pools,
+    },
+    {
         "name": "cluster_status",
         "description": (
-            "See if the Ray cluster is up, whether workers have joined, and the Dashboard path."
+            "See if the Ray cluster is up, per-pool worker counts (running, "
+            "pending and their ages, launches, failures, OOM kills), the last "
+            "launch errors with Skaha's text, and the Dashboard path."
         ),
         "inputSchema": {
             "type": "object",

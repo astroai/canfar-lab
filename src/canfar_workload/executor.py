@@ -48,14 +48,17 @@ def make_jobs_client(address: str, *, cls: type[Any] | None = None) -> Any:
     Sends ``Authorization: Bearer <ray token>`` (and ``X-Ray-Authorization``;
     see :mod:`canfar_workload.ray_auth`) on every request, and presents the
     CADC x509 proxy (``CANFAR_CLIENT_CERT`` or ``~/.ssl/cadcproxy.pem``) to the
-    session ingress through the client's ``_do_request`` hook. Local
-    (``127.0.0.1``) addresses get the token only.
+    session ingress through the client's ``_do_request`` hook. Plain-HTTP
+    addresses (the head itself, or a headless manager's pod IP) get the token
+    only.
     """
     from .ray_auth import ray_auth_headers
 
     base = cls or _job_submission_client_class()
     headers = ray_auth_headers()
-    cert = None if ("127.0.0.1" in address or "localhost" in address) else _client_cert()
+    # Only the HTTPS session ingress wants the x509 proxy; the head's own
+    # dashboard (127.0.0.1, or a headless manager's pod IP) takes the token.
+    cert = _client_cert() if address.startswith("https://") else None
 
     class _CanfarJobClient(base):  # type: ignore[misc,valid-type]
         def _do_request(self, method: str, endpoint: str, **kwargs: Any) -> Any:

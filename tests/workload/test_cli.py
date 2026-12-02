@@ -227,3 +227,110 @@ def test_hello_example_runs_locally() -> None:
         check=True,
     )
     assert "hello from ray" in proc.stdout
+
+
+def test_cluster_status_shows_pool_errors(monkeypatch) -> None:
+    payload = {
+        "cluster": {"phase": "Running"},
+        "ray_nodes_alive": 1,
+        "auth": {"authenticated": True},
+        "autoscaler": {
+            "pools": {
+                "mem-xl": {
+                    "shape": "fixed 8c/64G",
+                    "running": 0,
+                    "pending": 1,
+                    "pending_ages_s": [900],
+                    "max_workers": 2,
+                    "backoff_s": 40,
+                    "consecutive_failures": 2,
+                    "last_error": "Skaha refused 1 of 1: HTTP 400: Illegal group reference",
+                }
+            },
+            "errors": [],
+        },
+    }
+    monkeypatch.setattr("canfar_workload.cli._cluster_payload_from", lambda address: payload)
+    result = runner.invoke(app, ["cluster", "status"])
+    assert result.exit_code == 0, result.output
+    assert "pool mem-xl" in result.stdout and "oldest 15m" in result.stdout
+    assert "Illegal group reference" in result.stdout
+    assert "backing off 40s" in result.stdout
+
+
+def test_cluster_status_falls_back_to_status_file(monkeypatch, tmp_path) -> None:
+    from canfar_workload.cluster_config import ClusterConfig, save_cluster_config
+
+    monkeypatch.setenv("HOME", str(tmp_path))
+    config = ClusterConfig()
+    save_cluster_config(config)
+    config.status_path.write_text(json.dumps({"pools": {"cpu": {"last_error": "boom"}}}))
+    monkeypatch.setattr("canfar_workload.cli._cluster_payload_from", lambda address: {})
+    from canfar_workload.cli import cluster_status_payload
+
+    assert cluster_status_payload()["autoscaler"]["pools"]["cpu"]["last_error"] == "boom"
+
+
+def test_cluster_pools_command(monkeypatch, tmp_path) -> None:
+    monkeypatch.setenv("HOME", str(tmp_path))
+    result = runner.invoke(app, ["cluster", "pools"])
+    assert result.exit_code == 0, result.output
+    assert "mem-xl" in result.stdout and "fixed 8c/64G -> flexible 8c/64G" in result.stdout
+
+
+def test_manager_base_url_for_headless_pod_ip() -> None:
+    from canfar_workload.cli import _jobs_url_from_base, _manager_base_url
+
+    assert _manager_base_url("http://10.1.2.3:8265") == "http://10.1.2.3:5000"
+    assert _manager_base_url("http://127.0.0.1:8265") == "http://127.0.0.1:5000"
+    assert _manager_base_url("https://w/session/contrib/x/dashboard") == (
+        "https://w/session/contrib/x"
+    )
+    assert _jobs_url_from_base("http://10.1.2.3:5000") == "http://10.1.2.3:8265"
+    assert _jobs_url_from_base("https://w/session/contrib/x") == (
+        "https://w/session/contrib/x/dashboard"
+    )
+
+
+def test_headless_manager_discovered_from_head_record(monkeypatch, tmp_path) -> None:
+    from canfar_workload import dashboard
+    from canfar_workload.cluster_config import ClusterConfig, save_cluster_config
+
+    monkeypatch.setenv("HOME", str(tmp_path))
+    for var in ("CANFAR_RAY_JOBS_ADDRESS", "ASTROAI_RAY_JOBS_ADDRESS", "RAY_DASHBOARD_URL"):
+        monkeypatch.delenv(var, raising=False)
+    config = ClusterConfig(mode="headless")
+    save_cluster_config(config)
+    (config.dir / "head.json").write_text(
+        json.dumps(
+            {"mode": "headless", "ip": "10.4.4.4", "session_id": "m1", "dashboard_port": 8265}
+        )
+    )
+    monkeypatch.setattr(dashboard, "_live_manager_connect", lambda: (None, True, "m1"))
+    assert dashboard.resolve_dashboard_url() == "http://10.4.4.4:8265"
+    monkeypatch.setattr(dashboard, "_live_manager_connect", lambda: (None, True, "other"))
+    assert dashboard.resolve_dashboard_url() is None
+
+
+def test_autoscaler_manager_env_from_cluster_config(monkeypatch, tmp_path) -> None:
+    from canfar_workload.cluster_config import ClusterConfig, save_cluster_config
+
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("RAY_VERSION_EXPECTED", "2.60.1")
+    assert runner.invoke(app, ["autoscaler", "manager-env"]).exit_code == 1
+    save_cluster_config(ClusterConfig(name="mine"))
+    result = runner.invoke(app, ["autoscaler", "manager-env"])
+    assert result.exit_code == 0, result.output
+    assert "RAY_CLUSTER_ID=mine" in result.stdout
+    yaml_text = (tmp_path / ".canfar/lab/ray/clusters/mine/autoscaling.yaml").read_text()
+    assert '"ray_version": "2.60.1"' in yaml_text
+
+
+def test_autoscaler_manager_env_converts_legacy(monkeypatch, tmp_path) -> None:
+    from canfar_workload.autoscaler import write_manager_autoscaling_env
+
+    monkeypatch.setenv("HOME", str(tmp_path))
+    legacy = write_manager_autoscaling_env(max_workers=2, cores=2, ram_gb=4)
+    result = runner.invoke(app, ["autoscaler", "manager-env", "--legacy-env", str(legacy)])
+    assert result.exit_code == 0, result.output
+    assert "RAY_CLUSTER_ID=default" in result.stdout

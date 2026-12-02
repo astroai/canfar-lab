@@ -53,8 +53,14 @@ def test_method_not_found() -> None:
 def test_tools_list_exposes_cluster_and_job_tools() -> None:
     resp = handle_message(_rpc("tools/list"))
     names = [t["name"] for t in resp["result"]["tools"]]
-    assert names[:4] == ["cluster_start", "cluster_status", "cluster_stop", "dashboard_url"]
-    assert names[4:12] == [
+    assert names[:5] == [
+        "cluster_start",
+        "cluster_pools",
+        "cluster_status",
+        "cluster_stop",
+        "dashboard_url",
+    ]
+    assert names[5:13] == [
         "job_run",
         "job_submit",
         "job_status",
@@ -64,7 +70,7 @@ def test_tools_list_exposes_cluster_and_job_tools() -> None:
         "session_resources",
         "jobs_report",
     ]
-    assert names[12:] == [
+    assert names[13:] == [
         "resolve_target",
         "tap_services",
         "tap_query",
@@ -208,6 +214,32 @@ def test_tools_call_cluster_start_forwards_autoscaling_options(
     handle_message(_rpc("tools/call", {"name": "cluster_start", "arguments": {}}))
     assert captured.get("min_workers") == 0
     assert captured.get("max_workers") == 8
+
+
+def test_tools_call_cluster_start_forwards_pools(monkeypatch: pytest.MonkeyPatch) -> None:
+    captured: dict = {}
+    monkeypatch.setattr(
+        "canfar_workload.mcp.cluster_start_payload", lambda **kw: captured.update(kw) or {}
+    )
+    handle_message(
+        _rpc(
+            "tools/call",
+            {
+                "name": "cluster_start",
+                "arguments": {"pools": ["cpu-io", "mem-xl"], "mode": "headless", "force": True},
+            },
+        )
+    )
+    assert captured["pools"] == ["cpu-io", "mem-xl"]
+    assert captured["mode"] == "headless" and captured["force"] is True
+    assert captured["idle_timeout_minutes"] is None
+
+
+def test_tools_call_cluster_pools(monkeypatch: pytest.MonkeyPatch, tmp_path) -> None:
+    monkeypatch.setenv("HOME", str(tmp_path))
+    resp = handle_message(_rpc("tools/call", {"name": "cluster_pools", "arguments": {}}))
+    text = resp["result"]["content"][0]["text"]
+    assert "pool_cpu_io" in text and "mem-xl" in text
 
 
 def test_tools_list_cluster_start_schema_is_autoscaling_only() -> None:

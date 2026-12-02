@@ -87,7 +87,8 @@ def resolve_dashboard_url(
         if live_url:
             return jobs_url_from_connect(live_url)
         if manager_visible:
-            return None
+            # A headless manager has no ingress: use the pod IP it recorded.
+            return headless_jobs_url(manager_id)
 
     persisted = read_persisted_connect_url()
     if not persisted:
@@ -99,6 +100,39 @@ def resolve_dashboard_url(
         return jobs_url_from_connect(persisted)
     clear_persisted_connect_urls()
     return None
+
+
+def read_head_record(cluster: str | None = None) -> dict[str, Any] | None:
+    """``head.json`` the manager writes at boot (pod IP, ports, session id)."""
+    import json
+
+    from canfar_workload.cluster_config import active_cluster_name, cluster_dir
+
+    name = cluster or active_cluster_name()
+    if not name:
+        return None
+    try:
+        data = json.loads((cluster_dir(name) / "head.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    return data if isinstance(data, dict) else None
+
+
+def headless_jobs_url(manager_id: str | None = None) -> str | None:
+    """``http://<head pod IP>:8265`` for a headless manager, else None.
+
+    Pod-to-pod traffic works on CANFAR, so another session of the same user
+    can reach the head directly. The session ID in ``head.json`` must match
+    the live manager so a stale record from an older manager is ignored.
+    """
+    record = read_head_record()
+    if not record or record.get("mode") != "headless":
+        return None
+    if manager_id and str(record.get("session_id") or "") not in {"", manager_id}:
+        return None
+    ip = str(record.get("ip") or "").strip()
+    port = int(record.get("dashboard_port") or 8265)
+    return f"http://{ip}:{port}" if ip else None
 
 
 def _live_manager_connect() -> tuple[str | None, bool, str | None]:
