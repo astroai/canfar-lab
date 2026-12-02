@@ -49,6 +49,21 @@ check_invocation() {
     fi
 }
 
+# Under --json, stdout is one JSON document whatever the exit code
+# (a failing pre-flight is still a report).
+check_json_invocation() {
+    local label="$1"
+    shift
+    local out
+    out="$("${CLI[@]}" "$@" 2>/dev/null)" || true
+    if printf '%s' "$out" | python3 -c 'import json, sys; json.load(sys.stdin)' >/dev/null 2>&1; then
+        echo "  ok  json: $label"
+    else
+        echo "  FAIL json: $label ($*): stdout is not JSON" >&2
+        FAIL=$((FAIL + 1))
+    fi
+}
+
 check_help_accepts_flag() {
     local label="$1"
     local flag="$2"
@@ -201,7 +216,9 @@ check_invocation "agent plugins list" agent plugins list
 check_invocation "agent plugins list kind" agent plugins list --kind mcp
 check_invocation "sync exchange dry-run" --json --dry-run sync exchange --to canfar
 check_invocation "sync watch session once" --json sync watch --session --once
-check_invocation "desk doctor json" --json desk --doctor --dsh-version pin
+check_json_invocation "desk doctor json" --json desk --doctor --dsh-version pin
+check_json_invocation "resume missing json" --json resume no-such-save-audit
+check_json_invocation "cluster status json" --json cluster status
 
 echo ""
 if [[ "$FAIL" -eq 0 ]]; then
