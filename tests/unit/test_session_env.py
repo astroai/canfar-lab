@@ -258,3 +258,22 @@ def test_pythonpath_export_is_idempotent_across_nested_shells(
     assert first == "/x:/a:/b:/user"
     monkeypatch.setenv("PYTHONPATH", first)
     assert resolve_session_env(ensure=False).exports()["PYTHONPATH"] == first
+
+
+def test_unwritable_paths_do_not_break_env_export(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A read-only runtime root or cache dir crashed `env export` (and so the
+    shell profile) with PermissionError instead of exporting what it can."""
+    blocked = tmp_path / "ro"
+    blocked.write_text("a file, so nothing can be created below it", encoding="utf-8")
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    monkeypatch.setenv("WORK", str(tmp_path / "work"))
+    monkeypatch.delenv("SCRATCH", raising=False)
+    monkeypatch.delenv("ASTROAI_SESSION_KIND", raising=False)
+    monkeypatch.delenv("CANFAR_LAB_BIN_DIR", raising=False)
+    monkeypatch.setenv("CANFAR_LAB_RUNTIME_ROOT", str(blocked / "runtime"))
+    monkeypatch.setenv("UV_CACHE_DIR", str(blocked / "uv"))
+    text = export_shell(ensure=True)
+    assert f"{blocked}/runtime/bin" in text
+    assert "export " in text

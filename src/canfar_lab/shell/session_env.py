@@ -133,7 +133,7 @@ def user_bin_dir(work: Path, scratch: Path | None) -> Path:
     home = Path.home()
     override = bin_dir_override(home, scratch)
     if override is not None:
-        override.mkdir(parents=True, exist_ok=True)
+        _try_mkdir(override)
         return override
     if scratch is not None:
         path = session_bin_dir(home, scratch)
@@ -154,8 +154,21 @@ def user_bin_dir(work: Path, scratch: Path | None) -> Path:
     # session runtime root — scratch-backed when scratch exists, else
     # work-dir-backed (same pattern as uv/pixi/mamba runtime dirs).
     path = runtime_root(work, scratch) / "bin"
-    path.mkdir(parents=True, exist_ok=True)
+    _try_mkdir(path)
     return path
+
+
+def _try_mkdir(path: Path) -> bool:
+    """Create *path*; False when the disk refuses (read-only home, full quota).
+
+    Resolving paths must not crash ``status``, ``env export`` or the shell
+    profile; the install that later writes there reports the real error.
+    """
+    try:
+        path.mkdir(parents=True, exist_ok=True)
+    except OSError:
+        return False
+    return True
 
 
 def team_bin_dir() -> Path | None:
@@ -303,9 +316,9 @@ class SessionEnv:
             self.xdg_data_home / "hermes-home",
             self.canfar_lab_npm_prefix,
         ):
-            path.mkdir(parents=True, exist_ok=True)
+            _try_mkdir(path)  # one unwritable cache must not drop the whole env
         if self.canfar_lab_team_bin is not None:
-            self.canfar_lab_team_bin.mkdir(parents=True, exist_ok=True)
+            _try_mkdir(self.canfar_lab_team_bin)
         # omp only honors XDG when $XDG_*/omp already exists (upstream DirResolver).
         from canfar_lab.core.home_layout import ensure_omp_xdg_roots, seed_hermes_home
 
