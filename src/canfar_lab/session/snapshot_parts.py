@@ -19,10 +19,12 @@ module does the per-piece work:
 
 from __future__ import annotations
 
+import contextlib
 import fnmatch
 import json
 import os
 import shutil
+import signal
 import subprocess
 import tempfile
 from datetime import UTC, datetime
@@ -86,18 +88,43 @@ def _git_env() -> dict[str, str]:
     return {**os.environ, "GIT_TERMINAL_PROMPT": "0", "GIT_ASKPASS": "true"}
 
 
+def run_bounded(
+    cmd: list[str], *, timeout: float, stdout: Any = None, env: dict[str, str] | None = None
+) -> subprocess.CompletedProcess[str]:
+    """Run *cmd* in its own process group; on timeout kill the whole group.
+
+    ``subprocess.run(capture_output=True, timeout=...)`` kills only the direct
+    child, then waits forever on a pipe its own children (zstd under tar, ssh
+    under git) still hold. Output goes to temporary files instead of pipes, and
+    a timeout raises :class:`subprocess.TimeoutExpired` after the group is gone.
+    """
+    with tempfile.TemporaryFile("w+") as out, tempfile.TemporaryFile("w+") as err:
+        proc = subprocess.Popen(
+            cmd,
+            stdout=stdout if stdout is not None else out,
+            stderr=err,
+            text=True,
+            env=env,
+            start_new_session=True,
+        )
+        try:
+            code = proc.wait(timeout=timeout)
+        except subprocess.TimeoutExpired:
+            with contextlib.suppress(OSError):
+                os.killpg(proc.pid, signal.SIGKILL)
+            proc.wait()
+            raise
+        out.seek(0)
+        err.seek(0)
+        return subprocess.CompletedProcess(cmd, code, out.read(), err.read())
+
+
 def git(
     repo: Path, *args: str, timeout: float = 60, stdout: Any = None
 ) -> subprocess.CompletedProcess[str]:
     try:
-        return subprocess.run(
-            ["git", "-C", str(repo), *args],
-            stdout=stdout if stdout is not None else subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            text=True,
-            timeout=timeout,
-            check=False,
-            env=_git_env(),
+        return run_bounded(
+            ["git", "-C", str(repo), *args], timeout=timeout, stdout=stdout, env=_git_env()
         )
     except (OSError, subprocess.TimeoutExpired) as exc:
         return subprocess.CompletedProcess(args, 1, "", str(exc))
@@ -199,7 +226,10 @@ def untar(archive: Path, dest: Path, *, keep_existing: bool = True) -> None:
     if keep_existing:
         cmd.append("--skip-old-files")
     cmd += ["-xf", str(archive)]
-    proc = subprocess.run(cmd, capture_output=True, text=True, timeout=3600, check=False)
+    try:
+        proc = run_bounded(cmd, timeout=3600)
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        raise LabError(f"Unpacking {archive.name} failed: {exc}") from exc
     if proc.returncode != 0:
         raise LabError(f"Unpacking {archive.name} failed: {proc.stderr.strip()[:400]}")
 

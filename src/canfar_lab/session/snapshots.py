@@ -209,9 +209,7 @@ def _pack(
     cmd += [f"--exclude={pattern}" for pattern in excludes]
     cmd += ["-cf", str(dest), *members]
     try:
-        proc = subprocess.run(
-            cmd, capture_output=True, text=True, timeout=timeout or TAR_TIMEOUT_SEC, check=False
-        )
+        proc = parts.run_bounded(cmd, timeout=timeout or TAR_TIMEOUT_SEC)
     except subprocess.TimeoutExpired as exc:
         raise LabError(f"Packing {source} took longer than {exc.timeout:.0f} s; stopped.") from exc
     # GNU tar exits 1 when a file changed while it was read; the archive is still usable.

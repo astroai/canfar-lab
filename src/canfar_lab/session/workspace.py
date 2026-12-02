@@ -22,6 +22,7 @@ caller keeps its historical default.
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import shutil
@@ -486,7 +487,11 @@ def make_private(path: Path) -> dict[str, Any]:
         raise LabError(f"{path} belongs to someone else; ask its owner.")
     os.chmod(path, 0o700)
     if shutil.which("setfacl"):
-        subprocess.run(["setfacl", "-b", str(path)], capture_output=True, timeout=10, check=False)
+        # Best effort: the chmod above already made it owner-only.
+        with contextlib.suppress(OSError, subprocess.TimeoutExpired):
+            subprocess.run(
+                ["setfacl", "-b", str(path)], capture_output=True, timeout=10, check=False
+            )
     return {"ok": True, "path": str(path), **privacy(path)}
 
 
