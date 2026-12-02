@@ -172,3 +172,30 @@ def test_banner_json(lab_env: Path) -> None:
     assert "work_dir" in data
     assert "version" in data
     assert "display" in data["version"]
+
+
+def test_git_status_touched_but_unchanged_file_is_clean(tmp_path: Path) -> None:
+    """diff-index without an index refresh called a touched file dirty."""
+    import os
+
+    def git(*args: str) -> None:
+        subprocess.run(["git", *args], cwd=tmp_path, check=True, capture_output=True)
+
+    git("init", "-q")
+    git("config", "user.email", "t@example.org")
+    git("config", "user.name", "t")
+    (tmp_path / "a.txt").write_text("same\n")
+    git("add", "a.txt")
+    git("commit", "-qm", "one")
+    os.utime(tmp_path / "a.txt", (1, 1))  # restored/copied file: new stat, same bytes
+    assert git_status(tmp_path).uncommitted is False
+    (tmp_path / "a.txt").write_text("changed\n")
+    assert git_status(tmp_path).uncommitted is True
+
+
+def test_run_reports_a_missing_folder_not_a_missing_command(tmp_path: Path) -> None:
+    from canfar_lab.errors import LabError
+    from canfar_lab.utils.subprocess import run_capture
+
+    with pytest.raises(LabError, match="Folder not found"):
+        run_capture(["git", "status"], cwd=tmp_path / "gone")
