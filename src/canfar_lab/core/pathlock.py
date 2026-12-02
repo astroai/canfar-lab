@@ -18,6 +18,7 @@ import os
 import socket
 import threading
 import time
+import uuid
 from collections.abc import Generator
 from contextlib import contextmanager
 from pathlib import Path
@@ -27,6 +28,8 @@ from canfar_lab.errors import LabError
 LOCK_TIMEOUT_SEC = int(os.environ.get("CANFAR_LAB_LOCK_TIMEOUT", "30"))
 # Cross-host / crashed-holder recovery. Keep well above normal critical sections.
 LOCK_STALE_AGE_SEC = int(os.environ.get("CANFAR_LAB_LOCK_STALE_AGE", "600"))
+
+_EMPTY_LOCK_GRACE_SEC = 5.0
 
 # path -> (thread_id, nesting depth) for same-thread re-entrancy
 _local_holds: dict[str, tuple[int, int]] = {}
@@ -82,12 +85,53 @@ def _lock_is_stale(path: Path) -> bool:
     if ts is not None and (now - ts) >= LOCK_STALE_AGE_SEC:
         return True
     if pid is None:
-        return True
+        # A holder writes its line right after O_EXCL create; an empty file
+        # is only stale once it is clearly not that window.
+        try:
+            return (now - path.stat().st_mtime) >= _EMPTY_LOCK_GRACE_SEC
+        except OSError:
+            return True
     # Other host: only age (above) decides staleness — never os.kill.
     if host is not None and host != _hostname():
         return False
     # Same host, or legacy lock without host: local PID check.
     return not _pid_alive(pid)
+
+
+def _snapshot(path: Path) -> tuple[int, bytes] | None:
+    """Inode and content of the lock file, or ``None`` when it is gone."""
+    try:
+        with path.open("rb") as fh:
+            return os.fstat(fh.fileno()).st_ino, fh.read()
+    except OSError:
+        return None
+
+
+def _break_stale(path: Path, judged: tuple[int, bytes] | None) -> None:
+    """Remove the stale lock *judged* without ever removing a fresh one.
+
+    Two waiters can both judge the same lock stale. A plain unlink lets the
+    second one delete the lock the first one has just created. Instead the
+    lock is renamed (atomic: only one waiter moves a given file) to a private
+    name and checked: if what moved is not the file that was judged stale, it
+    is someone's fresh lock and is put back.
+    """
+    if judged is None:
+        return
+    aside = path.with_name(f"{path.name}.stale.{_hostname()}.{os.getpid()}.{uuid.uuid4().hex}")
+    try:
+        os.rename(path, aside)
+    except OSError:
+        return  # another waiter took it over first
+    moved = _snapshot(aside)
+    if moved == judged:
+        aside.unlink(missing_ok=True)
+        return
+    try:
+        os.link(aside, path)  # restore the fresh lock unless a new one exists
+    except OSError:
+        pass
+    aside.unlink(missing_ok=True)
 
 
 def _nest_enter(key: str) -> bool:
@@ -147,18 +191,26 @@ def path_lock(
     while True:
         try:
             fd = os.open(str(path), os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o644)
-            os.write(fd, f"{my_host} {my_pid} {time.time()}\n".encode())
-            break
         except FileExistsError:
             if time.monotonic() >= deadline:
+                judged = _snapshot(path)
                 if _lock_is_stale(path):
-                    path.unlink(missing_ok=True)
+                    _break_stale(path, judged)
                     continue
                 raise LabError(
                     busy_hint,
                     hint=f"Wait or remove stale lock: {path}",
                 ) from None
             time.sleep(0.25)
+            continue
+        try:
+            os.write(fd, f"{my_host} {my_pid} {time.time()}\n".encode())
+        except OSError:
+            # Disk full or quota: do not leave an empty lock behind.
+            os.close(fd)
+            path.unlink(missing_ok=True)
+            raise
+        break
     with _local_holds_guard:
         _local_holds[key] = (threading.get_ident(), 1)
     try:
