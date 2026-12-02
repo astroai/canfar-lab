@@ -152,6 +152,67 @@ in Settings → pick a model. Add a gateway by hand in **Settings → Add a cust
 provider**, or declare it once in `support.yaml` so every machine and image
 gets it.
 
+### A free local model (opt-in)
+
+No key yet? Chat can use **Gemma 4 E2B** (Apache-2.0) on the session's own CPU:
+private, free and keyless, but slower and weaker than a provider model. Settings
+offers it in the Chat step ("Use a free local model"); the CLI is
+`canfar lab model use local`. Limits, stated where it is offered:
+
+- the first reply takes about a minute (Chat's system prompt and tools are
+  ~5.7k tokens on a CPU; later turns reuse that cache), then 5-20 tokens/s;
+- ~3.5 GB of RAM; refused below 6 GB of RAM or 2 cores;
+- weights (2.8 GB, `gemma-4-E2B-it-Q4_0.gguf`) live on `$SCRATCH`, never `$HOME`.
+
+How it works: the weights are copied from the operator's staged copy
+(`$CANFAR_LAB_MODEL_DIR`, below) to `$SCRATCH/.canfar-lab/models/` and checked
+(sha256), or downloaded from Hugging Face when nothing is staged.
+`llama-server` (`/opt/astroai/bin/llama-server`, else `$CANFAR_LAB_LLAMA_SERVER`,
+else `PATH`) listens on `127.0.0.1` only (port 11435 when free), one slot, 16k
+context, one thread per core, weights read into RAM, thinking off, with a
+per-user key. Chat gets a hand-declared `local` route plus that key
+(`CANFAR_LAB_LOCAL_MODEL_KEY` in `$DSH_HOME/.credentials.yaml`):
+
+```yaml
+- id: llm-pi-ai
+  config:
+    providers:
+      local:
+        apiKeyEnv: CANFAR_LAB_LOCAL_MODEL_KEY
+        api: openai-completions
+        baseURL: http://127.0.0.1:11435/v1
+        displayName: Local (Gemma 4 E2B)
+        models:
+        - {id: gemma-4-e2b, name: Gemma 4 E2B (local), contextWindow: 16384,
+           maxTokens: 2048, input: [text]}
+- id: agent-default-model
+  config: {provider: local, model: gemma-4-e2b}
+```
+
+This is the one case where canfar-lab writes `agent-default-model`, and only
+while the local model is chosen: `canfar lab model use provider` stops the
+server, drops the route and the key, and restores the default you had before.
+The choice is kept in `~/.canfar/lab/local-model.json`.
+
+**Operators** stage the weights once in a shared, read-only place and point
+sessions at it:
+
+```bash
+canfar lab model stage --to /arc/projects/<project>/models/gemma-4-e2b
+export CANFAR_LAB_MODEL_DIR=/arc/projects/<project>/models/gemma-4-e2b   # image env, or model_dir in config.yaml
+```
+
+`stage` downloads (or `--from FILE` copies), verifies the sha256 and writes
+`manifest.json` (file, size, sha256, license, source). There is no default path.
+
+**Images** ship `llama-server` at `/opt/astroai/bin/llama-server` and run this at
+every session start, in the background; it does nothing unless the user chose
+the local model:
+
+```bash
+canfar lab model ensure >/tmp/canfar-lab-model.log 2>&1 &
+```
+
 ## CANFAR
 
 ```bash
