@@ -133,7 +133,7 @@ def _print_resumed(result: dict[str, Any]) -> None:
 
 
 def _resume_env_save(opts: GlobalOpts, name: str, to: Path | None, from_path: Path | None) -> None:
-    """The lockfile-only saves of canfar-lab < 0.10 (``save --env-only``)."""
+    """The lockfile-only saves of canfar-lab 0.8 and older (``save --env-only``)."""
     from canfar_lab.core.project import resolve_save_dir, restore_env, restore_env_replacing
 
     paths = resolve_paths()
