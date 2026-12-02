@@ -12,7 +12,7 @@ Global flags (most commands accept these **before** the subcommand, e.g. `canfar
 
 | Flag | Description |
 |------|-------------|
-| `--json` | Machine-readable output |
+| `--json` | Machine-readable output. Always one JSON document on stdout, also on failure: `{"ok": false, "error", "exit_code", "hint"?}` |
 | `--yes` / `-y` | Non-interactive; skip confirmations |
 | `--dry-run` | Show actions without executing |
 | `--quiet` / `-q` | Minimal output |
@@ -214,7 +214,13 @@ canfar lab studio --prepare                # provision only
 canfar lab --json studio --doctor          # machine-readable pre-flight
 canfar lab studio --prepare --profile canfar
 canfar lab studio --dsh-version newest --install-dsh
+canfar lab studio status                   # which tabs are up (--json: services by tab id)
 ```
+
+`studio status` lists the tabs from the image's `/opt/astroai/studio/tabs.json`
+(override with `ASTROAI_STUDIO_TABS`), honouring each tab's `port_env`; without
+that file it uses the same six defaults (Chat 3080, Terminal 4793, JupyterLab
+8888, marimo 2718, VS Code 8080, Settings 4792, ids `agent`…`lab`).
 
 Studio's `--profile` selects *resources* (`laptop` / `canfar`) and is never
 passed to dsh; the harness profile is always `astroai`. See
@@ -223,23 +229,12 @@ seeding, and the CANFAR proxy.
 
 ### `canfar lab desk` (old name)
 
-Use `canfar lab studio`: on a laptop it serves the same sync bar. `desk` still
-works for one release and differs only in installing the newest dsh by default.
+Use `canfar lab studio`: on a laptop it serves the same sync bar. `desk` is a
+hidden alias for `canfar lab studio --profile laptop --install-dsh`: `--port`
+(default `desk_port` = 5080), `--dsh-version` (default `dsh_version`),
+`--no-install-dsh`, `--no-open` and `--doctor` map onto `studio`; `--dsh-port`
+is ignored (dsh runs on the next free port above `--port`).
 Design and protocol: [desk-sync.md](desk-sync.md).
-
-| Flag | What it does |
-|------|----------------|
-| `REPO` | Workspace directory (default: cwd) |
-| `--port N` | Cockpit port (default: `desk_port` = 5080; dsh itself stays on `--dsh-port` = 3080) |
-| `--dsh-version SPEC` | `pin\|alpha\|next\|latest\|newest\|<exact>` (default: `dsh_version` = `newest`) |
-| `--no-install-dsh` | Never npm-install dsh |
-| `--no-open` | Do not open the browser |
-| `--doctor` | Pre-flight workspace, dsh/npm, apps, mailbox, auth; `--json` prints the report |
-
-```bash
-canfar lab desk                    # newest dsh + dock, opens the browser
-canfar lab --json desk --doctor    # machine-readable pre-flight
-```
 
 The dock's Sync to CANFAR button publishes (commit + push, secret-scan gated) and
 drops a request in the shared mailbox; the session watcher answers with
