@@ -54,7 +54,8 @@ installs): parent workspace `AGENTS.md` (`~/src/AGENTS.md`).
 - Never `pip install --user` or install into `~/.local` / `$HOME/.local` (esp. CANFAR `/arc/home`).
 - Headless/batch: `export PYTHONNOUSERSITE=1` and `unset PYTHONPATH`.
 - On CANFAR: code under `$WORK` → `/scratch/src` (session-ephemeral). Prefer
-  `canfar lab sync` / `canfar lab clone <fork> --update` to refresh source; `save`/`resume` are deps only.
+  `canfar lab sync` / `canfar lab clone <fork> --update` to refresh source for jobs; `save`/`resume`
+  carry a session (code, branches, envs, chats, tabs) to the next session.
   See `docs/USAGE.md` → Getting code onto jobs; skill `canfar-lab-workflow`.
 - Session images: always `images.canfar.net/astroai/*` — **never** `skaha/*`.
 
@@ -65,7 +66,8 @@ Workers do not see another pod's `/scratch`. Pick a mode before jobs:
 
 1. **GitHub push → pull** (default): push fork `origin`, then
    `canfar lab sync` or `canfar lab clone <fork/repo> --update` (or `--ref <sha>`). Prints HEAD SHA.
-2. **`canfar lab save` / `resume`**: lockfiles / env only — **not** source.
+2. **`canfar lab save` / `resume`**: session snapshot (code, unpushed work, lockfiles,
+   chats, tabs) for *your next session*; other pods still need 1.
 3. **VOSpace tarball** under `vos:$USER/astroai/` (pack deps yourself; no CLI yet).
 4. **2 + 3** for reproducible headless (env snapshot + code blob).
 

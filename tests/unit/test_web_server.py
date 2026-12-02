@@ -165,10 +165,19 @@ def test_snapshot_round_trip_over_http(lab: server_mod.LabServer, tmp_path: Path
 
     shutil.rmtree(src / "proj")
     _, state, _ = _req(lab, "GET", "/api/state")
-    assert state["onboarding"]["steps"][-1]["action"]["op"] == "restore_snapshot"
+    first = state["onboarding"]["steps"][0]
+    assert first["id"] == "resume" and first["action"] == {
+        "label": "Resume",
+        "op": "resume",
+        "name": "web1",
+    }
+    assert state["snapshots"][0]["summary"]["projects"] == 1
     status, body, _ = _req(lab, "POST", "/api/snapshots/web1/restore", {})
     assert lab.runner.wait(lab.runner.get(body["job"]["id"]), timeout=30)
     assert (src / "proj" / "a.py").is_file()
+    _, state, _ = _req(lab, "GET", "/api/state")
+    assert state["resume"]["choice"] == "resumed"
+    assert state["onboarding"]["steps"][0]["status"] == "done"
     assert _req(lab, "POST", "/api/snapshots", {"name": "../x"})[0] == 400
     assert _req(lab, "DELETE", "/api/snapshots/web1")[1]["ok"]
 
@@ -209,9 +218,103 @@ def test_startup_job_respects_restore_setting_and_persistent_dirs(
         server_mod.startup_job(restore_code=True)(None)  # type: ignore[arg-type]
     assert restored == []
     workspace.set_options(restore_at_start="latest")
-    restored = _startup_mocks(monkeypatch, ephemeral=False)  # code on /arc: nothing to restore
+    restored = _startup_mocks(monkeypatch, ephemeral=False)  # code on /arc: chats and tabs
+    server_mod.startup_job(restore_code=True)(None)  # type: ignore[arg-type]
+    assert restored == ["last"]
+
+
+def test_startup_job_leaves_a_busy_scratch_folder_and_a_made_choice(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from canfar_lab.session import snapshot_parts
+
+    restored = _startup_mocks(monkeypatch)
+    monkeypatch.setattr(
+        server_mod,
+        "code_state",
+        lambda **_: {"src": "/s", "entries": ["proj"], "repos": [], "ephemeral": True},
+    )
     server_mod.startup_job(restore_code=True)(None)  # type: ignore[arg-type]
     assert restored == []
+    restored = _startup_mocks(monkeypatch)
+    snapshot_parts.mark_resume("fresh")
+    server_mod.startup_job(restore_code=True)(None)  # type: ignore[arg-type]
+    assert restored == []
+
+
+def test_startup_job_prints_env_commands(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from canfar_lab.session import snapshots
+
+    _startup_mocks(monkeypatch)
+    monkeypatch.setattr(
+        snapshots,
+        "restore",
+        lambda name, **_: {
+            "ok": True,
+            "envs": [{"path": "proj", "command": "pixi install", "ready": False}],
+        },
+    )
+    server_mod.startup_job(restore_code=True)(None)  # type: ignore[arg-type]
+    assert "`pixi install`" in capsys.readouterr().out
+
+
+def test_session_tabs_api(lab: server_mod.LabServer) -> None:
+    status, body, _ = _req(lab, "GET", "/api/session/tabs")
+    assert status == 200 and body["tabs"] == [] and body["source"] is None
+    tabs = {
+        "tabs": [{"id": "jupyter", "files": ["proj/a.ipynb"]}, {"id": "vscode", "files": []}],
+        "active": "jupyter",
+        "jupyter_workspace": "default",
+    }
+    assert _req(lab, "POST", "/api/session/tabs", tabs, write_header=False)[0] == 403
+    assert _req(lab, "POST", "/api/session/tabs", tabs, token=None)[0] == 401
+    status, body, _ = _req(lab, "POST", "/api/session/tabs", tabs)
+    assert status == 200 and body["source"] == "live" and body["updated_at"]
+    _, body, _ = _req(lab, "GET", "/api/session/tabs")
+    assert body["tabs"] == tabs["tabs"] and body["active"] == "jupyter"
+    assert body["jupyter_workspace"] == "default"
+    status, body, _ = _req(lab, "POST", "/api/session/tabs", {"tabs": [{"id": "Bad id"}]})
+    assert status == 400 and "id" in body["error"]
+
+
+def test_session_resume_and_fresh(lab: server_mod.LabServer, tmp_path: Path) -> None:
+    import shutil
+
+    if not (shutil.which("tar") and shutil.which("zstd")):
+        pytest.skip("needs tar and zstd")
+    status, body, _ = _req(lab, "POST", "/api/session/resume", {})
+    assert status == 400 and "No snapshots" in body["error"]
+    assert _req(lab, "POST", "/api/session/resume", {"name": 3})[0] == 400
+    src = tmp_path / "scratch" / "src"
+    (src / "proj").mkdir()
+    (src / "proj" / "a.py").write_text("x = 1\n", encoding="utf-8")
+    _req(lab, "POST", "/api/session/tabs", {"tabs": [{"id": "chat"}], "active": "chat"})
+    _, body, _ = _req(lab, "POST", "/api/snapshots", {"name": "s1"})
+    assert lab.runner.wait(lab.runner.get(body["job"]["id"]), timeout=30)
+    shutil.rmtree(src / "proj")
+    status, body, _ = _req(lab, "POST", "/api/session/resume", {})  # newest
+    assert status == 202 and body["job"]["label"] == "Resume s1"
+    job = lab.runner.get(body["job"]["id"])
+    assert lab.runner.wait(job, timeout=30) and job.state == "ok"
+    assert (src / "proj" / "a.py").is_file()
+    assert job.to_dict()["result"]["tabs"]["source"] == "snapshot:s1"
+    _, tabs, _ = _req(lab, "GET", "/api/session/tabs")
+    assert tabs["source"] == "snapshot:s1" and tabs["active"] == "chat"
+
+    status, body, _ = _req(lab, "POST", "/api/session/fresh")
+    assert status == 200 and body["choice"] == "fresh"
+    _, state, _ = _req(lab, "GET", "/api/state")
+    assert all(s["id"] != "resume" for s in state["onboarding"]["steps"])
+
+
+def test_snapshot_dir_option(lab: server_mod.LabServer, tmp_path: Path) -> None:
+    target = tmp_path / "projects" / "g" / "snaps"
+    status, body, _ = _req(lab, "POST", "/api/workspace/options", {"snapshot_dir": str(target)})
+    assert status == 200 and body["snapshot_dir"] == str(target)
+    status, body, _ = _req(lab, "POST", "/api/workspace/options", {"reset_snapshot_dir": True})
+    assert status == 200 and body["snapshot_dir"] is None
 
 
 def test_refuses_non_loopback_bind() -> None:

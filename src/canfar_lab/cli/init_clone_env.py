@@ -8,11 +8,10 @@ from typing import Annotated
 import typer
 
 from canfar_lab import ui
-from canfar_lab.cli.context import get_opts, merge_opts
+from canfar_lab.cli.context import get_opts
 from canfar_lab.config.settings import get_settings
 from canfar_lab.core.git import git_init_and_commit
 from canfar_lab.core.paths import resolve_paths
-from canfar_lab.core.project import format_dir_size, require_project, save_env, save_rows
 from canfar_lab.core.session_common import ensure_writable_dir
 from canfar_lab.errors import LabError
 from canfar_lab.utils.subprocess import run_capture
@@ -56,14 +55,6 @@ def resolve_clone_spec(spec: str) -> str:
         f"No GitHub repo {spec!r} under {' or '.join(tried)}",
         hint="Pass owner/name, or `gh auth login` so your user is tried first.",
     )
-
-
-def _print_save_list(*, json_output: bool, root: Path) -> None:
-    rows = save_rows(root)
-    if json_output:
-        ui.print_json(rows)
-    else:
-        ui.env_list_table(rows)
 
 
 def _src_dir(path: Path) -> Path:
@@ -354,172 +345,3 @@ def register(app: typer.Typer) -> None:
             ui.print_ok(f"Ready: `cd {dest}` @ {sha} ({repo})")
         if failed:
             raise typer.Exit(1)
-
-    @app.command()
-    def save(
-        ctx: typer.Context,
-        name: Annotated[str | None, typer.Argument()] = None,
-        to: Annotated[
-            Path | None,
-            typer.Option("--to", help="Directory to write this snapshot."),
-        ] = None,
-        from_path: Annotated[
-            Path | None,
-            typer.Option("--from", help="With --list, directory to scan for snapshots."),
-        ] = None,
-        full: Annotated[
-            bool, typer.Option("--full", help="Pack .pixi / .venv into the snapshot.")
-        ] = False,
-        list_flag: Annotated[
-            bool,
-            typer.Option("--list", "-l", help="List saved environments."),
-        ] = False,
-        json_output: Annotated[
-            bool, typer.Option("--json", help="Machine-readable output.")
-        ] = False,
-    ) -> None:
-        """Save the project environment (lockfiles, not code), or list snapshots.
-
-        Examples:
-            canfar lab save
-            canfar lab save mylab --full
-            canfar lab save mylab --to /arc/projects/group/env-saves/mylab
-            canfar lab save --list
-            canfar lab save --list --json
-            canfar lab save --list --from /arc/projects/group/env-saves
-        """
-        opts = merge_opts(ctx, json_output=json_output)
-        paths = resolve_paths()
-        if list_flag:
-            if name or to or full:
-                ui.print_error("--list cannot be combined with NAME, --to, or --full")
-                raise typer.Exit(1)
-            _print_save_list(json_output=opts.json, root=from_path or paths.save_dir)
-            return
-        if from_path is not None:
-            ui.print_error("--from is only valid with --list (use --to to choose where to write)")
-            raise typer.Exit(1)
-        cwd = Path.cwd()
-        save_name = name or cwd.name
-        save_dir = to or paths.save_dir / save_name
-        try:
-            kind = require_project(cwd)
-            if opts.dry_run:
-                if opts.json:
-                    ui.print_json(
-                        {
-                            "dry_run": True,
-                            "name": save_name,
-                            "path": str(save_dir),
-                            "kind": kind.value,
-                            "full": full,
-                        }
-                    )
-                else:
-                    ui.print_ok(f"dry-run: would save '{save_name}' -> {save_dir} ({kind.value})")
-                return
-            save_env(save_name, save_dir, cwd, full=full)
-            payload = {
-                "name": save_name,
-                "path": str(save_dir),
-                "kind": kind.value,
-                "full": full,
-            }
-        except (LabError, OSError) as exc:
-            ui.print_error(str(exc))
-            raise typer.Exit(1) from exc
-        if opts.json:
-            ui.print_json(payload)
-        else:
-            ui.print_ok(f"Saved '{save_name}' -> {save_dir} ({format_dir_size(save_dir)})")
-
-    @app.command()
-    def resume(
-        ctx: typer.Context,
-        name: Annotated[str, typer.Argument(help="Snapshot name.")],
-        to: Annotated[
-            Path | None,
-            typer.Option("--to", help="Directory to restore into (default: $SRCDIR/NAME)."),
-        ] = None,
-        from_path: Annotated[
-            Path | None,
-            typer.Option("--from", help="Snapshot directory, or a parent of named snapshots."),
-        ] = None,
-        yes: Annotated[
-            bool,
-            typer.Option(
-                "--yes",
-                "-y",
-                help="Restore into a non-empty target (a git checkout keeps its code).",
-            ),
-        ] = False,
-        json_output: Annotated[
-            bool, typer.Option("--json", help="Machine-readable output.")
-        ] = False,
-    ) -> None:
-        """Restore a saved environment.
-
-        Examples:
-            canfar lab resume mylab
-            canfar lab resume mylab --yes
-            canfar lab resume mylab --from /arc/projects/group/env-saves
-            canfar lab resume mylab --to $SRCDIR/mylab --from /arc/projects/group/env-saves/mylab
-        """
-        from canfar_lab.core.project import (
-            resolve_save_dir,
-            restore_env,
-            restore_env_replacing,
-        )
-
-        opts = merge_opts(ctx, yes=yes, json_output=json_output)
-        paths = resolve_paths()
-        dest = to or paths.work_dir / name
-        nonempty = dest.is_dir() and any(dest.iterdir())
-        # A save holds env files only, never source. In a git checkout, restore
-        # those files in place and keep the code.
-        checkout = (dest / ".git").exists()
-        if dest.exists() and dest.is_file():
-            ui.print_error(f"Target exists and is a file: {dest}")
-            raise typer.Exit(1)
-        if nonempty:
-            if checkout:
-                ui.print_warn(f"{dest} is a git checkout: code kept, env files replaced.")
-            else:
-                ui.print_warn(f"Target exists and is not empty: {dest}")
-            if not opts.yes and not opts.dry_run:
-                ui.print_hint("  Use --yes to continue, or pass a different --to.")
-                raise typer.Exit(1)
-        try:
-            save_dir = resolve_save_dir(name, paths.save_dir, from_path)
-            if opts.dry_run:
-                if opts.json:
-                    ui.print_json(
-                        {
-                            "dry_run": True,
-                            "name": name,
-                            "from": str(save_dir),
-                            "path": str(dest),
-                            "replace": nonempty and not checkout,
-                            "in_place": nonempty and checkout,
-                        }
-                    )
-                else:
-                    ui.print_ok(f"dry-run: would restore '{name}' -> {dest}")
-                    if nonempty and checkout:
-                        ui.print_hint(f"  would replace env files in {dest} (code kept)")
-                    elif nonempty:
-                        ui.print_hint(f"  would replace {dest}")
-                return
-            with ui.progress_task("Restoring environment...", quiet=opts.quiet):
-                if nonempty and not checkout:
-                    restore_env_replacing(save_dir, dest)
-                else:
-                    restore_env(save_dir, dest)
-        except (LabError, OSError) as exc:
-            ui.print_error(str(exc))
-            raise typer.Exit(1) from exc
-        if opts.json:
-            ui.print_json({"name": name, "from": str(save_dir), "path": str(dest)})
-        else:
-            ui.print_ok(f"Restored in {dest}")
-            ui.print_hint(f"  `cd {dest}`")

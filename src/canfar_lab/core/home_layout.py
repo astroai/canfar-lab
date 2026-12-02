@@ -96,6 +96,18 @@ AGENT_RUNTIME_DIRS: tuple[str, ...] = (
     *OPENCLAW_RUNTIME_DIRS,
 )
 
+#: The conversation stores inside the relocated trees, per agent: what a
+#: session snapshot keeps so ``claude --resume``, ``codex resume`` and friends
+#: find last session's chats. Caches, binaries and logs are left out.
+AGENT_CHAT_DIRS: dict[str, tuple[str, ...]] = {
+    "claude": (".claude/projects", ".claude/todos", ".claude/plans"),
+    "cursor": (".cursor/chats",),
+    "codex": (".codex/sessions", ".codex/sqlite"),
+    "pi": (".pi/agent/sessions",),
+    "omp": (".omp/agent",),
+    "openclaw": (".openclaw/agents",),
+}
+
 #: Always relocate even when larger than :data:`MIGRATE_LIMIT_MB`.
 AGENT_RUNTIME_FORCE_DIRS: frozenset[str] = frozenset(
     (

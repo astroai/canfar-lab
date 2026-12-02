@@ -1,7 +1,9 @@
-"""canfar_lab.session.snapshots: $SCRATCH/src + dsh state to /arc and back."""
+"""canfar_lab.session.snapshots: a session's work to /arc and back."""
 
 from __future__ import annotations
 
+import json
+import os
 import shutil
 import subprocess
 from pathlib import Path
@@ -9,7 +11,8 @@ from pathlib import Path
 import pytest
 
 from canfar_lab.errors import LabError
-from canfar_lab.session import snapshots
+from canfar_lab.session import snapshot_parts as parts
+from canfar_lab.session import snapshots, workspace
 
 pytestmark = pytest.mark.skipif(
     not (shutil.which("tar") and shutil.which("zstd") and shutil.which("git")),
@@ -24,18 +27,37 @@ def scratch(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     monkeypatch.setenv("SCRATCH", str(scratch))
     monkeypatch.setenv("USER", "tester")
     monkeypatch.setenv("CANFAR_LAB_SNAPSHOT_DIR", str(tmp_path / "arc" / "snapshots"))
+    monkeypatch.setenv("HOSTNAME", "session-a")
     return scratch
+
+
+GIT = ["-c", "user.email=t@t", "-c", "user.name=t"]
+
+
+def _git(path: Path, *args: str) -> str:
+    return subprocess.run(
+        ["git", "-C", str(path), *GIT, *args], check=True, capture_output=True, text=True
+    ).stdout.strip()
 
 
 def _repo(path: Path) -> None:
     path.mkdir(parents=True)
-    git = ["git", "-C", str(path), "-c", "user.email=t@t", "-c", "user.name=t"]
-    subprocess.run([*git, "init", "-q", "-b", "main"], check=True)
+    _git(path, "init", "-q", "-b", "main")
     (path / "pixi.toml").write_text("[workspace]\n", encoding="utf-8")
     (path / "pixi.lock").write_text("lock\n", encoding="utf-8")
     (path / ".gitignore").write_text(".pixi/\n", encoding="utf-8")
-    subprocess.run([*git, "add", "."], check=True)
-    subprocess.run([*git, "commit", "-qm", "init"], check=True)
+    _git(path, "add", ".")
+    _git(path, "commit", "-qm", "init")
+
+
+def _dsh_state(scratch: Path) -> Path:
+    state = snapshots.dsh_state_dir(scratch)
+    assert state is not None
+    (state / "sessions").mkdir(parents=True)
+    (state / "sessions" / "a.jsonl").write_text("{}\n", encoding="utf-8")
+    (state / "pnpm-store").mkdir()
+    (state / "pnpm-store" / "big").write_text("x" * 100, encoding="utf-8")
+    return state
 
 
 def test_save_and_restore_round_trip(scratch: Path) -> None:
@@ -44,20 +66,25 @@ def test_save_and_restore_round_trip(scratch: Path) -> None:
     (repo / "wip.py").write_text("print('uncommitted')\n", encoding="utf-8")
     (repo / ".pixi" / "envs").mkdir(parents=True)
     (repo / ".pixi" / "envs" / "big").write_text("x" * 1000, encoding="utf-8")
-    state = snapshots.dsh_state_dir(scratch)
-    state.mkdir(parents=True)
-    (state / "sessions.db").write_text("dsh\n", encoding="utf-8")
+    state = _dsh_state(scratch)
 
     saved = snapshots.save("s1")
-    assert saved["ok"] and saved["dsh_state"] == str(state)
-    assert saved["repos"] == [
+    assert saved["ok"] and saved["dsh_state"] == str(state) and saved["code_mode"] == "tar"
+    assert saved["dsh"]["conversations"] == 1
+    repo_row = saved["repos"][0]
+    assert {k: repo_row[k] for k in ("path", "branch", "dirty", "ahead")} == {
+        "path": "proj",
+        "branch": "main",
+        "dirty": 1,
+        "ahead": None,
+    }
+    assert saved["envs"] == [
         {
             "path": "proj",
-            "branch": "main",
-            "head": saved["repos"][0]["head"],
-            "remote": "",
-            "dirty": 1,
-            "ahead": None,
+            "kind": "pixi",
+            "command": "pixi install",
+            "files": ["pixi.lock", "pixi.toml"],
+            "auto": True,
         }
     ]
     assert [r["name"] for r in snapshots.list_snapshots()] == ["s1"]
@@ -71,8 +98,11 @@ def test_save_and_restore_round_trip(scratch: Path) -> None:
     assert (scratch / "src" / "proj" / "pixi.lock").is_file()
     assert not (scratch / "src" / "proj" / ".pixi").exists()
     assert (scratch / "src" / "proj" / ".git").is_dir()
-    assert (state / "sessions.db").read_text() == "dsh\n"
+    assert (state / "sessions" / "a.jsonl").read_text() == "{}\n"
+    assert not (state / "pnpm-store").exists()  # caches never travel
     assert result["dsh"]["restored"] and not result["dsh"]["restart_required"]
+    assert result["envs"][0]["command"] == "pixi install" and not result["envs"][0]["ready"]
+    assert parts.resume_choice()["name"] == "s1"
 
 
 def test_include_envs_keeps_pixi(scratch: Path) -> None:
@@ -100,24 +130,23 @@ def test_restore_skips_existing_unless_overwrite(scratch: Path) -> None:
     assert (Path(result["replaced_dir"]) / "a" / "f").read_text() == "live"
 
 
-def test_live_dsh_state_kept_without_overwrite(scratch: Path) -> None:
-    state = snapshots.dsh_state_dir(scratch)
-    state.mkdir(parents=True)
-    (state / "db").write_text("old", encoding="utf-8")
+def test_live_dsh_history_is_merged_never_overwritten(scratch: Path) -> None:
+    state = _dsh_state(scratch)
     snapshots.save("s")
-    (state / "db").write_text("live", encoding="utf-8")
+    (state / "sessions" / "a.jsonl").write_text("live\n", encoding="utf-8")
+    (state / "sessions" / "b.jsonl").write_text("new\n", encoding="utf-8")
+    shutil.rmtree(state / "sessions")
+    (state / "sessions").mkdir()
+    (state / "sessions" / "a.jsonl").write_text("live\n", encoding="utf-8")
 
-    assert not snapshots.restore("s")["dsh"]["restored"]
-    assert (state / "db").read_text() == "live"
-
-    # Replacing code never touches the live assistant history.
-    assert not snapshots.restore("s", overwrite=True)["dsh"]["restored"]
-    assert (state / "db").read_text() == "live"
+    dsh = snapshots.restore("s")["dsh"]
+    assert dsh["restored"] and dsh["restart_required"]
+    assert (state / "sessions" / "a.jsonl").read_text() == "live\n"
 
     dsh = snapshots.restore("s", replace_dsh=True)["dsh"]
     assert dsh["restored"] and dsh["restart_required"]
-    assert (state / "db").read_text() == "old"
-    assert (Path(dsh["previous"]) / "db").read_text() == "live"
+    assert (state / "sessions" / "a.jsonl").read_text() == "{}\n"
+    assert (Path(dsh["previous"]) / "sessions" / "a.jsonl").read_text() == "live\n"
 
 
 def test_save_refuses_existing_name_and_bad_names(scratch: Path) -> None:
@@ -131,12 +160,15 @@ def test_save_refuses_existing_name_and_bad_names(scratch: Path) -> None:
             snapshots.save(bad or "-")
     with pytest.raises(LabError, match="Invalid snapshot name"):
         snapshots.restore("../dup")
+    with pytest.raises(LabError, match="code must be"):
+        snapshots.save("x", code="zip")
 
 
 def test_nothing_to_save(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     empty = tmp_path / "s"
     empty.mkdir()
     monkeypatch.setenv("CANFAR_LAB_SNAPSHOT_DIR", str(tmp_path / "snaps"))
+    monkeypatch.setenv("CANFAR_LAB_SESSION_DIR", str(tmp_path / "session"))
     with pytest.raises(LabError, match="Nothing to save"):
         snapshots.save("n", scratch=empty)
 
@@ -148,6 +180,8 @@ def test_delete_and_missing(scratch: Path) -> None:
     assert snapshots.list_snapshots() == []
     with pytest.raises(LabError, match="not found"):
         snapshots.restore("gone")
+    with pytest.raises(LabError, match="not found"):
+        snapshots.delete("gone")
 
 
 def test_failed_save_leaves_no_snapshot(scratch: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -180,3 +214,313 @@ def test_snapshot_names_reject_trailing_newline() -> None:
         snapshots._check_name("friday\n")
     with pytest.raises(LabError):
         snapshots._check_name(3)  # type: ignore[arg-type]
+
+
+# --------------------------------------------------------------------------
+# Code on /arc: branches, bundle of unpushed commits, diff, untracked files
+# --------------------------------------------------------------------------
+
+
+def _remote_with_clone(tmp_path: Path, dest: Path) -> Path:
+    """A bare 'GitHub' remote and a clone of it at *dest* with one pushed commit."""
+    seed = tmp_path / "seed"
+    _repo(seed)
+    bare = tmp_path / "remote.git"
+    subprocess.run(["git", "clone", "-q", "--bare", str(seed), str(bare)], check=True)
+    subprocess.run(["git", "clone", "-q", str(bare), str(dest)], check=True)
+    return bare
+
+
+def test_refs_round_trip_with_bundle_diff_and_untracked(scratch: Path, tmp_path: Path) -> None:
+    code = tmp_path / "arc-code"
+    repo = code / "proj"
+    code.mkdir()
+    _remote_with_clone(tmp_path, repo)
+    _git(repo, "checkout", "-q", "-b", "feature")
+    (repo / "done.py").write_text("committed = 1\n", encoding="utf-8")
+    _git(repo, "add", "done.py")
+    _git(repo, "commit", "-qm", "unpushed work")
+    (repo / "pixi.toml").write_text("[workspace]\nname = 'edited'\n", encoding="utf-8")
+    (repo / "notes.txt").write_text("untracked\n", encoding="utf-8")
+    head = _git(repo, "rev-parse", "HEAD")
+
+    saved = snapshots.save("arc", src=code, include_dsh=False)
+    assert saved["code_mode"] == "refs" and saved["src_bytes"] == 0
+    row = saved["repos"][0]
+    assert row["branch"] == "feature" and row["unpushed"] == 1
+    snap = Path(saved["path"])
+    assert (snap / "repos" / row["bundle"]).is_file()
+    assert (snap / "repos" / row["diff"]).is_file()
+    assert (snap / "repos" / row["untracked"]).is_file()
+    assert (snap / "env" / "proj" / "pixi.toml").is_file()
+    assert not (snap / snapshots.SRC_ARCHIVE).exists()
+
+    # A new session somewhere else: the folder is gone.
+    target = tmp_path / "new-code"
+    result = snapshots.restore("arc", target=target)
+    out = result["repo_results"][0]
+    assert out["status"] == "cloned" and out["from"] == "remote" and out.get("diff_applied")
+    back = target / "proj"
+    assert _git(back, "branch", "--show-current") == "feature"
+    assert _git(back, "rev-parse", "HEAD") == head
+    assert (back / "done.py").is_file()
+    assert "edited" in (back / "pixi.toml").read_text()
+    assert (back / "notes.txt").read_text() == "untracked\n"
+
+    # A second resume keeps the folder it finds.
+    again = snapshots.restore("arc", target=target)
+    assert again["repo_results"][0]["status"] == "kept" and again["skipped"] == ["proj"]
+
+
+def test_refs_without_remote_clones_from_bundle(scratch: Path, tmp_path: Path) -> None:
+    code = tmp_path / "arc-code"
+    _repo(code / "local")
+    saved = snapshots.save("local", src=code, code="refs", include_dsh=False)
+    assert saved["repos"][0]["bundle"]
+    target = tmp_path / "t"
+    out = snapshots.restore("local", target=target)["repo_results"][0]
+    assert out["status"] == "cloned" and out["from"] == "snapshot"
+    assert _git(target / "local", "branch", "--show-current") == "main"
+
+
+def test_refs_reports_a_repo_it_cannot_bring_back(scratch: Path, tmp_path: Path) -> None:
+    code = tmp_path / "arc-code"
+    repo = code / "proj"
+    code.mkdir()
+    bare = _remote_with_clone(tmp_path, repo)
+    snapshots.save("r", src=code, include_dsh=False)
+    shutil.rmtree(bare)  # the remote went away and nothing was unpushed
+    out = snapshots.restore("r", target=tmp_path / "t")["repo_results"][0]
+    assert out["status"] == "failed" and out["error"]
+
+
+def test_diff_over_cap_is_left_out_with_a_note(tmp_path: Path) -> None:
+    repo = tmp_path / "r"
+    _repo(repo)
+    (repo / "pixi.lock").write_text("x" * 5000, encoding="utf-8")
+    (repo / "big.bin").write_text("y" * 5000, encoding="utf-8")
+    out = parts.save_repo_work(repo, "r", tmp_path / "out", cap=100)
+    assert "diff" not in out and "untracked" not in out
+    assert "over the" in out["note"]
+
+
+def test_tar_falls_back_to_refs_when_the_disk_is_full(
+    scratch: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _repo(scratch / "src" / "proj")
+    monkeypatch.setattr(snapshots, "_fits", lambda _root, _size: (False, 1024))
+    saved = snapshots.save("small", include_dsh=False)
+    assert saved["code_mode"] == "refs" and saved["warnings"]
+    assert "free" in saved["warnings"][0]
+
+
+# --------------------------------------------------------------------------
+# Agent chats, tabs, incremental saves
+# --------------------------------------------------------------------------
+
+
+def _chats(home: Path, scratch: Path) -> Path:
+    """~/.claude/projects as relocate_agent_runtime leaves it: a link to scratch."""
+    real = scratch / "data" / "_claude" / "projects"
+    (real / "proj").mkdir(parents=True)
+    (real / "proj" / "chat1.jsonl").write_text("{}\n", encoding="utf-8")
+    (home / ".claude").mkdir(parents=True)
+    (home / ".claude" / "projects").symlink_to(real, target_is_directory=True)
+    return real
+
+
+def test_agent_chats_round_trip_into_the_scratch_location(scratch: Path) -> None:
+    home = Path.home()
+    real = _chats(home, scratch)
+    saved = snapshots.save("c", include_dsh=False)
+    chat = saved["chats"][0]
+    assert chat["agent"] == "claude" and chat["conversations"] == 1
+    assert snapshots.summary(saved)["chats"] == 1
+
+    shutil.rmtree(scratch)
+    real.mkdir(parents=True)  # the next session's relocate made an empty dir
+    (real / "proj").mkdir()
+    (real / "proj" / "live.jsonl").write_text("live\n", encoding="utf-8")
+    out = snapshots.restore("c")
+    assert out["chats"] == [{"agent": "claude", "rel": ".claude/projects", "ok": True}]
+    assert (real / "proj" / "chat1.jsonl").is_file()
+    assert (real / "proj" / "live.jsonl").read_text() == "live\n"
+
+
+def test_chat_cap_leaves_big_stores_out(scratch: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _chats(Path.home(), scratch)
+    monkeypatch.setenv("CANFAR_LAB_SNAPSHOT_CHATS_MB", "0")
+    (scratch / "src" / "p").mkdir()
+    saved = snapshots.save("capped", include_dsh=False)
+    assert "over the chat limit" in saved["chats"][0]["skipped"]
+    assert not (Path(saved["path"]) / "chats").exists()
+
+
+def test_no_chats_option(scratch: Path) -> None:
+    _chats(Path.home(), scratch)
+    (scratch / "src" / "p").mkdir()
+    assert snapshots.save("n", include_chats=False)["chats"] == []
+
+
+def test_tabs_travel_with_the_snapshot(scratch: Path) -> None:
+    (scratch / "src" / "p").mkdir()
+    parts.write_tabs(
+        parts.validate_tabs(
+            {
+                "tabs": [{"id": "jupyter", "files": ["p/a.ipynb"]}, {"id": "chat"}],
+                "active": "jupyter",
+                "jupyter_workspace": "default",
+            }
+        )
+    )
+    saved = snapshots.save("t", include_dsh=False)
+    assert saved["tabs"] == 2
+    (parts.session_dir() / parts.TABS_FILE).unlink()
+    tabs = snapshots.restore("t")["tabs"]
+    assert tabs["source"] == "snapshot:t" and tabs["active"] == "jupyter"
+    assert parts.read_tabs()["tabs"][0] == {"id": "jupyter", "files": ["p/a.ipynb"]}
+
+
+def test_validate_tabs_rejects_bad_input() -> None:
+    for bad in (
+        {"tabs": "x"},
+        {"tabs": [{"id": "Bad Id"}]},
+        {"tabs": [{"id": "a", "files": [1]}]},
+        {"tabs": [{"id": "a"}], "active": "b"},
+        {"tabs": [], "jupyter_workspace": 3},
+        {"tabs": [{"id": f"t{i}"} for i in range(40)]},
+        {"tabs": ["a"]},
+    ):
+        with pytest.raises(LabError):
+            parts.validate_tabs(bad)
+
+
+def test_unchanged_parts_are_hard_linked_from_the_previous_save(scratch: Path) -> None:
+    (scratch / "src" / "p").mkdir()
+    (scratch / "src" / "p" / "a.py").write_text("a\n", encoding="utf-8")
+    _chats(Path.home(), scratch)
+    first = snapshots.save("one", include_dsh=False)
+    assert first["reused"] == []
+    second = snapshots.save("two", include_dsh=False)
+    assert set(second["reused"]) == {"code", ".claude/projects"}
+    a = Path(first["path"]) / snapshots.SRC_ARCHIVE
+    b = Path(second["path"]) / snapshots.SRC_ARCHIVE
+    assert os.stat(a).st_ino == os.stat(b).st_ino
+    snapshots.delete("one")
+    assert snapshots.restore("two")["ok"]  # the link outlives the first snapshot
+
+
+def test_state_fingerprint_follows_chats(scratch: Path) -> None:
+    (scratch / "src" / "p").mkdir()
+    before = snapshots.state_fingerprint()
+    real = _chats(Path.home(), scratch)
+    after = snapshots.state_fingerprint()
+    assert before != after
+    (real / "proj" / "chat2.jsonl").write_text("{}\n", encoding="utf-8")
+    assert snapshots.state_fingerprint() != after
+
+
+# --------------------------------------------------------------------------
+# Where things are
+# --------------------------------------------------------------------------
+
+
+def test_dsh_state_dir_follows_the_studio_layer(tmp_path: Path) -> None:
+    """The Chat history is where the profile layer told dsh, not $ASTROAI_STUDIO_STATE."""
+    from canfar_lab.studio_paths import PROFILE_PATCH_FILENAME, profile_dir
+
+    home = Path.home()
+    layer = profile_dir(home) / PROFILE_PATCH_FILENAME
+    layer.parent.mkdir(parents=True)
+    root = tmp_path / "scratch" / ".studio-me"
+    layer.write_text(
+        f"- id: other\n  config: {{}}\n- id: session-persistence-jsonl\n"
+        f"  config:\n    root: '{root}/sessions'\n",
+        encoding="utf-8",
+    )
+    os.environ["ASTROAI_STUDIO_STATE"] = str(tmp_path / ".dsh-me")
+    try:
+        assert snapshots.dsh_state_dir(None) == root
+    finally:
+        del os.environ["ASTROAI_STUDIO_STATE"]
+    layer.write_text("not: [a list\n", encoding="utf-8")
+    assert snapshots.dsh_state_dir(None) is None
+    assert snapshots.dsh_state_dir(tmp_path).name.startswith(".studio-")
+
+
+def test_snapshot_dir_setting(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("CANFAR_LAB_SNAPSHOT_DIR", raising=False)
+    monkeypatch.delenv("SCRATCH", raising=False)
+    assert snapshots.snapshot_root() == Path.home() / ".canfar" / "lab" / "snapshots"
+    group = tmp_path / "projects" / "group" / "snaps"
+    out = workspace.set_options(snapshot_dir=str(group))
+    assert out["snapshot_path"] == str(group) and snapshots.snapshot_root() == group
+    workspace.set_options(reset_snapshot_dir=True)
+    assert snapshots.snapshot_root() == Path.home() / ".canfar" / "lab" / "snapshots"
+    monkeypatch.setenv("CANFAR_LAB_SNAPSHOT_DIR", str(tmp_path / "env"))
+    assert snapshots.snapshot_root() == tmp_path / "env"
+
+
+def test_snapshot_dir_refuses_scratch(scratch: Path) -> None:
+    with pytest.raises(LabError, match="wiped"):
+        workspace.set_options(snapshot_dir=str(scratch / "snaps"))
+
+
+def test_old_saves_are_not_listed_as_snapshots(tmp_path: Path) -> None:
+    root = tmp_path / "mixed"
+    (root / "old").mkdir(parents=True)
+    (root / "old" / "manifest.json").write_text(
+        json.dumps({"name": "old", "kind": "pixi", "saved_at": "t"}), encoding="utf-8"
+    )
+    (root / "junk").mkdir()
+    (root / "junk" / "manifest.json").write_text("[]", encoding="utf-8")
+    assert snapshots.list_snapshots(root) == []
+    assert not snapshots.is_snapshot(root / "old")
+
+
+def test_env_info_kinds(tmp_path: Path) -> None:
+    def info(*files: str, pyproject: str = "") -> dict | None:
+        d = tmp_path / str(len(list(tmp_path.iterdir())))
+        d.mkdir()
+        for f in files:
+            (d / f).write_text(pyproject if f == "pyproject.toml" else "", encoding="utf-8")
+        return parts.env_info(d)
+
+    assert info("pyproject.toml", pyproject="[tool.pixi.workspace]\n")["kind"] == "pixi"
+    assert info("pyproject.toml", "uv.lock")["command"] == "uv sync"
+    assert info("environment.yml")["auto"] is False
+    assert info("requirements-dev.txt")["command"] == "pip install -r requirements-dev.txt"
+    assert info("README.md") is None
+
+
+def test_install_env_never_raises(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    manual = parts.install_env(tmp_path, {"command": "conda env update", "auto": False})
+    assert not manual["ok"] and manual["error"] == "run it by hand"
+    monkeypatch.setattr(parts.shutil, "which", lambda _n: None)
+    missing = parts.install_env(tmp_path, {"command": "pixi install", "auto": True})
+    assert missing["error"] == "pixi not found"
+    monkeypatch.setattr(parts.shutil, "which", lambda _n: "/bin/false")
+
+    class _Proc:
+        returncode = 1
+        stdout = ""
+        stderr = "solve failed"
+
+    monkeypatch.setattr(parts.subprocess, "run", lambda *a, **k: _Proc())
+    failed = parts.install_env(tmp_path, {"command": "pixi install", "auto": True})
+    assert not failed["ok"] and failed["error"] == "solve failed"
+
+
+def test_restore_installs_envs_when_asked(scratch: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _repo(scratch / "src" / "proj")
+    snapshots.save("e", include_dsh=False)
+    shutil.rmtree(scratch / "src" / "proj")
+    calls: list[Path] = []
+
+    def _install(project: Path, info: dict) -> dict:
+        calls.append(project)
+        return {"command": info["command"], "ok": True}
+
+    monkeypatch.setattr(parts, "install_env", _install)
+    out = snapshots.restore("e", install_envs=True)
+    assert calls == [scratch / "src" / "proj"] and out["envs"][0]["ready"]

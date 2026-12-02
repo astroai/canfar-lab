@@ -125,6 +125,10 @@ check_flag_in_help "save" "--to" save
 check_flag_in_help "save" "--from" save
 check_flag_in_help "resume" "--from" resume
 check_flag_in_help "resume" "--to" resume
+check_flag_in_help "save" "--env-only" save
+check_flag_in_help "resume" "--last" resume
+check_flag_in_help "resume" "--list" resume
+check_flag_in_help "resume" "--install" resume
 check_flag_in_help "status" "--json" status
 check_flag_in_help "status" "--verbose" status
 check_flag_in_help "status" "--all" status
@@ -192,6 +196,7 @@ check_invocation "status json global" --json status
 check_invocation "clean dry-run" clean --dry-run
 check_invocation "save list" save --list
 check_invocation "save list json" save --list --json
+check_invocation "resume list" resume --list
 check_invocation "config show" config show
 check_invocation "config path" config path
 check_invocation "env export" env export

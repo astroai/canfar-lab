@@ -262,7 +262,10 @@ def list_saves(save_root: Path) -> list[tuple[Path, EnvManifest]]:
     for entry in sorted(save_root.iterdir()):
         manifest_path = entry / "manifest.json"
         if entry.is_dir() and manifest_path.is_file():
-            results.append((entry, read_manifest(manifest_path)))
+            try:
+                results.append((entry, read_manifest(manifest_path)))
+            except ValueError:  # a session snapshot (or a damaged save): not ours
+                continue
     return results
 
 

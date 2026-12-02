@@ -1,14 +1,16 @@
-"""Automatic snapshots of a code directory that lives on ``$SCRATCH``.
+"""Automatic session snapshots (code, chats, tabs) to ``/arc``.
 
 Runs inside ``canfar lab web`` (the one long-lived process in the session):
 
 * every minute, :meth:`AutoSaver.tick` starts a snapshot job when automatic
-  saves are on, the code dir is on scratch and has projects, the interval has
+  saves are on, the interval has
   passed since the last save (manual or automatic), no other job is running,
-  and something changed since the newest snapshot (cheap fingerprint);
+  and something changed since the newest snapshot (cheap fingerprint of
+  code, chats and tabs);
 * at shutdown, :meth:`AutoSaver.final` waits briefly for a running job, then
   takes one last snapshot if anything changed. Kubernetes gives a pod ~30 s
-  after SIGTERM, so this is best effort and bounded by *budget*.
+  after SIGTERM, so this is best effort and bounded by *budget*. Unchanged
+  parts are hard-linked from the previous save, so this one is usually quick.
 
 Old automatic snapshots beyond ``keep`` are pruned; manual ones never are.
 """
@@ -19,9 +21,14 @@ import threading
 import time
 from typing import Any
 
+from canfar_lab.errors import LabError
 from canfar_lab.web.jobs import Busy, Job, JobRunner
 
 TICK_SEC = 60.0
+
+
+def _say(line: str) -> None:
+    print(line, flush=True)
 
 
 class AutoSaver:
@@ -37,23 +44,22 @@ class AutoSaver:
 
     @staticmethod
     def _context() -> tuple[Any, Any] | None:
-        """(settings, code dir) when automatic saves apply to this session, else None."""
+        """(settings, code dir) when automatic saves are on, else None.
+
+        Code on ``/arc`` is saved too (as branches and unpushed work, not a
+        copy): the chats and tabs that go with it live on ``$SCRATCH``.
+        """
         from canfar_lab.session import workspace
 
         settings = workspace.load()
         if not settings.autosave.enabled:
             return None
-        src = workspace.code_dir()
-        if not workspace.is_ephemeral(src) or not src.is_dir():
-            return None
-        if not any(not p.name.startswith(".") for p in src.iterdir()):
-            return None
-        return settings, src
+        return settings, workspace.code_dir()
 
     def changed(self, src: Any) -> bool:
         from canfar_lab.session import snapshots
 
-        return snapshots.fingerprint(src) != snapshots.latest_fingerprint()
+        return snapshots.state_fingerprint(src) != snapshots.latest_fingerprint()
 
     def due(self, now: float | None = None) -> bool:
         ctx = self._context()
@@ -84,11 +90,17 @@ class AutoSaver:
         from canfar_lab.session import snapshots, workspace
 
         keep = workspace.load().autosave.keep
-        result = snapshots.save(auto=True, include_dsh=True, timeout=timeout)
+        try:
+            result = snapshots.save(auto=True, include_dsh=True, timeout=timeout, log=_say)
+        except LabError as exc:
+            if exc.message.startswith("Nothing to save"):
+                self.last_save = time.time()
+                return {"ok": True, "skipped": exc.message}
+            raise
         result["pruned"] = snapshots.prune_auto(keep)
-        print(f"Saved “{result['name']}” to /arc.", flush=True)
+        _say(f"Saved “{result['name']}” to {snapshots.snapshot_root()}.")
         if result["pruned"]:
-            print(f"Removed older automatic saves: {', '.join(result['pruned'])}", flush=True)
+            _say(f"Removed older automatic saves: {', '.join(result['pruned'])}")
         self.last_save = time.time()
         self.last_result = result
         return result
@@ -123,7 +135,8 @@ class AutoSaver:
             left = deadline - time.monotonic()
             if left < 2:
                 return None
-            return self._save(timeout=left)
+            result = self._save(timeout=left)
+            return None if result.get("skipped") else result
         except Exception as exc:  # noqa: BLE001 — shutdown must still finish
             self.last_error = f"{type(exc).__name__}: {exc}"
             return None

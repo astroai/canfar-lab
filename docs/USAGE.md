@@ -90,9 +90,9 @@ explicit propagation mode before `canfar lab run` / headless jobs:
 | Mode | What moves | When to use | How |
 |------|------------|-------------|-----|
 | **1. GitHub push → pull** | Source only (deps via pixi/uv on install) | Default for WIP on your fork | Push to `origin` (sfabbro fork). On the job/session: `canfar lab clone <fork/repo> --update` (ff-only to latest origin tip) or `--ref <branch\|sha>` to pin. Print SHA is the receipt. |
-| **2. `canfar lab save` / `resume`** | **Lockfiles (+ optional `.pixi`/`.venv` with `--full`)** — **not** your `.py` tree | Warm envs across sessions | `canfar lab save mylab [--full]`; next session `canfar lab resume mylab` then still need mode 1 (or shared `/arc`) for source. |
+| **2. `canfar lab save` / `resume`** | Your **session**: code (with uncommitted work), branches, lockfiles, agent chats, open tabs | Pick up where you left off in your next session | `canfar lab save`; next session `canfar lab resume`. Not for other pods: jobs still need mode 1 (see [Pick up where you left off](#pick-up-where-you-left-off)). |
 | **3. VOSpace tarball** | Source **and** usually need deps inside or a matching save | Share a frozen tree without git, or headless cold start | Pack under `vos:$USER/astroai/<name>.tar.zst` (or `arc:`), unpack into `$WORK` on the worker. You own the layout; CLI does not auto-pack yet. |
-| **4. Save + VOSpace (2+3)** | Env snapshot + code tarball | Reproducible headless: same env + same source blob | `canfar lab save mylab --full` to home/project; upload code tarball to `vos:$USER/astroai/`; job restores both into `$WORK`. |
+| **4. Env save + VOSpace (2+3)** | Lockfiles + code tarball | Reproducible headless: same env + same source blob | `canfar lab save mylab --env-only --full` to home/project; upload code tarball to `vos:$USER/astroai/`; job restores both into `$WORK`. |
 
 **Same-session Ray jobs:** `canfar lab run train.py` packages the script's
 directory as Ray `working_dir` (local tree). Still push/save before the
@@ -107,7 +107,7 @@ science runs.
 # Interactive session
 cd "$WORK/torchsky"          # → /scratch/src/torchsky on CANFAR
 git push -u origin HEAD
-canfar lab save torchsky        # env only
+canfar lab save                 # this session, for your next one
 
 # New session / headless prelude
 canfar lab clone sfabbro/torchsky --update          # latest origin tip + SHA printed
@@ -122,7 +122,7 @@ canfar lab init mylab
 cd "$WORK/mylab"
 pixi add numpy
 pixi run python -c "import numpy; print(numpy.__version__)"
-canfar lab save mylab
+canfar lab save
 ```
 
 Clone (needs `gh auth login` once):
@@ -137,9 +137,41 @@ canfar lab clone owner/repo --dir ~/src           # persist on /arc/home
 canfar lab clone owner/repo --dir /arc/projects/mygroup
 ```
 
-`save` writes lockfiles to `~/.canfar/lab/saves/` on `/arc/home`. The next
-session `resume`s that snapshot — **not** your source tree (see Code
-propagation above).
+## Pick up where you left off
+
+`$SCRATCH` is wiped when a session ends. A **snapshot** keeps what you need to
+carry on, on `/arc`; **Resume** brings it all back in one step:
+
+| Part | Saved | Resumed |
+|------|-------|---------|
+| Code | The code folder (`$SCRATCH/src`) with uncommitted and untracked work. Code already on `/arc` (`~/src`, a project folder) is not copied: each repo's remote, branch and HEAD are recorded, plus a `git bundle` of unpushed commits, the uncommitted diff and untracked files (each up to 50 MB, `CANFAR_LAB_SNAPSHOT_DIFF_MB`). | Unpacked, or cloned from the remote at the branch with the saved work on top. A folder that exists is kept (`--yes` moves it aside). |
+| Environments | `pixi.lock`, `uv.lock`, `pyproject.toml`, `environment.yml`, `requirements*.txt` (not `.pixi` / `.venv`: `--full` keeps them). | `pixi install` / `uv sync` with `--install` or the Settings **Resume** button; otherwise the command is printed. |
+| Chats | Chat (dsh) history, and the Terminal agents' conversations: Claude Code, Grok Build (Cursor), Codex, Pi, Oh My Pi, OpenClaw. Up to 200 MB (`CANFAR_LAB_SNAPSHOT_CHATS_MB`); caches and binaries are not kept. | Merged into this session; nothing is overwritten. `claude --resume`, `codex resume` … find them. |
+| Tabs | Open Studio tabs and their files, and the JupyterLab workspace name. | Studio reopens them (`GET /api/session/tabs`). |
+
+```bash
+canfar lab save                      # snapshot named by date and time
+canfar lab save before-refactor      # a name you choose
+canfar lab resume                    # the newest snapshot
+canfar lab resume --list             # what is there
+canfar lab resume before-refactor --install
+canfar lab save --to /arc/projects/GROUP/snapshots     # off your home quota
+canfar lab resume --from /arc/projects/GROUP/snapshots
+```
+
+In Studio, **⚙ Settings** saves automatically every 30 minutes and when the
+session ends, and a new session starts with **Pick up where you left off**:
+one click resumes the newest snapshot (or, with "bring back my latest save",
+it happens at start). Settings → Code → Snapshots also picks the snapshot
+folder (or `CANFAR_LAB_SNAPSHOT_DIR`).
+
+Snapshots live in `~/.canfar/lab/snapshots/<name>/`. A save that would not fit
+keeps branches and unpushed work instead of a full copy, and says so. Saves
+after the first hard-link unchanged parts, so the save at session end is
+usually quick. Automatic saves beyond the last 5 are pruned; yours never are.
+
+Older environment-only saves (`~/.canfar/lab/saves/`) still resume with
+`canfar lab resume NAME`; `canfar lab save NAME --env-only` makes one.
 
 ---
 
@@ -215,8 +247,8 @@ vls vos:…
 | Banner | `canfar lab` |
 | New project | `canfar lab init NAME` |
 | Clone + install | `canfar lab clone REPO` |
-| Snapshot env | `canfar lab save [NAME]` |
-| Restore env | `canfar lab resume NAME` |
+| Save this session | `canfar lab save [NAME]` |
+| Pick up where you left off | `canfar lab resume [NAME]` |
 | This session’s quota | `canfar lab status` |
 | Free home space | `canfar lab clean` |
 | Start Ray cluster | `canfar lab cluster start` |

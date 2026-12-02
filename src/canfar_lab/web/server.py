@@ -12,16 +12,21 @@ Routes (all JSON unless noted)::
     POST   /api/keys/<NAME>          {"value": "..."}; empty value clears
     DELETE /api/keys/<NAME>
     POST   /api/snapshots            job: save  {"name"?, "include_dsh"?, "include_envs"?}
-    POST   /api/snapshots/<n>/restore  job: restore {"overwrite"?}
+    POST   /api/snapshots/<n>/restore  job: restore {"overwrite"?, "install_envs"?}
     DELETE /api/snapshots/<n>
     POST   /api/cluster/start|stop   job
     GET    /api/workspace            code/cache dir settings and what they resolve to
     POST   /api/workspace/code-dir   {"mode", "path"?, "copy"?}; copy -> job
     POST   /api/workspace/options    {"autosave"?, "interval_min"?, "keep"?,
-                                      "restore_at_start"?, "cache_dir"?, "reset_cache_dir"?}
+                                      "restore_at_start"?, "cache_dir"?, "reset_cache_dir"?,
+                                      "snapshot_dir"?, "reset_snapshot_dir"?}
     POST   /api/workspace/private    owner-only access on the code dir
     POST   /api/workspace/secure     owner-only access on agent logins/keys
     POST   /api/workspace/restart    ask the image to restart its tools in the new code dir
+    POST   /api/session/resume       job: resume a snapshot {"name"?, "install_envs"?}
+    POST   /api/session/fresh        "Start fresh": no resume offer this session
+    GET    /api/session/tabs         open Studio tabs (live, or from the resumed snapshot)
+    POST   /api/session/tabs         {"tabs": [{"id", "files"}], "active"?, "jupyter_workspace"?}
     GET    /api/jobs                 recent jobs;  GET /api/jobs/<id>
     GET    /api/jobs/<id>/events     SSE: ``line`` events, then one ``done``
 
@@ -158,8 +163,13 @@ def snapshot_rows() -> list[dict[str, Any]]:
         "path",
         "auto",
         "src",
+        "code_mode",
+        "warnings",
     )
-    return [{k: row.get(k) for k in keep} for row in snapshots.list_snapshots()]
+    return [
+        {**{k: row.get(k) for k in keep}, "summary": snapshots.summary(row)}
+        for row in snapshots.list_snapshots()
+    ]
 
 
 def lab_state(
@@ -170,7 +180,7 @@ def lab_state(
     restore_code: bool = True,
     with_repos: bool = True,
 ) -> dict[str, Any]:
-    from canfar_lab.session import agents
+    from canfar_lab.session import agents, snapshot_parts
     from canfar_lab.session import snapshots as snap_mod
     from canfar_lab.version import display_version
 
@@ -179,6 +189,7 @@ def lab_state(
     code = code_state(with_repos=with_repos)
     latest = runner.latest()
     job = latest.to_dict(tail=40) if latest else None
+    resume = snapshot_parts.resume_choice()
     return {
         "ok": True,
         "version": display_version(),
@@ -191,6 +202,7 @@ def lab_state(
         "snapshots": snaps,
         "job": job,
         "workspace": _workspace_state(),
+        "resume": resume,
         "onboarding": onboarding.build(
             agents=agent_state["agents"],
             keys=agent_state["keys"],
@@ -201,6 +213,7 @@ def lab_state(
             started_at=started_at,
             restore_code=restore_code,
             local_model=_local_model_state(),
+            resume=resume,
         ),
     }
 
@@ -285,7 +298,7 @@ def startup_job(*, restore_code: bool) -> Any:
     """
 
     def _run(job: Job) -> dict[str, Any]:
-        from canfar_lab.session import agents, secrets, snapshots, workspace
+        from canfar_lab.session import agents, secrets, snapshot_parts, snapshots, workspace
 
         out: dict[str, Any] = {"ok": True}
         locked = secrets.lock_down()
@@ -309,15 +322,24 @@ def startup_job(*, restore_code: bool) -> Any:
         if restore_code and workspace.load().restore_at_start == "latest":
             code = code_state(with_repos=False)
             snaps = snapshots.list_snapshots()
-            if snaps and code["ephemeral"] and not code["entries"]:
+            # Code on /arc is still there; its chats and tabs come back all the same.
+            fresh = not (code["ephemeral"] and code["entries"])
+            if snaps and fresh and snapshot_parts.resume_choice() is None:
                 name = snaps[0]["name"]
-                print(f"Restoring your work from “{name}” …", flush=True)
-                out["snapshot"] = snapshots.restore(name)
+                print(f"Resuming “{name}” …", flush=True)
+                out["snapshot"] = snapshots.restore(name, log=_say)
+                for env in out["snapshot"].get("envs") or []:
+                    if not env["ready"]:
+                        _say(f"To rebuild {env['path']}: cd into it and run `{env['command']}`.")
         if len(out) == 1:
             print("Nothing to restore.", flush=True)
         return out
 
     return _run
+
+
+def _say(line: str) -> None:
+    print(line, flush=True)
 
 
 def _flag(body: dict[str, Any], key: str, default: bool = False) -> bool:
@@ -365,7 +387,12 @@ def start_action(runner: JobRunner, op: str, **kw: Any) -> Job:
             "snapshot_save",
             f"Save {name or 'snapshot'}",
             lambda _j: snapshots.save(
-                name, include_dsh=include_dsh, include_envs=include_envs, overwrite=overwrite
+                name,
+                include_dsh=include_dsh,
+                include_chats=include_dsh,
+                include_envs=include_envs,
+                overwrite=overwrite,
+                log=_say,
             ),
         )
     if op == "copy_projects":
@@ -379,13 +406,25 @@ def start_action(runner: JobRunner, op: str, **kw: Any) -> Job:
             lambda _j: workspace.copy_projects(old, new, include_envs=include_envs),
         )
     if op == "restore_snapshot":
+        if kw.get("name") is None:
+            newest = snapshots.list_snapshots()
+            if not newest:
+                raise LabError("No snapshots to resume yet.")
+            kw["name"] = newest[0]["name"]
         name = snapshots._check_name(kw["name"])
         overwrite = _flag(kw, "overwrite")
         replace_dsh = _flag(kw, "replace_dsh")
+        install_envs = _flag(kw, "install_envs")
         return runner.start(
             "snapshot_restore",
-            f"Restore {name}",
-            lambda _j: snapshots.restore(name, overwrite=overwrite, replace_dsh=replace_dsh),
+            f"Resume {name}",
+            lambda _j: snapshots.restore(
+                name,
+                overwrite=overwrite,
+                replace_dsh=replace_dsh,
+                install_envs=install_envs,
+                log=_say,
+            ),
         )
     if op == "local_model":
         from canfar_lab import local_model
@@ -464,6 +503,10 @@ _ROUTES: list[tuple[str, re.Pattern[str], str]] = [
     ("POST", re.compile(r"/api/workspace/private"), "workspace_private"),
     ("POST", re.compile(r"/api/workspace/secure"), "workspace_secure"),
     ("POST", re.compile(r"/api/workspace/restart"), "workspace_restart"),
+    ("POST", re.compile(r"/api/session/resume"), "session_resume"),
+    ("POST", re.compile(r"/api/session/fresh"), "session_fresh"),
+    ("GET", re.compile(r"/api/session/tabs"), "session_tabs"),
+    ("POST", re.compile(r"/api/session/tabs"), "session_tabs_set"),
 ]
 
 
@@ -726,6 +769,7 @@ class LabHandler(BaseHTTPRequestHandler):
                 name=name,
                 overwrite=body.get("overwrite"),
                 replace_dsh=body.get("replace_dsh"),
+                install_envs=body.get("install_envs"),
             )
         )
 
@@ -784,6 +828,10 @@ class LabHandler(BaseHTTPRequestHandler):
             kwargs["reset_cache_dir"] = True
         elif isinstance(body.get("cache_dir"), str) and body["cache_dir"].strip():
             kwargs["cache_dir"] = body["cache_dir"].strip()
+        if body.get("reset_snapshot_dir") is True:
+            kwargs["reset_snapshot_dir"] = True
+        elif isinstance(body.get("snapshot_dir"), str) and body["snapshot_dir"].strip():
+            kwargs["snapshot_dir"] = body["snapshot_dir"].strip()
         self._json(HTTPStatus.OK, workspace.set_options(**kwargs))
 
     def _r_workspace_private(self, *, query: dict[str, list[str]]) -> None:
@@ -795,6 +843,45 @@ class LabHandler(BaseHTTPRequestHandler):
         from canfar_lab.session import secrets
 
         self._json(HTTPStatus.OK, secrets.lock_down())
+
+    # -- session resume and tabs (the Studio proxy posts tabs; docs/studio.md) --
+
+    def _r_session_resume(self, *, query: dict[str, list[str]]) -> None:
+        body = self._body()
+        name = body.get("name")
+        if name is not None and not isinstance(name, str):
+            raise LabError("'name' must be a snapshot name.")
+        self._job_reply(
+            start_action(
+                self.lab.runner,
+                "restore_snapshot",
+                name=name,
+                install_envs=_flag(body, "install_envs", True),
+            )
+        )
+
+    def _r_session_fresh(self, *, query: dict[str, list[str]]) -> None:
+        from canfar_lab.session import snapshot_parts
+
+        self._json(HTTPStatus.OK, {"ok": True, **snapshot_parts.mark_resume("fresh")})
+
+    def _r_session_tabs(self, *, query: dict[str, list[str]]) -> None:
+        from canfar_lab.session import snapshot_parts
+
+        saved = snapshot_parts.read_tabs() or {
+            "tabs": [],
+            "active": None,
+            "jupyter_workspace": None,
+            "source": None,
+            "updated_at": None,
+        }
+        self._json(HTTPStatus.OK, {"ok": True, **saved})
+
+    def _r_session_tabs_set(self, *, query: dict[str, list[str]]) -> None:
+        from canfar_lab.session import snapshot_parts
+
+        record = snapshot_parts.validate_tabs(self._body())
+        self._json(HTTPStatus.OK, {"ok": True, **snapshot_parts.write_tabs(record)})
 
     def _r_workspace_restart(self, *, query: dict[str, list[str]]) -> None:
         if self.lab.runner.current() is not None:

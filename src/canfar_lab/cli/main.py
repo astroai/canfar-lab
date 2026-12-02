@@ -7,7 +7,7 @@ from typing import Annotated
 import typer
 
 from canfar_lab.cli import clean as clean_mod
-from canfar_lab.cli import init_clone_env, open_cmd, web
+from canfar_lab.cli import init_clone_env, open_cmd, snapshot_cmd, web
 from canfar_lab.cli import status as status_mod
 from canfar_lab.cli.agent_cmd import agent_app
 from canfar_lab.cli.banner import show_banner
@@ -35,6 +35,7 @@ app = typer.Typer(
 )
 
 init_clone_env.register(app)
+snapshot_cmd.register(app)
 status_mod.register(app)
 clean_mod.register(app)
 app.add_typer(config_app, name="config")
