@@ -11,10 +11,6 @@ def _upstream_cache_root(home: Path, repo: str) -> Path:
     return home / ".cache" / "canfar-lab" / "upstream-skills" / repo.replace("/", "_")
 
 
-def upstream_cache_path(home: Path, repo: str) -> Path:
-    return _upstream_cache_root(home, repo)
-
-
 def _git_run(args: list[str], *, cwd: Path | None = None) -> subprocess.CompletedProcess[str]:
     from canfar_lab.agent.setup_state import GIT_TIMEOUT_SEC
 

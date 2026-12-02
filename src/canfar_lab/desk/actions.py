@@ -52,7 +52,6 @@ class DeskActions:
         home: Path | None = None,
         settings=None,  # noqa: ANN001 — LabSettings
         opener: Callable[[str], bool] = webbrowser.open,
-        ops_factory=None,  # noqa: ANN001 — callable → CanfarOps
         engine_factory=None,  # noqa: ANN001 — callable(SyncEngine)
         canfar_run: Callable[[list[str]], tuple[int, str, str]] | None = None,
         dsh_bin: str | None = None,
@@ -64,7 +63,6 @@ class DeskActions:
         self.home = Path(home) if home else Path.home()
         self.settings = settings or get_settings()
         self._opener = opener
-        self._ops_factory = ops_factory or state_mod.canfar_ops
         self._engine_factory = engine_factory
         self._canfar_run = canfar_run or _run_canfar
         self.dsh_bin = dsh_bin
@@ -89,11 +87,6 @@ class DeskActions:
             side=side,
             exclude=list(getattr(self.settings, "sync_exclude", []) or []),
             say=self._say,
-        )
-
-    def _session(self) -> dict[str, Any] | None:
-        return state_mod.studio_session(
-            self._ops_factory(), name=str(getattr(self.settings, "session_name", "astroai-studio"))
         )
 
     def state(self, payload: dict[str, Any] | None = None) -> dict[str, Any]:
