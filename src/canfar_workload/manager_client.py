@@ -3,7 +3,8 @@
 Lets any AstroAI session (terminal, notebook, marimo, or an agent like
 orx/hermes) drive cluster lifecycle over the manager's public connect URL
 without running inside the manager pod. Uses the same auth path as the
-``canfar`` CLI (client cert or bearer token) for HTTPS requests.
+``canfar`` CLI (client cert or bearer token) for HTTPS requests, and sends the
+user's Ray token, which the manager requires on ``/api/v1``.
 
 Requires the canfar client (no Ray).
 """
@@ -46,8 +47,14 @@ def _client_cert() -> tuple[str, str] | str | None:
 
 
 def _auth_headers() -> dict[str, str]:
-    token = os.environ.get("CANFAR_TOKEN", "").strip()
-    return {"Authorization": f"Bearer {token}"} if token else {}
+    """CANFAR platform token (ingress) plus the Ray token (manager API auth).
+
+    The manager accepts the Ray token in ``Authorization`` or
+    ``X-Ray-Authorization``; see :func:`canfar_workload.ray_auth.ray_auth_headers`.
+    """
+    from canfar_workload.ray_auth import ray_auth_headers
+
+    return ray_auth_headers()
 
 
 class ManagerClient:

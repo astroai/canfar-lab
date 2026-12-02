@@ -32,6 +32,9 @@ def build_worker_env(settings: ManagerSettings, heartbeat_path: str) -> dict[str
         "RAY_MANAGER_HEARTBEAT_PATH": heartbeat_path,
         "RAY_MANAGER_HEARTBEAT_TIMEOUT_SECONDS": str(settings.heartbeat_timeout_seconds),
     }
+    from canfar_workload.ray_auth import worker_auth_env
+
+    env.update(worker_auth_env())
     for key in (
         "RAY_NODE_MANAGER_PORT",
         "RAY_OBJECT_MANAGER_PORT",

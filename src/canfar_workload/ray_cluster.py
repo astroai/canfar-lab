@@ -5,9 +5,7 @@ Moved from the ray-manager container (``ray/manager/ray_cluster.py``).
 
 from __future__ import annotations
 
-import json
 import os
-import subprocess
 from typing import Any
 
 
@@ -18,50 +16,100 @@ def ray_address() -> str:
     return f"{manager_pod_ip()}:{port}"
 
 
+def dashboard_url() -> str:
+    """The head's local Ray Dashboard (Jobs, State API). Not the public proxy."""
+    explicit = os.environ.get("RAY_DASHBOARD_LOCAL_URL", "").strip()
+    if explicit:
+        return explicit.rstrip("/")
+    host = os.environ.get("RAY_DASHBOARD_HOST", "127.0.0.1").strip() or "127.0.0.1"
+    if host == "0.0.0.0":
+        host = "127.0.0.1"
+    port = os.environ.get("RAY_DASHBOARD_PORT", "8265").strip() or "8265"
+    return f"http://{host}:{port}"
+
+
+def dashboard_get(path: str, *, timeout: float = 10.0) -> Any:
+    """GET a Ray Dashboard endpoint with the user's Ray token.
+
+    Returns parsed JSON (or text for non-JSON bodies). Raises on HTTP or
+    network errors so callers decide what "unreachable" means.
+    """
+    import httpx
+
+    from canfar_workload.ray_auth import ray_auth_headers
+
+    headers = ray_auth_headers()
+    # The local dashboard is not behind the CANFAR ingress: send only the Ray token.
+    xray = headers.get("X-Ray-Authorization")
+    if xray:
+        headers = {"Authorization": xray}
+    resp = httpx.get(f"{dashboard_url()}{path}", headers=headers, timeout=timeout)
+    resp.raise_for_status()
+    try:
+        return resp.json()
+    except ValueError:
+        return resp.text
+
+
 def ray_running() -> bool:
-    ray_bin = os.environ.get("RAY_BIN", "/opt/astroai/venv/ray/bin/ray")
+    """True when the head's GCS answers (dashboard ``/api/gcs_healthz``).
+
+    One HTTP call, not a ``ray status`` subprocess or a new driver per poll.
+    """
     try:
-        out = subprocess.run(
-            [ray_bin, "status"],
-            capture_output=True,
-            text=True,
-            check=True,
-            timeout=15,
-        )
-        return "Started" in out.stdout or "node_" in out.stdout
-    except (subprocess.CalledProcessError, subprocess.TimeoutExpired, OSError):
+        body = dashboard_get("/api/gcs_healthz", timeout=5.0)
+    except Exception:  # noqa: BLE001 — any failure means "not up yet"
         return False
+    return str(body).strip().lower().startswith("success") or body is True
 
 
-def list_ray_nodes() -> list[dict[str, Any]]:
-    python_bin = os.environ.get("PYTHON_BIN", "/opt/astroai/venv/ray/bin/python")
-    script = """
-import json
-import ray
+def list_ray_nodes(*, include_dead: bool = True) -> list[dict[str, Any]]:
+    """Ray nodes from the dashboard State API, in ``ray.nodes()`` shape.
 
-ray.init(address=__import__("os").environ.get("RAY_ADDRESS"), ignore_reinit_error=True)
-print(json.dumps(ray.nodes()))
-"""
-    env = os.environ.copy()
-    env["RAY_ADDRESS"] = ray_address()
+    Rows keep the ``ray.nodes()`` keys callers already use (``Alive``,
+    ``NodeID``, ``NodeManagerAddress``, ``Resources``) plus ``Labels``,
+    ``StateMessage`` and ``IsHead``. Never raises: an unreachable or
+    token-less dashboard returns ``[]``.
+    """
     try:
-        out = subprocess.run(
-            [python_bin, "-c", script],
-            capture_output=True,
-            text=True,
-            check=True,
-            timeout=30,
-            env=env,
+        body = dashboard_get("/api/v0/nodes?detail=true&limit=10000")
+    except Exception:  # noqa: BLE001 — status pages must not 500
+        return []
+    try:
+        rows = body["data"]["result"]["result"]
+    except (KeyError, TypeError):
+        return []
+    nodes: list[dict[str, Any]] = []
+    for row in rows or []:
+        if not isinstance(row, dict):
+            continue
+        alive = str(row.get("state") or "").upper() == "ALIVE"
+        if not alive and not include_dead:
+            continue
+        nodes.append(
+            {
+                "NodeID": row.get("node_id"),
+                "Alive": alive,
+                "NodeManagerAddress": row.get("node_ip"),
+                "Resources": dict(row.get("resources_total") or {}),
+                "Labels": dict(row.get("labels") or {}),
+                "StateMessage": row.get("state_message"),
+                "IsHead": bool(row.get("is_head_node")),
+                "StartTimeMs": row.get("start_time_ms"),
+                "EndTimeMs": row.get("end_time_ms"),
+            }
         )
-    except (subprocess.CalledProcessError, subprocess.TimeoutExpired, OSError):
-        return []
-    # ray.init may log to stdout before the JSON line: read the last line.
-    lines = out.stdout.strip().splitlines()
+    return nodes
+
+
+def cluster_status() -> dict[str, Any] | None:
+    """Autoscaler report from the dashboard (``/api/cluster_status``), or None."""
     try:
-        nodes = json.loads(lines[-1]) if lines else []
-    except json.JSONDecodeError:
-        return []
-    return nodes if isinstance(nodes, list) else []
+        body = dashboard_get("/api/cluster_status")
+    except Exception:  # noqa: BLE001
+        return None
+    data = body.get("data") if isinstance(body, dict) else None
+    return data if isinstance(data, dict) else None
 
 
 def parse_worker_ip_from_logs(logs: str) -> str | None:

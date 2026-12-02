@@ -36,6 +36,37 @@ def _job_submission_client_class() -> type[Any]:
     return JobSubmissionClient
 
 
+def _client_cert() -> tuple[str, str] | str | None:
+    from .manager_client import _client_cert as cert
+
+    return cert()
+
+
+def make_jobs_client(address: str, *, cls: type[Any] | None = None) -> Any:
+    """A Ray ``JobSubmissionClient`` that authenticates on CANFAR.
+
+    Sends ``Authorization: Bearer <ray token>`` (and ``X-Ray-Authorization``;
+    see :mod:`canfar_workload.ray_auth`) on every request, and presents the
+    CADC x509 proxy (``CANFAR_CLIENT_CERT`` or ``~/.ssl/cadcproxy.pem``) to the
+    session ingress through the client's ``_do_request`` hook. Local
+    (``127.0.0.1``) addresses get the token only.
+    """
+    from .ray_auth import ray_auth_headers
+
+    base = cls or _job_submission_client_class()
+    headers = ray_auth_headers()
+    cert = None if ("127.0.0.1" in address or "localhost" in address) else _client_cert()
+
+    class _CanfarJobClient(base):  # type: ignore[misc,valid-type]
+        def _do_request(self, method: str, endpoint: str, **kwargs: Any) -> Any:
+            if cert is not None:
+                kwargs.setdefault("cert", cert)
+            return super()._do_request(method, endpoint, **kwargs)
+
+    _CanfarJobClient.__name__ = "CanfarJobClient"
+    return _CanfarJobClient(address, headers=headers)
+
+
 def resolve_jobs_address(address: str | None = None) -> str:
     """Resolve the Ray Jobs / Dashboard URL without guessing cluster DNS.
 
@@ -64,7 +95,7 @@ class RayExecutor:
             resolved = resolve_jobs_address(address)
             cls = _job_submission_client_class()
             try:
-                client = cls(resolved)
+                client = make_jobs_client(resolved, cls=cls)
             except Exception as exc:  # noqa: BLE001 — surface actionable hint
                 raise ConnectionError(f"{_ADDRESS_HINT} (tried {resolved!r})") from exc
         self._client = client
@@ -189,7 +220,7 @@ def run_script(
     script: str | Path,
     *,
     address: str | None = None,
-    cpus: float = 1,
+    cpus: float = 0,
     memory: str | None = None,
     gpus: float = 0,
     args: list[str] | None = None,
@@ -203,6 +234,9 @@ def run_script(
     """Run a Python script on the Ray cluster and wait until it finishes.
 
     The cluster must already be up. This does not start workers.
+
+    ``cpus`` defaults to 0 so the driver runs on the head (which advertises no
+    CPUs) and every worker CPU goes to the job's tasks.
 
     ``memory`` (for example ``"4GiB"``) reserves RAM for the driver process.
     Leave it unset unless the cluster actually has that RAM free.

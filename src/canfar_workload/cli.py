@@ -22,7 +22,7 @@ _MAIN_HELP = """
 Run a program on an autoscaling Ray cluster on CANFAR.
 
   canfar lab cluster start          # autoscaling head; Ray adds workers on demand
-  canfar lab run train.py --cpus 2  # jobs add workers automatically
+  canfar lab run train.py           # driver on the head; tasks add workers
   canfar lab jobs submit --cmd 'python -m mosaic.stack' --wait
   canfar lab cluster status
   canfar lab cluster stop           # tear down workers + manager
@@ -165,7 +165,7 @@ def job_run_payload(
     script: str,
     *,
     address: str | None = None,
-    cpus: float = 1.0,
+    cpus: float = 0.0,
     memory: str | None = None,
     gpus: float = 0.0,
     args: list[str] | None = None,
@@ -199,7 +199,7 @@ def job_submit_payload(
     command: tuple[str, ...],
     *,
     address: str | None = None,
-    cpus: float = 1.0,
+    cpus: float = 0.0,
     memory: str | None = None,
     gpus: float = 0.0,
     env: list[str] | None = None,
@@ -303,7 +303,14 @@ def _cli_fail(exc: BaseException) -> NoReturn:
 def cmd_run(
     ctx: typer.Context,
     script: Annotated[Path, typer.Argument(help="Python script to run on the cluster.")],
-    cpus: Annotated[float, typer.Option("--cpus", help="CPUs for the driver process.")] = 1.0,
+    cpus: Annotated[
+        float,
+        typer.Option(
+            "--cpus",
+            help="CPUs reserved for the driver. 0 (default) runs it on the head, "
+            "leaving every worker CPU for tasks.",
+        ),
+    ] = 0.0,
     memory: Annotated[
         str | None,
         typer.Option(
@@ -351,7 +358,7 @@ def cmd_run(
     (`canfar lab run train.py --epochs 2`).
 
     Examples:
-      canfar lab run train.py --cpus 2
+      canfar lab run train.py
       canfar lab run train.py --gpus 1 --input /arc/projects/g/in --output /arc/projects/g/out
     """
     as_json = as_json or _root_opts(ctx).json
@@ -396,7 +403,9 @@ def cmd_submit(
         list[str] | None,
         typer.Argument(help="Command words when --cmd is omitted."),
     ] = None,
-    cpus: Annotated[float, typer.Option("--cpus")] = 1.0,
+    cpus: Annotated[
+        float, typer.Option("--cpus", help="CPUs for the driver (0 = run it on the head).")
+    ] = 0.0,
     memory: Annotated[
         str | None,
         typer.Option(

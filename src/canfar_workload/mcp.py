@@ -116,7 +116,7 @@ def _tool_job_run(args: dict[str, Any]) -> dict[str, Any]:
     return job_run_payload(
         str(script),
         address=args.get("address"),
-        cpus=float(args.get("cpus", 1.0)),
+        cpus=float(args.get("cpus", 0.0)),
         memory=args.get("memory"),
         gpus=float(args.get("gpus", 0.0)),
         args=_str_list(args.get("args"), "args"),
@@ -138,7 +138,7 @@ def _tool_job_submit(args: dict[str, Any]) -> dict[str, Any]:
     return job_submit_payload(
         tuple(shlex.split(str(cmd))),
         address=args.get("address"),
-        cpus=float(args.get("cpus", 1.0)),
+        cpus=float(args.get("cpus", 0.0)),
         memory=args.get("memory"),
         gpus=float(args.get("gpus", 0.0)),
         env=_env_items(args),
@@ -379,7 +379,7 @@ TOOLS: list[dict[str, Any]] = [
                     "items": {"type": "string"},
                     "description": "Arguments passed to the script.",
                 },
-                "cpus": {"type": "number", "default": 1},
+                "cpus": {"type": "number", "default": 0},
                 "memory": {"type": "string", "description": "Driver RAM, for example 8GiB."},
                 "gpus": {"type": "number", "default": 0},
                 "cwd": {"type": "string"},
@@ -404,7 +404,7 @@ TOOLS: list[dict[str, Any]] = [
             "type": "object",
             "properties": {
                 "cmd": {"type": "string", "description": "Command string to run."},
-                "cpus": {"type": "number", "default": 1},
+                "cpus": {"type": "number", "default": 0},
                 "memory": {"type": "string"},
                 "gpus": {"type": "number", "default": 0},
                 "cwd": {"type": "string"},
