@@ -201,49 +201,28 @@ def test_watch_rejects_both_sides(tmp_path):
 # ----------------------------------------------------------------- desk
 
 
-def test_desk_dry_run_plans_latest_dsh(tmp_path, monkeypatch):
-    monkeypatch.setattr("canfar_lab.cli.desk.dsh_binary", lambda: None)
+def test_desk_is_an_alias_for_studio_on_a_laptop(tmp_path, monkeypatch):
+    """`desk` used to be a second copy of the laptop launcher; it now maps
+    its flags onto `studio --profile laptop`."""
+    monkeypatch.setattr(studio_mod, "dsh_binary", lambda: "/usr/local/bin/dsh")
     result = runner.invoke(
         app,
-        [
-            "--json",
-            "desk",
-            "--dsh-version",
-            "pin",
-            "--port",
-            "5123",
-            "--dsh-port",
-            "3999",
-            str(tmp_path),
-        ],
+        ["--json", "desk", "--dsh-version", "pin", "--port", "5123", str(tmp_path)],
     )
     assert result.exit_code == 0, result.output
     plan = json.loads(result.stdout)
-    assert plan["root"] == str(tmp_path)
-    assert plan["desk_port"] == 5123
-    assert plan["dsh_port"] == 3999
+    assert plan["repo"] == str(tmp_path)
+    assert plan["profile"] == "laptop"
+    assert plan["listen"] == {"desk": True, "url_port": 5123, "dsh_port": 5124}
     assert plan["dsh"]["spec"] == "pin"
-    assert plan["dsh"]["release"]["version"] == studio_mod.DSH_VERSION
-    assert plan["dsh"]["release"]["source"] == "pin"
-    assert plan["dsh"]["install"] is True  # no dsh on the test host
-    assert plan["mailbox"] == str(_home_mailbox())
-    assert plan["prepare"]["ok"] is True
 
 
-def test_desk_doctor_json_reports_checks(tmp_path, monkeypatch):
-    monkeypatch.setattr("canfar_lab.cli.desk.dsh_binary", lambda: None)
-    result = runner.invoke(
-        app, ["--json", "desk", "--doctor", "--dsh-version", "pin", str(tmp_path)]
-    )
-    assert result.exit_code == 0, result.output
+def test_desk_doctor_runs_the_studio_doctor(tmp_path, monkeypatch):
+    monkeypatch.setattr(studio_mod, "dsh_binary", lambda: None)
+    result = runner.invoke(app, ["--json", "desk", "--doctor", "--dsh-version", "pin"])
     payload = json.loads(result.stdout)
-    names = {check["name"] for check in payload["checks"]}
-    assert {"workspace", "dsh", "npm", "editor", "terminal", "mailbox", "auth"} <= names
-    dsh_check = next(check for check in payload["checks"] if check["name"] == "dsh")
-    assert dsh_check["fatal"] == "True"
-    assert dsh_check["ok"] == "no"
     assert payload["dsh"]["spec"] == "pin"
-    assert payload["ok"] is False
+    assert "checks" in payload
 
 
 # ------------------------------------------------------- studio dsh flags

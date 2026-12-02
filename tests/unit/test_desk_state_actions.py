@@ -18,7 +18,6 @@ def _settings(tmp_path: Path, **over):
         "sync_mailbox": None,
         "sync_publish_mode": "commit",
         "sync_exclude": [],
-        "apps_editor": "vscode",
         "apps_terminal": "auto",
         "session_name": "astroai-studio",
         "dsh_version": "pin",
@@ -184,11 +183,6 @@ def test_state_survives_collect_crash(tmp_path, monkeypatch):
     assert "collect exploded" in out["error"]
 
 
-def test_open_tool_unknown_raises(tmp_path):
-    with pytest.raises(LabError):
-        _actions(tmp_path).open_tool({"tool": "emacs"})
-
-
 def test_launch_studio_opens_a_running_match(tmp_path):
     calls: list[list[str]] = []
     image = "images.canfar.net/astroai/studio:latest"
@@ -246,47 +240,11 @@ def test_launch_studio_creates_when_none_match(tmp_path):
     assert calls[1] == ["create", "--name", "studio", "--output", "json", "contributed", image]
 
 
-def test_open_tool_jupyter_is_local(tmp_path, monkeypatch):
-    opened: list[str] = []
-
-    def launch(tool, root, *, home, opener, popen):
-        opener("http://127.0.0.1:8888/lab")
-        return {"url": "http://127.0.0.1:8888/lab", "opened": True, "started": True}
-
-    monkeypatch.setattr(actions_mod.apps, "ensure_local_app", launch)
-    acts = actions_mod.DeskActions(
-        root=tmp_path,
-        home=tmp_path,
-        settings=_settings(tmp_path),
-        opener=lambda url: opened.append(url) or True,
-    )
-    out = acts.open_tool({"tool": "jupyter"})
-    assert out["ok"] is True
-    assert out["local"] is True
-    assert out["url"] == "http://127.0.0.1:8888/lab"
-    assert opened == ["http://127.0.0.1:8888/lab"]
-
-
-def test_open_tool_hub_still_needs_a_session(tmp_path, monkeypatch):
-    monkeypatch.setattr(actions_mod.state_mod, "studio_session", lambda ops=None, name="x": None)
-    out = _actions(tmp_path, ops_factory=None).open_tool({"tool": "hub"})
-    assert out["ok"] is False
-    assert "No running Studio session" in out["error"]
-
-
-def test_open_editor_and_terminal_delegate(tmp_path, monkeypatch):
-    monkeypatch.setattr(actions_mod.apps, "open_editor", lambda path, editor: f"{editor}:{path}")
-    monkeypatch.setattr(actions_mod.apps, "open_terminal", lambda path, term: f"{term}:{path}")
-    acts = _actions(tmp_path)
-    editor = acts.open_editor({})
-    terminal = acts.open_terminal({})
-    assert editor == {"ok": True, "path": str(tmp_path), "opened": f"vscode:{tmp_path}"}
-    assert terminal == {"ok": True, "path": str(tmp_path), "opened": f"auto:{tmp_path}"}
-
-
-def test_open_editor_rejects_missing_dir(tmp_path):
-    out = _actions(tmp_path).open_editor({"path": str(tmp_path / "nope")})
-    assert out["ok"] is False
+@pytest.mark.parametrize("action", ["open_tool", "open_editor", "open_terminal", "cluster"])
+def test_buttonless_actions_are_gone(tmp_path, action):
+    """The dock only has Sync, Launch Studio and Login; the rest were dead API."""
+    with pytest.raises(LabError, match="unknown desk action"):
+        _actions(tmp_path).dispatch(action, {})
 
 
 def test_login_suggests_terminal(tmp_path, monkeypatch):
@@ -294,51 +252,6 @@ def test_login_suggests_terminal(tmp_path, monkeypatch):
     out = _actions(tmp_path).login({})
     assert out["command"] == "canfar login"
     assert out["terminal"] == "open -a Terminal"
-
-
-def test_cluster_status(tmp_path):
-    acts = actions_mod.DeskActions(
-        root=tmp_path,
-        home=tmp_path,
-        settings=_settings(tmp_path),
-        ops_factory=lambda: FakeOps(manager={"id": "m1", "status": "Running"}),
-    )
-    out = acts.cluster({"mode": "status"})
-    assert out == {"ok": True, "mode": "status", "manager": {"id": "m1", "status": "Running"}}
-
-
-def test_cluster_status_error_is_reported(tmp_path):
-    acts = actions_mod.DeskActions(
-        root=tmp_path,
-        home=tmp_path,
-        settings=_settings(tmp_path),
-        ops_factory=lambda: FakeOps(error=RuntimeError("not logged in")),
-    )
-    out = acts.cluster({"mode": "status"})
-    assert out["ok"] is False
-    assert "not logged in" in out["error"]
-
-
-def test_cluster_start_spawns_detached(tmp_path):
-    spawned: list[list[str]] = []
-
-    def popen(cmd, **kwargs):
-        spawned.append(list(cmd))
-        return object()
-
-    acts = actions_mod.DeskActions(
-        root=tmp_path, home=tmp_path, settings=_settings(tmp_path), popen=popen
-    )
-    out = acts.cluster({"mode": "start"})
-    assert out["ok"] is True
-    assert spawned and spawned[0][1:4] == ["-m", "canfar_lab.cli.main", "cluster"]
-    assert spawned[0][4] == "start"
-    assert Path(out["log"]).exists()
-
-
-def test_cluster_unknown_mode_raises(tmp_path):
-    with pytest.raises(LabError):
-        _actions(tmp_path).cluster({"mode": "restart"})
 
 
 class FakeEngine:

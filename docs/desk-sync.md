@@ -4,7 +4,12 @@ Status: draft for review · 2026-10-17
 
 > **Since then:** `canfar lab desk` became `canfar lab studio` (on a laptop it
 > serves the same dock, now titled **CANFAR**). `desk` still works as an old
-> name. Read `canfar lab desk` below as `canfar lab studio`.
+> name (a hidden alias that runs `studio --profile laptop`). Read
+> `canfar lab desk` below as `canfar lab studio`. The dock ships three
+> actions: **Sync to CANFAR**, **Launch Studio**, and **Login** (opens a
+> terminal, setting `apps_terminal`). The proposed open-tool, editor,
+> terminal and cluster actions, and the `apps_editor` setting, were never
+> given buttons and are removed; use `canfar lab open` and `canfar lab cluster`.
 Scope: `astroai/canfar-lab` (CLI, sync engine, Desk cockpit) + `astroai/canfar-containers` (studio image)
 Related: [studio.md](studio.md) · [USAGE.md](USAGE.md) · [concurrency.md](concurrency.md) ·
 [canfar-containers docs/STUDIO.md](https://github.com/astroai/canfar-containers/blob/main/docs/STUDIO.md) ·
