@@ -14,6 +14,7 @@ threads and processes still contend on the lock file.
 
 from __future__ import annotations
 
+import contextlib
 import os
 import socket
 import threading
@@ -127,10 +128,8 @@ def _break_stale(path: Path, judged: tuple[int, bytes] | None) -> None:
     if moved == judged:
         aside.unlink(missing_ok=True)
         return
-    try:
+    with contextlib.suppress(OSError):
         os.link(aside, path)  # restore the fresh lock unless a new one exists
-    except OSError:
-        pass
     aside.unlink(missing_ok=True)
 
 
