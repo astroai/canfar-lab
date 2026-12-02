@@ -65,7 +65,7 @@ def test_prune_never_removes_another_sessions_only_save(
     assert names == {"auto-b-final", "auto-a-2"}
     # Session B's save is not this session's: no fingerprint confusion.
     assert snapshots.latest_fingerprint() == next(
-        r["fingerprint"] for r in snapshots.list_snapshots() if r["name"] == "auto-a-2"
+        r["state_fingerprint"] for r in snapshots.list_snapshots() if r["name"] == "auto-a-2"
     )
 
 
