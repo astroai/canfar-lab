@@ -55,6 +55,9 @@ class LabSettings(BaseSettings):
     # Floating AstroAI desk. The bar is always injectable; this flag only
     # opens it at boot. ``CANFAR_LAB_DESK=1`` (also ``true`` / ``yes``).
     desk: bool = False
+    # Operator-staged local model (`canfar lab model stage --to DIR`), usually a
+    # shared /arc path. ``CANFAR_LAB_MODEL_DIR``; no default.
+    model_dir: Path | None = None
 
     def resolve_work_dir(self) -> Path:
         scratch = self.resolve_scratch_dir()
