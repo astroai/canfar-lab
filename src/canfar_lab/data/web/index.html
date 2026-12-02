@@ -358,6 +358,8 @@ async function run(op, data = {}) {
       if (!confirm(`Delete snapshot “${data.name}” from /arc? This cannot be undone.`)) return;
       await api("DELETE", `snapshots/${encodeURIComponent(data.name)}`); toast("Snapshot deleted."); return refresh();
     }
+    else if (op === "local_model" || op === "local_model_off")
+      reply = await api("POST", `model/${op === "local_model" ? "local" : "provider"}`);
     else if (op === "cluster_start" || op === "cluster_stop") reply = await api("POST", `cluster/${op.slice(8)}`);
     else if (op === "restart_tools") {
       await api("POST", "workspace/restart");
@@ -820,6 +822,8 @@ function resultNote(job) {
     if (r.dsh && r.dsh.restart_required) s += ' <span class="muted small">Reload the Chat tab to see the restored history.</span>';
     return s;
   }
+  if (job.kind === "local_model" && job.state === "ok")
+    return ' <span class="muted small">Reload the Chat tab to use it.</span>';
   if (job.kind === "agent:install" && job.state === "ok") return ' <span class="muted small">Next: sign in from the Terminal tab.</span>';
   if ((job.kind === "agent:clean-home" || job.kind === "agent:rehome") && job.state === "ok" && r.freed)
     return ` <span class="muted small">Freed ${esc(size(r.freed))} in your home.</span>`;
