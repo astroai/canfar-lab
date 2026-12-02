@@ -1067,7 +1067,8 @@ def _print_autoscaler(auto: dict[str, Any]) -> None:
             f"  pool {name:<8} {pool.get('shape', ''):<18} running {pool.get('running', 0)}"
             f"  starting {pool.get('starting', 0)}  pending {pool.get('pending', 0)}{oldest}"
             f"  max {pool.get('max_workers', '?')}  launched {pool.get('launched_total', 0)}"
-            f"  failed {pool.get('failed_total', 0)}  oom {pool.get('oom_kills', 0)}"
+            f"  failed {pool.get('failed_total', 0)}  refused {pool.get('launch_errors_total', 0)}"
+            f"  oom {pool.get('oom_kills', 0)}"
         )
         if pool.get("backoff_s"):
             print(

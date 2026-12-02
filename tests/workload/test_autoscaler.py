@@ -268,7 +268,12 @@ def test_launch_failure_records_skaha_text_and_backs_off(autoscaler, home: Path)
     assert "Illegal group reference" in (st.last_error or "")
     assert st.backoff_until > clock.t
     assert scaler.launch("mem-xl", 1) == []  # in backoff: no Skaha call
+    clock.t += 1
+    assert scaler.launch("mem-xl", 1) == []
     assert len(ops.created) == 1
+    assert st.launch_errors_total == 1
+    # One backoff event per backoff window, not one per autoscaler update.
+    assert sum(1 for e in scaler.state.events if e["kind"] == "backoff") == 1
     status = json.loads(config.status_path.read_text())
     assert "Illegal group reference" in status["pools"]["mem-xl"]["last_error"]
     assert status["errors"][-1]["pool"] == "mem-xl"

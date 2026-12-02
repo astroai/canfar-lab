@@ -140,6 +140,8 @@ class PoolState:
     launched_total: int = 0
     failed_total: int = 0
     pending_timeouts: int = 0
+    # Launch requests Skaha refused (failed_total counts sessions that failed).
+    launch_errors_total: int = 0
     oom_kills: int = 0
     last_error: str | None = None
     last_error_at: float | None = None
@@ -186,6 +188,8 @@ class PoolScaler:
         self._deleted: dict[str, float] = {}
         self.launch_requests: dict[str, str] = {}
         self._last_written: tuple[float, str] = (0.0, "")
+        # backoff_until already reported per pool (one event per backoff window).
+        self._backoff_logged: dict[str, float] = {}
         self._lock = threading.RLock()
 
     # -- state persistence -------------------------------------------------
@@ -416,13 +420,15 @@ class PoolScaler:
             now = self.clock()
             st = self.pool_state(pool_name)
             if now < st.backoff_until:
-                self.event(
-                    pool_name,
-                    "backoff",
-                    f"skipping {count} launch(es) for "
-                    f"{int(st.backoff_until - now)}s after {st.consecutive_failures} "
-                    "failure(s)",
-                )
+                if self._backoff_logged.get(pool_name) != st.backoff_until:
+                    self._backoff_logged[pool_name] = st.backoff_until
+                    self.event(
+                        pool_name,
+                        "backoff",
+                        f"holding {count} launch(es) for "
+                        f"{int(st.backoff_until - now)}s after {st.consecutive_failures} "
+                        "failure(s)",
+                    )
                 return []
             mine = [w for w in self.workers.values() if w.pool == pool_name]
             pending = sum(1 for w in mine if w.status == "Pending")
@@ -468,6 +474,7 @@ class PoolScaler:
                 )
             if error:
                 st.consecutive_failures += 1
+                st.launch_errors_total += 1
                 delay = min(_BACKOFF_MAX_S, _BACKOFF_BASE_S * 2 ** (st.consecutive_failures - 1))
                 st.backoff_until = now + delay
                 if st.consecutive_failures >= _SHAPE_ESCALATE_AFTER and level + 1 < len(shapes):
