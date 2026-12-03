@@ -309,6 +309,8 @@ def test_partial_replica_timeout_that_created_is_adopted_not_duplicated(h: Harne
     h.ask("cpu", 2)
     h.update()
     assert len(h.live("cpu")) == 2
+    assert set(h.scaler.workers) == {r["id"] for r in h.live("cpu")}
+    assert h.pool_state("cpu").launch_errors_total == 0  # not counted as refused
     h.clock.advance(3600)
     h.update(3)
     assert len(h.live("cpu")) == 2

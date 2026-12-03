@@ -140,6 +140,7 @@ def test_create_headless_partial_replicas_kept() -> None:
     sess = _cred_session(None)
     sess.create.side_effect = _ReqErr({2: _HTTPErr(500, "quota")}, results=["a"])
     ops = _ops_with(sess)
+    ops._resolve_names = MagicMock(return_value={})
     try:
         ops.create_headless(name="w", image="i/x:1", replicas=2)
     except LaunchError as exc:
@@ -161,10 +162,10 @@ def test_create_headless_empty_create_recovers_by_name() -> None:
     sess = _cred_session(None)
     sess.create.return_value = []
     ops = _ops_with(sess)
-    ops._resolve_ids_by_name = MagicMock(return_value=["recovered"])
+    ops._resolve_names = MagicMock(return_value={"ray-w": "recovered"})
     launches = ops.create_headless(name="ray-w", image="i/x:1")
     assert [launch.session_id for launch in launches] == ["recovered"]
-    ops._resolve_ids_by_name.assert_called_once_with(name="ray-w", replicas=1)
+    ops._resolve_names.assert_called_once_with(["ray-w"])
 
 
 def test_create_headless_empty_create_and_no_match_raises() -> None:
@@ -173,7 +174,7 @@ def test_create_headless_empty_create_and_no_match_raises() -> None:
     sess = _cred_session(None)
     sess.create.return_value = []
     ops = _ops_with(sess)
-    ops._resolve_ids_by_name = MagicMock(return_value=[])
+    ops._resolve_names = MagicMock(return_value={})
     try:
         ops.create_headless(name="ray-w", image="i/x:1")
     except LaunchError as exc:
@@ -232,3 +233,74 @@ def test_auth_status_reports_unreadable_config(monkeypatch) -> None:
     status = CanfarOps().auth_status()
     assert status.authenticated is False
     assert "newer" in (status.message or "")
+
+
+def _stub_ops(monkeypatch):  # noqa: ANN001, ANN202
+    from canfar_workload import canfar_ops
+    from tests.skaha_stub import FakeSkaha
+
+    sk = FakeSkaha()
+    monkeypatch.setattr(CanfarOps, "_fresh_session", lambda _self: sk.session())
+    monkeypatch.setattr(canfar_ops, "_registry_credential", lambda _s, _i: None)
+    monkeypatch.setattr(canfar_ops.time, "sleep", lambda _s: None)
+    return sk, CanfarOps()
+
+
+def test_create_headless_maps_ids_to_their_replica_names(monkeypatch) -> None:
+    """A failed first replica must not shift the names of the ones that started."""
+    from canfar_workload.canfar_ops import LaunchError
+    from tests.skaha_stub import OK
+
+    sk, ops = _stub_ops(monkeypatch)
+    sk.plan = [(400, "bad"), OK, OK]
+    try:
+        ops.create_headless(name="w", image="i/x:1", replicas=3)
+    except LaunchError as exc:
+        got = {launch.name: launch.session_id for launch in exc.launches}
+        assert "1 of 3" in str(exc) and "HTTP 400: bad" in str(exc)
+    else:  # pragma: no cover
+        raise AssertionError("expected LaunchError")
+    assert got == {r["name"]: sid for sid, r in sk.sessions.items()}
+    assert set(got) == {"w-2", "w-3"}
+
+
+def test_create_headless_timed_out_replica_that_started_is_tracked(monkeypatch) -> None:
+    from tests.skaha_stub import OK, TIMEOUT_CREATED
+
+    sk, ops = _stub_ops(monkeypatch)
+    sk.plan = [TIMEOUT_CREATED, OK, TIMEOUT_CREATED]
+    launches = ops.create_headless(name="w", image="i/x:1", replicas=3)
+    assert {launch.name: launch.session_id for launch in launches} == {
+        r["name"]: sid for sid, r in sk.sessions.items()
+    }
+    assert len(launches) == 3
+
+
+def test_create_headless_timeout_without_session_is_an_error(monkeypatch) -> None:
+    from canfar_workload.canfar_ops import LaunchError
+    from tests.skaha_stub import OK, TIMEOUT
+
+    sk, ops = _stub_ops(monkeypatch)
+    sk.plan = [OK, TIMEOUT]
+    try:
+        ops.create_headless(name="w", image="i/x:1", replicas=2)
+    except LaunchError as exc:
+        assert [launch.name for launch in exc.launches] == ["w-1"]
+        assert "1 of 2" in str(exc)
+    else:  # pragma: no cover
+        raise AssertionError("expected LaunchError")
+
+
+def test_name_probe_ignores_a_terminating_namesake(monkeypatch) -> None:
+    from canfar_workload.canfar_ops import LaunchError
+    from tests.skaha_stub import TIMEOUT
+
+    sk, ops = _stub_ops(monkeypatch)
+    sk.add("fo-job-u1-a1", status="Terminating")
+    sk.plan = [TIMEOUT]
+    try:
+        ops.create_headless(name="fo-job-u1-a1", image="i/x:1")
+    except LaunchError as exc:
+        assert exc.launches == []
+    else:  # pragma: no cover
+        raise AssertionError("expected LaunchError")

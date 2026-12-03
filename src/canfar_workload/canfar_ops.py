@@ -133,45 +133,40 @@ class CanfarOps:
             "args": args,
             "env": dict(env) if env else None,
         }
-        ids, error = self._create_with_policy(session, kwargs, replicas, private=want_private)
-        retry_private = (
-            error is not None
-            and not want_private
-            and private is None
-            and has_credential
-            and _is_client_error(error)
-        )
-        if retry_private and error is not None:
+        started, failed = self._create_with_policy(session, kwargs, replicas, private=want_private)
+        # A timeout or 5xx does not mean Skaha refused: it often created the
+        # session anyway (slow image pull). Look those replicas up by name so
+        # they are tracked, not relaunched next to an untracked twin.
+        unsure = [n for n, exc in failed.items() if not _is_client_error(exc)]
+        if unsure:
+            for found_name, sid in self._resolve_names(unsure).items():
+                started[found_name] = sid
+                failed.pop(found_name, None)
+        refused = [exc for exc in failed.values() if _is_client_error(exc)]
+        if refused and not want_private and private is None and has_credential:
             logger.info(
                 "public launch of %s rejected (%s); retrying private",
                 image,
-                _skaha_error_text(error),
+                _skaha_error_text(refused[0]),
             )
-            remaining = replicas - len(ids)
-            more, error = self._create_with_policy(
-                session, kwargs, remaining, private=True, offset=len(ids)
+            retry = [n for n, exc in failed.items() if _is_client_error(exc)]
+            more, more_failed = self._create_with_policy(
+                session, kwargs, len(retry), private=True, offset=len(started)
             )
-            if more or error is None:
+            if more or not more_failed:
                 self._private_images.add(image)
-            ids = ids + more
-        if not ids and (error is None or not _is_client_error(error)):
-            # Client timeout on a slow pull: Skaha often accepted the create.
-            ids = self._resolve_ids_by_name(name=name, replicas=replicas)
-            if ids:
-                error = None
-        launches = [
-            SessionLaunch(
-                session_id=str(sid).strip(),
-                name=name if replicas == 1 else f"{name}-{idx + 1}",
-            )
-            for idx, sid in enumerate(ids)
-        ]
-        if error is not None:
+            for retried in retry:
+                failed.pop(retried, None)
+            started.update(more)
+            failed.update(more_failed)
+        launches = [SessionLaunch(session_id=sid, name=n) for n, sid in started.items()]
+        if failed:
+            first = next(iter(failed.values()))
             raise LaunchError(
-                f"Skaha refused {replicas - len(ids)} of {replicas} '{name}' session(s): "
-                f"{_skaha_error_text(error)}",
+                f"Skaha refused {len(failed)} of {replicas} '{name}' session(s): "
+                + "; ".join(dict.fromkeys(_skaha_error_text(e) for e in failed.values())),
                 launches=launches,
-            ) from error
+            ) from first
         if not launches:
             raise LaunchError("CANFAR session create returned no session ID")
         return launches
@@ -184,19 +179,42 @@ class CanfarOps:
         *,
         private: bool,
         offset: int = 0,
-    ) -> tuple[list[str], BaseException | None]:
-        """``session.create`` with ``errors='raise'``: (ids that started, error)."""
+    ) -> tuple[dict[str, str], dict[str, BaseException]]:
+        """``session.create`` with ``errors='raise'``, per replica session name.
+
+        Returns ``({name: session id}, {name: error})``. The canfar client
+        names replica *k* ``<name>-<k>`` (just ``<name>`` for one) and reports
+        failures keyed by 1-based replica number, with the IDs of the replicas
+        that did start, in order, as ``results``.
+        """
         if replicas <= 0:
-            return [], None
+            return {}, {}
         call = dict(kwargs)
-        if offset and replicas > 0:
+        if offset:
             call["name"] = f"{kwargs['name']}-r{offset}"
+        base = call["name"]
+        names = [base] if replicas == 1 else [f"{base}-{k}" for k in range(1, replicas + 1)]
         try:
             ids = session.create(**call, replicas=replicas, private=private, errors="raise")
-            return [str(i) for i in ids or []], None
-        except Exception as exc:  # noqa: BLE001 — classify below
-            partial = getattr(exc, "results", None) or []
-            return [str(i) for i in partial], exc
+        except Exception as exc:  # noqa: BLE001 — classify per replica below
+            partial = [str(i).strip() for i in getattr(exc, "results", None) or []]
+            errors = getattr(exc, "errors", None)
+            if isinstance(errors, dict) and errors:
+                failed = {
+                    names[int(k) - 1]: err
+                    for k, err in errors.items()
+                    if str(k).isdigit() and 1 <= int(k) <= replicas
+                }
+                ok_names = [n for n in names if n not in failed]
+            else:
+                failed = {n: exc for n in names[len(partial) :]}
+                ok_names = names[: len(partial)]
+            return dict(zip(ok_names, partial, strict=False)), failed
+        ids = [str(i).strip() for i in ids or [] if str(i).strip()]
+        started = dict(zip(names, ids, strict=False))
+        # No ID back for a replica: Skaha may still have created it.
+        missing = names[len(ids) :]
+        return started, {n: RuntimeError("Skaha returned no session ID") for n in missing}
 
     def create_contributed(
         self,
@@ -253,7 +271,13 @@ class CanfarOps:
     def _resolve_ids_by_name(self, *, name: str, replicas: int) -> list[str]:
         """Probe the session catalog when create returns no IDs."""
         expected = [name] if replicas == 1 else [f"{name}-{i}" for i in range(1, replicas + 1)]
+        found = self._resolve_names(expected)
+        return [found[n] for n in expected if n in found]
+
+    def _resolve_names(self, expected: list[str]) -> dict[str, str]:
+        """``{name: session id}`` for live sessions named in *expected* (retries)."""
         found: dict[str, str] = {}
+        replicas = len(expected)
         for attempt in range(1, 7):
             try:
                 # Own sessions only — view=all strips id/name (platform privacy).
@@ -263,12 +287,13 @@ class CanfarOps:
             for row in rows or []:
                 row_name = str(row.get("name") or "")
                 row_id = str(row.get("id") or "").strip()
-                if row_name in expected and row_id:
+                gone = str(row.get("status") or "") in _GONE_STATUSES
+                if row_name in expected and row_id and not gone:
                     found[row_name] = row_id
             if len(found) >= replicas:
                 break
             time.sleep(attempt * 2)
-        return [found[n] for n in expected if n in found]
+        return found
 
     def list_headless_sessions(self, *, name_prefix: str) -> list[dict[str, Any]]:
         # Do not pass view=all: that returns every user's sessions with id/name
@@ -346,6 +371,8 @@ class CanfarOps:
 
 
 _DEFAULT_REGISTRY_HOST = "images.canfar.net"
+# A session in one of these is not the one a create just started.
+_GONE_STATUSES = frozenset({"Terminating", "Failed", "Error", "Succeeded", "Completed"})
 
 
 def registry_host(image: str) -> str:

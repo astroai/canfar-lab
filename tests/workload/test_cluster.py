@@ -208,14 +208,16 @@ class TestCanfarOpsCreateHeadless:
         with (
             patch("canfar_workload.canfar_ops._registry_credential", return_value=MagicMock()),
             patch.object(ops, "_fresh_session") as mock_new,
-            patch.object(ops, "_resolve_ids_by_name", return_value=["recovered-sid"]) as probe,
+            patch.object(
+                ops, "_resolve_names", return_value={"ray-w-test": "recovered-sid"}
+            ) as probe,
         ):
             mock_sess = MagicMock()
             mock_sess.create.return_value = []
             mock_new.return_value = mock_sess
             results = ops.create_headless(name="ray-w-test", image="img")
             assert results[0].session_id == "recovered-sid"
-            probe.assert_called_once_with(name="ray-w-test", replicas=1)
+            probe.assert_called_once_with(["ray-w-test"])
 
     def test_create_contributed(self) -> None:
         ops = CanfarOps()
