@@ -838,7 +838,7 @@ class TestClusterStopTeardown:
         assert result["destroyed_manager"] is True
         assert result["destroyed_autoscaler_workers"] == ["as-9"]
         assert result["cleared_state"] == 1
-        assert destroyed == ["as-9", "sess-1"]
+        assert destroyed == ["sess-1", "as-9"]  # manager first
         assert client.stop_calls == 1
         assert not url_file.exists()
 
@@ -876,3 +876,77 @@ def test_ray_image_tag_falls_back_to_latest_for_local(monkeypatch: pytest.Monkey
     assert ray_image("ray-manager") == "images.canfar.net/astroai/ray-manager:latest"
     monkeypatch.delenv("RAY_IMAGE_TAG")
     assert ray_image("ray-worker").endswith(":latest")
+
+
+class _LiveAutoscalerOps:
+    """Skaha where the manager's autoscaler replaces deleted workers while it lives."""
+
+    def __init__(self) -> None:
+        self.manager_alive = True
+        self.workers = {"as-1": "ray-as-default-cpu-s0-1764710000000"}
+        self.destroyed: list[str] = []
+        self._n = 1
+
+    def find_manager(self):
+        if not self.manager_alive:
+            return None
+        return {"id": "mgr-1", "name": "raymgr", "status": "Running"}
+
+    def list_headless_sessions(self, **kwargs):
+        return [{"id": k, "name": v, "status": "Pending"} for k, v in self.workers.items()]
+
+    def destroy(self, session_id: str) -> bool:
+        self.destroyed.append(session_id)
+        if session_id == "mgr-1":
+            self.manager_alive = False
+            return True
+        self.workers.pop(session_id, None)
+        if self.manager_alive:  # min_workers / queued tasks: Ray relaunches
+            self._n += 1
+            self.workers[f"as-{self._n}"] = "ray-as-default-cpu-s0-1764710000001"
+        return True
+
+    def session_failure_detail(self, session_id: str):
+        return None
+
+    def create_contributed(self, **kwargs):
+        return None
+
+    def create_headless(self, **kwargs):
+        return []
+
+
+def test_cluster_stop_leaves_no_worker_the_autoscaler_relaunched(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from canfar_workload.cli import cluster_stop_payload
+
+    monkeypatch.setenv("HOME", str(tmp_path))
+    ops = _LiveAutoscalerOps()
+    monkeypatch.setattr("canfar_workload.canfar_ops.CanfarOps", lambda: ops)
+    monkeypatch.setattr(
+        "canfar_workload.cli._manager_client", lambda addr=None: _FakeManagerClient()
+    )
+    result = cluster_stop_payload()
+    assert result["destroyed_manager"] is True
+    assert ops.workers == {}, ops.workers
+
+
+def test_cluster_start_replacing_a_manager_leaves_no_old_worker(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from canfar_workload.cli import cluster_start_payload
+
+    monkeypatch.setenv("HOME", str(tmp_path))
+    ops = _LiveAutoscalerOps()
+    monkeypatch.setattr("canfar_workload.canfar_ops.CanfarOps", lambda: ops)
+    monkeypatch.setattr(
+        "canfar_workload.dashboard.resolve_dashboard_url", lambda: "https://mgr/dashboard"
+    )
+    monkeypatch.setattr("canfar_workload.dashboard.persist_connect_url", lambda *a, **k: None)
+    monkeypatch.setattr("canfar_workload.dashboard.clear_persisted_connect_urls", lambda: 0)
+    monkeypatch.setattr("canfar_workload.cli._manager_client", lambda base: _FakeManagerClient())
+    monkeypatch.setattr("canfar_workload.cli._running_jobs", lambda address: [])
+    result = cluster_start_payload()  # no cluster.json: an older manager is replaced
+    assert result["replaced_manager"] is True
+    assert ops.workers == {}, ops.workers

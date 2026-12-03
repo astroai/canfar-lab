@@ -808,10 +808,11 @@ def _cluster_start_locked(
             from .dashboard import clear_persisted_connect_urls
 
             old_name = previous.name if previous is not None else None
-            destroy_autoscaler_workers(ops, cluster_name=old_name)
+            # Manager first: while its autoscaler runs it replaces deleted workers.
             mid = str((manager or {}).get("id") or "").strip()
             if mid:
                 ops.destroy(mid)
+            destroy_autoscaler_workers(ops, cluster_name=old_name)
             clear_persisted_connect_urls()
             replaced_manager = True
             existing_manager = False
@@ -1206,15 +1207,17 @@ def _cluster_stop_locked(*, address: str | None) -> dict[str, Any]:
         raise RuntimeError("The canfar client is required to tear down the manager.") from exc
 
     ops = CanfarOps()
-    # Always delete ray-as-* even when the manager API is down: those
-    # sessions belong to Ray's autoscaler, not the manager's state store.
-    destroyed_autoscaler = destroy_autoscaler_workers(ops)
+    # The manager goes first: its Ray autoscaler replaces worker sessions
+    # deleted while it runs (min_workers, queued tasks), and those would be
+    # orphaned. Then delete ray-as-* even when the manager API is down: they
+    # belong to Ray's autoscaler, not the manager's state store.
     manager = ops.find_manager()
     detail: str | None = None
     if manager and manager.get("id"):
         destroyed_manager = bool(ops.destroy(str(manager["id"])))
         if not destroyed_manager:
             detail = ops.session_failure_detail(str(manager["id"]))
+    destroyed_autoscaler = destroy_autoscaler_workers(ops)
     cleared = clear_persisted_connect_urls()
     return {
         "stopped_cluster": stopped_cluster,
