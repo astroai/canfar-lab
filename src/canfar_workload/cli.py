@@ -715,9 +715,13 @@ def cluster_start_payload(
     Pool changes on a running cluster apply live (Ray re-reads the config).
     A manager is only replaced when its own settings change (image, mode,
     name, autoscaler version), and never while jobs run unless ``force``.
+
+    The control lock covers the config write and the manager launch only:
+    waiting for a Pending manager can take longer than the lock's staleness
+    age, after which another session would break the lock and race this one.
     """
     with _cluster_control_lock():
-        return _cluster_start_locked(
+        started = _cluster_start_locked(
             address=address,
             legacy={
                 "min_workers": int(min_workers),
@@ -736,6 +740,7 @@ def cluster_start_payload(
             gcs_reconnect_timeout_s=gcs_reconnect_timeout_s,
             force=force,
         )
+    return _cluster_start_wait(address=address, timeout=timeout, **started)
 
 
 def _cluster_start_locked(
@@ -752,9 +757,8 @@ def _cluster_start_locked(
     gcs_reconnect_timeout_s: int | None,
     force: bool,
 ) -> dict[str, Any]:
-    """Cluster start body — caller holds the control lock."""
+    """Write the config and launch/replace the manager — caller holds the lock."""
     from .cluster_config import load_cluster_config, save_cluster_config
-    from .dashboard import persist_connect_url, resolve_dashboard_url
 
     previous = load_cluster_config()
     config = _requested_config(
@@ -827,6 +831,27 @@ def _cluster_start_locked(
             created_manager = True
     else:
         save_cluster_config(config)
+    return {
+        "config": config,
+        "created_manager": created_manager,
+        "replaced_manager": replaced_manager,
+        "existing_manager": existing_manager,
+        "pools_updated_live": pools_updated_live,
+    }
+
+
+def _cluster_start_wait(
+    *,
+    address: str | None,
+    timeout: int,
+    config: Any,
+    created_manager: bool,
+    replaced_manager: bool,
+    existing_manager: bool,
+    pools_updated_live: bool,
+) -> dict[str, Any]:
+    """Wait for the manager to answer and build the result (no lock held)."""
+    from .dashboard import persist_connect_url, resolve_dashboard_url
 
     if address:
         base = address.rstrip("/")

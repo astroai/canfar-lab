@@ -950,3 +950,31 @@ def test_cluster_start_replacing_a_manager_leaves_no_old_worker(
     result = cluster_start_payload()  # no cluster.json: an older manager is replaced
     assert result["replaced_manager"] is True
     assert ops.workers == {}, ops.workers
+
+
+def test_cluster_start_waits_for_the_manager_outside_the_control_lock(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A Pending manager can take longer than the lock's stale age (600 s)."""
+    from canfar_workload.cli import cluster_start_payload
+
+    monkeypatch.setenv("HOME", str(tmp_path))
+    lock = tmp_path / ".canfar/lab/ray/control.lock"
+    ops = _StartOps()
+    _StartOps.manager = None
+    seen: list[bool] = []
+
+    class Client(_FakeManagerClient):
+        def wait_ready(self, timeout_seconds: int = 0) -> bool:
+            seen.append(lock.exists())
+            return True
+
+    monkeypatch.setattr("canfar_workload.canfar_ops.CanfarOps", lambda: ops)
+    monkeypatch.setattr(
+        "canfar_workload.dashboard.resolve_dashboard_url", lambda: "https://mgr/dashboard"
+    )
+    monkeypatch.setattr("canfar_workload.dashboard.persist_connect_url", lambda *a, **k: None)
+    monkeypatch.setattr("canfar_workload.cli._manager_client", lambda base: Client())
+    result = cluster_start_payload()
+    assert result["created_manager"] is True
+    assert seen == [False]
