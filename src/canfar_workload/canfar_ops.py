@@ -251,16 +251,22 @@ class CanfarOps:
                     cores=cores,
                     ram=ram,
                     kind="contributed",
+                    errors="raise",
                 )
                 or []
             )
         except Exception as exc:  # noqa: BLE001 — Skaha may still accept the session
             create_error = exc
             ids = []
+        if create_error is not None and _is_client_error(create_error):
+            # Skaha refused (session limit, image not allowed): say why, no probe.
+            raise RuntimeError(
+                f"Skaha refused the '{name}' session: {_skaha_error_text(create_error)}"
+            ) from create_error
         if not ids:
             ids = self._resolve_ids_by_name(name=name, replicas=1)
         if not ids:
-            detail = f" ({create_error})" if create_error else ""
+            detail = f" ({_skaha_error_text(create_error)})" if create_error else ""
             raise RuntimeError(
                 f"CANFAR session create returned no session ID{detail}"
             ) from create_error

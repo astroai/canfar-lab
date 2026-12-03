@@ -317,3 +317,23 @@ def test_launch_error_says_whether_skaha_refused(monkeypatch, plan, refused) -> 
     with pytest.raises(LaunchError) as info:
         ops.create_headless(name="w", image="i/x:1")
     assert info.value.refused is refused
+
+
+def test_create_contributed_reports_skaha_text_without_probing(monkeypatch) -> None:
+    """A refused manager launch (e.g. the interactive session limit) says why."""
+    sk, ops = _stub_ops(monkeypatch)
+    sk.plan = [(400, "session limit reached: 3 interactive sessions")]
+    probes: list[str] = []
+    monkeypatch.setattr(ops, "_resolve_names", lambda names: probes.extend(names) or {})
+    with pytest.raises(RuntimeError, match="session limit reached"):
+        ops.create_contributed(name="raymgr", image="i/x:1")
+    assert probes == []
+
+
+def test_create_contributed_timeout_that_created_is_found(monkeypatch) -> None:
+    from tests.skaha_stub import TIMEOUT_CREATED
+
+    sk, ops = _stub_ops(monkeypatch)
+    sk.plan = [TIMEOUT_CREATED]
+    launch = ops.create_contributed(name="raymgr", image="i/x:1")
+    assert launch.session_id in sk.sessions
