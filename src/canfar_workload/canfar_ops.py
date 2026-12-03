@@ -38,11 +38,22 @@ class SessionLaunch:
 
 
 class LaunchError(RuntimeError):
-    """A Skaha launch failed; ``launches`` lists sessions that did start."""
+    """A Skaha launch failed; ``launches`` lists sessions that did start.
 
-    def __init__(self, message: str, *, launches: list[SessionLaunch] | None = None) -> None:
+    ``refused`` is True when Skaha rejected every failed replica with a 4xx
+    (bad image, bad args): retrying the same request will not help.
+    """
+
+    def __init__(
+        self,
+        message: str,
+        *,
+        launches: list[SessionLaunch] | None = None,
+        refused: bool = False,
+    ) -> None:
         super().__init__(message)
         self.launches = list(launches or [])
+        self.refused = refused
 
 
 class CanfarOps:
@@ -166,6 +177,7 @@ class CanfarOps:
                 f"Skaha refused {len(failed)} of {replicas} '{name}' session(s): "
                 + "; ".join(dict.fromkeys(_skaha_error_text(e) for e in failed.values())),
                 launches=launches,
+                refused=all(_is_client_error(e) for e in failed.values()),
             ) from first
         if not launches:
             raise LaunchError("CANFAR session create returned no session ID")

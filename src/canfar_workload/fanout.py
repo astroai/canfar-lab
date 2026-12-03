@@ -179,6 +179,8 @@ class UnitState:
     launched_at: float | None = None
     finished_at: float | None = None
     last_error: str | None = None
+    # Launches Skaha refused (4xx) in a row; past ``retries`` the unit fails.
+    refused: int = 0
 
 
 class Ledger:
@@ -337,9 +339,10 @@ class Fanout:
                 break  # fixed shapes: do not stack more Pending requests
             if self.cancelled():
                 break
-            if self._launch(unit, st, now):
-                active += 1
-                pending += 1
+            if not self._launch(unit, st, now):
+                break  # Skaha is refusing or failing: do not try every unit now
+            active += 1
+            pending += 1
         self.ledger.meta["updated_at"] = round(now, 1)
         self.ledger.save()
         return self.ledger.counts()
@@ -447,12 +450,17 @@ class Fanout:
             st.last_error = str(exc)[:500]
             self.ledger.event(unit.id, "launch-error", error=st.last_error)
             logger.warning("fanout: launch %s failed: %s", name, exc)
+            if getattr(exc, "refused", False):
+                st.refused += 1
+                if st.refused > self.m.retries:
+                    self._finish(unit.id, st, "failed", now, note="Skaha refused the launch")
             return False
         if not launches:
             st.status = "queued"
             st.last_error = "Skaha returned no session"
             return False
         st.status = "pending"
+        st.refused = 0
         st.attempts += 1
         st.session_id = launches[0].session_id
         st.session_name = name

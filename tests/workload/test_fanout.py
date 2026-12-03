@@ -308,3 +308,17 @@ def test_unit_ids_that_collide_as_session_names_are_rejected() -> None:
     manifest = Manifest(name="job", image="x", units=[Unit("W3_001"), Unit("w3-001")])
     with pytest.raises(ValueError, match="same session name"):
         manifest.validate()
+
+
+def test_a_refused_image_neither_floods_skaha_nor_runs_forever(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    sk, _clock, new = _skaha_fan(tmp_path, monkeypatch, n=50, max_active=4, retries=1)
+    sk.plan = [(400, "image not found")] * 1000
+    fan = new()
+    fan.step()
+    assert len(sk.creates) == 1  # one refusal stops this step's launches
+    counts = fan.run(poll_s=0, sleep=lambda _s: None)
+    assert fan.finished() and counts == {"failed": 50}
+    assert "image not found" in (fan.ledger.units["u7"].last_error or "")
+    assert len(sk.creates) <= 50 * 2 + 1

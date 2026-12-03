@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from unittest.mock import MagicMock
 
+import pytest
+
 from canfar_workload.canfar_ops import CanfarOps
 
 
@@ -304,3 +306,14 @@ def test_name_probe_ignores_a_terminating_namesake(monkeypatch) -> None:
         assert exc.launches == []
     else:  # pragma: no cover
         raise AssertionError("expected LaunchError")
+
+
+@pytest.mark.parametrize(("plan", "refused"), [([(400, "bad")], True), ([(503, "busy")], False)])
+def test_launch_error_says_whether_skaha_refused(monkeypatch, plan, refused) -> None:  # noqa: ANN001
+    from canfar_workload.canfar_ops import LaunchError
+
+    sk, ops = _stub_ops(monkeypatch)
+    sk.plan = list(plan)
+    with pytest.raises(LaunchError) as info:
+        ops.create_headless(name="w", image="i/x:1")
+    assert info.value.refused is refused
