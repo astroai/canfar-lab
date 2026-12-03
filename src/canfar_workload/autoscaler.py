@@ -96,6 +96,9 @@ _LOG_LOOKUPS_PER_REFRESH = 4
 _STATUS_WRITE_EVERY_S = 30
 # A worker Running with an IP this long ends a pool's run of failed workers.
 _HEALTHY_AFTER_S = 120
+# A worker failing this long after its session started is not a crash loop
+# (e.g. workers of a restarted manager losing their head): no backoff.
+_CRASH_LOOP_AGE_S = 30 * 60
 
 
 def autoscaler_worker_prefix(cluster_name: str) -> str:
@@ -317,13 +320,22 @@ class PoolScaler:
                 message = f"worker {sid} {status}" + (f": {detail}" if detail else "")
                 self.error(pool, message)
                 self.event(pool, "session_failed", message, session=sid)
-                if parsed:
+                if parsed and self._looks_like_crash_loop(sid, row):
                     st.failed_streak += 1
                     self._back_off(pool, st, self.clock(), st.failed_streak)
             with contextlib.suppress(Exception):
                 self.ops.destroy(sid)
             self._deleted[sid] = self.clock()
             self._ips.pop(sid, None)
+
+    def _looks_like_crash_loop(self, sid: str, row: dict[str, Any]) -> bool:
+        """A failure that should hold launches: the worker never stayed up."""
+        now = self.clock()
+        since = self._up_since.get(sid)
+        if since is not None and now - since >= _HEALTHY_AFTER_S:
+            return False
+        age = session_age_seconds(row, now=now)
+        return age is None or age < _CRASH_LOOP_AGE_S
 
     def _note_healthy(self, live: dict[str, WorkerSession], now: float) -> None:
         """A worker that stays up ends its pool's run of failed workers."""

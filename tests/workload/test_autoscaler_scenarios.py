@@ -434,6 +434,30 @@ def test_manager_restart_adopts_existing_workers(h: Harness) -> None:
     assert h.pool_state("cpu").backoff_until == backoff
 
 
+def test_workers_lost_with_a_restarted_manager_do_not_hold_new_launches(h: Harness) -> None:
+    """Old workers exit when their head goes away; that is not a crash loop."""
+    h.ask("cpu", 3)
+    for _ in range(2):
+        h.update()
+        for row in h.live("cpu"):
+            if row["status"] == "Pending":
+                h.join(row["id"])
+    h.update()
+    assert len(h.joined) == 3
+    h.clock.advance(3600)
+    old = [r["id"] for r in h.live("cpu")]
+    h.start()
+    h.update()
+    for sid in old:
+        h.sk.set_status(sid, "Failed", statusMessage="GCS unreachable")
+        h.joined.pop(sid)
+    h.update(2)
+    st = h.pool_state("cpu")
+    assert st.failed_total == 3 and st.failed_streak == 0
+    assert st.backoff_until <= h.clock()
+    assert len(h.live("cpu")) >= 2  # replacements launched right away
+
+
 def test_restart_with_pending_workers_does_not_launch_more(h: Harness) -> None:
     h.ask("cpu", 2)
     h.update()
