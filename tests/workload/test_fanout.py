@@ -172,12 +172,12 @@ def test_cancel(tmp_path: Path) -> None:
 def test_load_manifest(tmp_path: Path) -> None:
     path = tmp_path / "w3.yaml"
     path.write_text(
-        "name: cfht-w3\nimage: improc\nargs: /arc/run.sh {unit}\nmax_active: 8\n"
+        "name: cfhtw3\nimage: improc\nargs: /arc/run.sh {unit}\nmax_active: 8\n"
         "shape: {flexible: true, cores: 4, ram_gb: 16}\n"
         "units: [a1, {id: b2, args: /arc/special.sh b2, env: {K: v}}]\n"
     )
     m = load_manifest(path)
-    assert m.name == "cfht-w3" and m.max_active == 8 and len(m.units) == 2
+    assert m.name == "cfhtw3" and m.max_active == 8 and len(m.units) == 2
     assert m.unit_args(m.units[1]) == "/arc/special.sh b2"
     assert m.shapes()[0].describe() == "flexible 4c/16G"
 
@@ -322,3 +322,11 @@ def test_a_refused_image_neither_floods_skaha_nor_runs_forever(
     assert fan.finished() and counts == {"failed": 50}
     assert "image not found" in (fan.ledger.units["u7"].last_error or "")
     assert len(sk.creates) <= 50 * 2 + 1
+
+
+@pytest.mark.parametrize("name", ["a-b", "cfht-2026", "-x", "X"])
+def test_fanout_names_cannot_prefix_another_fanout(name: str) -> None:
+    # "fo-a-" would also match fanout "a-b"'s sessions (cancel would delete them).
+    with pytest.raises(ValueError, match="fanout name"):
+        Manifest(name=name, image="x", units=[Unit("u")]).validate()
+    Manifest(name="ab2026", image="x", units=[Unit("u")]).validate()

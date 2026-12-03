@@ -30,7 +30,9 @@ from typing import Any
 
 from canfar_workload.pools import NodePool, default_pools
 
-_CLUSTER_NAME_RE = re.compile(r"^[a-z][a-z0-9-]{0,19}$")
+# No "-": worker sessions are ray-as-<cluster>-<pool>-…, and pool names use "-",
+# so a hyphenated cluster ("c1-big") would share a prefix with another ("c1").
+_CLUSTER_NAME_RE = re.compile(r"^[a-z][a-z0-9]{0,19}$")
 DEFAULT_CLUSTER_NAME = "default"
 MANAGER_MODES = ("contributed", "headless")
 _HEAD_TYPE = "ray.head.default"
@@ -87,7 +89,10 @@ class ClusterConfig:
 
     def validate(self) -> None:
         if not _CLUSTER_NAME_RE.match(self.name):
-            raise ValueError(f"cluster name {self.name!r}: 1-20 lowercase letters, digits or '-'")
+            raise ValueError(
+                f"cluster name {self.name!r}: 1-20 lowercase letters or digits, "
+                "starting with a letter"
+            )
         if self.mode not in MANAGER_MODES:
             raise ValueError(f"mode must be one of {MANAGER_MODES}")
         if self.autoscaler_version not in (1, 2):

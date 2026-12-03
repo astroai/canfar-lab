@@ -134,7 +134,7 @@ flexible first, retries, and a resumable ledger.
 | `fanout cancel MANIFEST` | Stop a fanout: delete its live sessions (tracked or not) and stop a running supervisor; units go back to queued |
 
 ```yaml
-name: cfht-w3
+name: cfhtw3
 image: improc
 cmd: bash
 args: /arc/projects/cfht/run_unit.sh {unit}   # no `$`; Skaha splits on spaces

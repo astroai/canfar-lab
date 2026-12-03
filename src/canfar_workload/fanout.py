@@ -8,7 +8,7 @@ stopped and resumed from any session. It generalises cfhtcast's
 
 Manifest (YAML or JSON)::
 
-    name: cfhtcast-w3            # job name: sessions are fo-<name>-<unit>-a<n>
+    name: cfhtcastw3             # job name (letters, digits): sessions are fo-<name>-<unit>-a<n>
     image: improc                # short AstroAI name or a full image reference
     cmd: bash
     args: /arc/projects/cfht/run_unit.sh {unit}
@@ -59,7 +59,9 @@ SESSION_PREFIX = "fo-"
 SUCCESS = {"Succeeded", "Completed"}
 FAILURE = {"Failed", "Error"}
 _UNIT_RE = re.compile(r"[^a-z0-9-]+")
-_JOB_RE = re.compile(r"^[a-z][a-z0-9-]{0,23}$")
+# No "-": sessions are fo-<name>-<unit>-a<n>, so a hyphenated name ("a-b") would
+# share a prefix with another fanout ("a") and cancel could delete its sessions.
+_JOB_RE = re.compile(r"^[a-z][a-z0-9]{0,23}$")
 _EVENTS_KEPT = 2000
 # A "launching" unit whose session is not listed after this long is requeued.
 _LAUNCH_GRACE_S = 120
@@ -89,7 +91,7 @@ class Manifest:
     def validate(self) -> None:
         if not _JOB_RE.match(self.name):
             raise ValueError(
-                f"fanout name {self.name!r}: 1-24 lowercase letters, digits or '-', "
+                f"fanout name {self.name!r}: 1-24 lowercase letters or digits, "
                 "starting with a letter"
             )
         if self.max_active < 1 or self.retries < 0:
