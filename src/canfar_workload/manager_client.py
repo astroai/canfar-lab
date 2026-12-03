@@ -46,7 +46,7 @@ def _client_cert() -> tuple[str, str] | str | None:
     return None
 
 
-def _auth_headers() -> dict[str, str]:
+def _auth_headers(url: str | None = None) -> dict[str, str]:
     """CANFAR platform token (ingress) plus the Ray token (manager API auth).
 
     The manager accepts the Ray token in ``Authorization`` or
@@ -54,7 +54,7 @@ def _auth_headers() -> dict[str, str]:
     """
     from canfar_workload.ray_auth import ray_auth_headers
 
-    return ray_auth_headers()
+    return ray_auth_headers(url=url)
 
 
 class ManagerClient:
@@ -66,7 +66,7 @@ class ManagerClient:
 
     def _request(self, method: str, path: str, **kwargs: Any) -> httpx.Response:
         cert = _client_cert()
-        headers = _auth_headers()
+        headers = _auth_headers(self.base_url)
         headers.update(kwargs.pop("headers", {}))
         with httpx.Client(timeout=self.timeout, cert=cert, headers=headers) as client:
             return client.request(method, f"{self.base_url}{path}", **kwargs)

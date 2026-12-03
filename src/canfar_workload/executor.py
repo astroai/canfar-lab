@@ -55,7 +55,7 @@ def make_jobs_client(address: str, *, cls: type[Any] | None = None) -> Any:
     from .ray_auth import ray_auth_headers
 
     base = cls or _job_submission_client_class()
-    headers = ray_auth_headers()
+    headers = ray_auth_headers(url=address)
     # Only the HTTPS session ingress wants the x509 proxy; the head's own
     # dashboard (127.0.0.1, or a headless manager's pod IP) takes the token.
     cert = _client_cert() if address.startswith("https://") else None

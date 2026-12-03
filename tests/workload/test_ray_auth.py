@@ -121,3 +121,66 @@ def test_jobs_client_local_has_no_cert(token_file: Path, monkeypatch: pytest.Mon
     client._do_request("GET", "/api/jobs/")
     assert "cert" not in client.calls[0]
     assert client.headers["X-Ray-Authorization"] == "Bearer tok123"
+
+
+def test_plain_http_targets_get_the_ray_token_not_the_platform_token(
+    token_file: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Ray's dashboard reads Authorization first: a CANFAR token there is a 403.
+
+    Plain HTTP is the head itself or a headless manager's pod IP; the platform
+    token must not go there (in clear text, and Ray would reject it).
+    """
+    monkeypatch.setenv("CANFAR_TOKEN", "platform")
+    expected = {"Authorization": "Bearer tok123", "X-Ray-Authorization": "Bearer tok123"}
+    assert ray_auth.ray_auth_headers(url="http://10.0.0.5:8265") == expected
+    assert ray_auth.ray_auth_headers(url="https://ws-uv.canfar.net/session/contrib/x") == {
+        "Authorization": "Bearer platform",
+        "X-Ray-Authorization": "Bearer tok123",
+    }
+
+
+def test_jobs_client_on_http_sends_the_ray_token(
+    token_file: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from canfar_workload.executor import make_jobs_client
+
+    monkeypatch.setenv("CANFAR_TOKEN", "platform")
+    seen: dict[str, object] = {}
+
+    class Base:
+        def __init__(self, address: str, headers: dict[str, str]) -> None:
+            seen["headers"] = headers
+
+    make_jobs_client("http://10.0.0.5:8265", cls=Base)
+    assert seen["headers"] == {
+        "Authorization": "Bearer tok123",
+        "X-Ray-Authorization": "Bearer tok123",
+    }
+
+
+def test_manager_client_on_http_sends_the_ray_token(
+    token_file: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import httpx
+
+    from canfar_workload.manager_client import ManagerClient
+
+    monkeypatch.setenv("CANFAR_TOKEN", "platform")
+    sent: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        sent.append(request)
+        return httpx.Response(200, json={})
+
+    real_client = httpx.Client
+
+    def client(**kw):  # noqa: ANN003, ANN202
+        return real_client(transport=httpx.MockTransport(handler), **kw)
+
+    monkeypatch.setattr(httpx, "Client", client)
+    ManagerClient("http://10.0.0.5:5000").status()
+    ManagerClient("https://ws-uv.canfar.net/session/contrib/abc").status()
+    assert sent[0].headers["authorization"] == "Bearer tok123"
+    assert sent[1].headers["authorization"] == "Bearer platform"
+    assert sent[1].headers["x-ray-authorization"] == "Bearer tok123"

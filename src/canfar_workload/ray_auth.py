@@ -78,15 +78,20 @@ def token_file_mode(path: Path | None = None) -> int | None:
         return None
 
 
-def ray_auth_headers(token: str | None = None) -> dict[str, str]:
+def ray_auth_headers(token: str | None = None, *, url: str | None = None) -> dict[str, str]:
     """Headers for the Ray Dashboard / Jobs API and the manager API.
 
     Always ``X-Ray-Authorization``; also ``Authorization`` unless a CANFAR
-    platform token owns that header.
+    platform token owns that header. The CANFAR token is only for the HTTPS
+    session ingress: for a plain-HTTP *url* (the head itself, or a headless
+    manager's pod IP) ``Authorization`` carries the Ray token, which Ray's
+    dashboard reads first, and the platform token is not sent in clear text.
     """
     token = token if token is not None else read_ray_token()
     headers: dict[str, str] = {}
     canfar_token = os.environ.get("CANFAR_TOKEN", "").strip()
+    if url is not None and not url.strip().lower().startswith("https://"):
+        canfar_token = ""
     if canfar_token:
         headers["Authorization"] = f"Bearer {canfar_token}"
     if token:
