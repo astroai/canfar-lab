@@ -332,6 +332,33 @@ def test_failed_sessions_are_recorded_then_deleted(autoscaler, home: Path) -> No
     assert "OOMKilled" in (st.last_error or "")
 
 
+def test_crash_looping_workers_back_off_exponentially(autoscaler, home: Path) -> None:
+    """Skaha accepts every launch but each worker fails (bad image or token)."""
+    ops, clock = FakeOps(), Clock()
+    scaler = _scaler(autoscaler, _config(), ops, clock)
+    st = scaler.pool_state("cpu-io")
+    holds = []
+    for _ in range(3):
+        scaler.refresh()
+        [sid] = scaler.launch("cpu-io", 1)
+        ops.sessions[sid]["status"] = "Failed"
+        scaler.refresh()
+        holds.append(st.backoff_until - clock.t)
+        assert scaler.launch("cpu-io", 1) == []  # held
+        clock.t = st.backoff_until + 1
+    assert holds == [20, 40, 80]
+    assert st.failed_streak == 3 and st.consecutive_failures == 0
+    # A worker that stays up for a while ends the streak.
+    scaler.refresh()
+    [sid] = scaler.launch("cpu-io", 1)
+    ops.sessions[sid]["status"] = "Running"
+    scaler._ips[sid] = "10.0.0.9"
+    scaler.refresh()
+    clock.t += 121
+    scaler.refresh()
+    assert st.failed_streak == 0
+
+
 def test_unknown_pool_workers_are_drained(autoscaler, home: Path) -> None:
     ops, clock = FakeOps(), Clock()
     scaler = _scaler(autoscaler, _config(), ops, clock)

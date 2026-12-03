@@ -94,6 +94,8 @@ _BACKOFF_MAX_S = 600
 _SHAPE_ESCALATE_AFTER = 2
 _LOG_LOOKUPS_PER_REFRESH = 4
 _STATUS_WRITE_EVERY_S = 30
+# A worker Running with an IP this long ends a pool's run of failed workers.
+_HEALTHY_AFTER_S = 120
 
 
 def autoscaler_worker_prefix(cluster_name: str) -> str:
@@ -142,6 +144,9 @@ class PoolState:
     pending_timeouts: int = 0
     # Launch requests Skaha refused (failed_total counts sessions that failed).
     launch_errors_total: int = 0
+    # Workers that failed since a worker of the pool last stayed up; drives
+    # the same backoff as refused launches (a crash-looping image or token).
+    failed_streak: int = 0
     oom_kills: int = 0
     last_error: str | None = None
     last_error_at: float | None = None
@@ -190,6 +195,8 @@ class PoolScaler:
         self._last_written: tuple[float, str] = (0.0, "")
         # backoff_until already reported per pool (one event per backoff window).
         self._backoff_logged: dict[str, float] = {}
+        # First time each worker was seen Running with an IP.
+        self._up_since: dict[str, float] = {}
         self._lock = threading.RLock()
 
     # -- state persistence -------------------------------------------------
@@ -281,6 +288,7 @@ class PoolScaler:
                 )
             self._gc_terminal(terminal)
             self._resolve_ips(live)
+            self._note_healthy(live, now)
             self._enforce_pending_budgets(live, now)
             self._expire_levels(now)
             self._forget_deleted(now)
@@ -309,10 +317,39 @@ class PoolScaler:
                 message = f"worker {sid} {status}" + (f": {detail}" if detail else "")
                 self.error(pool, message)
                 self.event(pool, "session_failed", message, session=sid)
+                if parsed:
+                    st.failed_streak += 1
+                    self._back_off(pool, st, self.clock(), st.failed_streak)
             with contextlib.suppress(Exception):
                 self.ops.destroy(sid)
             self._deleted[sid] = self.clock()
             self._ips.pop(sid, None)
+
+    def _note_healthy(self, live: dict[str, WorkerSession], now: float) -> None:
+        """A worker that stays up ends its pool's run of failed workers."""
+        for sid in list(self._up_since):
+            if sid not in live:
+                self._up_since.pop(sid, None)
+        for sid, worker in live.items():
+            if worker.status != "Running" or not worker.ip:
+                continue
+            since = self._up_since.setdefault(sid, now)
+            st = self.state.pools.get(worker.pool)
+            if st is not None and st.failed_streak and now - since >= _HEALTHY_AFTER_S:
+                st.failed_streak = 0
+
+    def _back_off(self, pool_name: str, st: PoolState, now: float, failures: int) -> int:
+        """Hold launches for 20 s, 40 s, ... (max 10 min); escalate the shape."""
+        delay = min(_BACKOFF_MAX_S, _BACKOFF_BASE_S * 2 ** min(failures - 1, 16))
+        st.backoff_until = max(st.backoff_until, now + delay)
+        pool = self.config.pools.get(pool_name)
+        if pool is not None and failures >= _SHAPE_ESCALATE_AFTER:
+            shapes = pool.shapes()
+            level = min(st.level, len(shapes) - 1)
+            if level + 1 < len(shapes):
+                st.level = level + 1
+                st.level_until = now + _LEVEL_HOLD_S
+        return delay
 
     def _failure_from_logs(self, sid: str) -> str | None:
         try:
@@ -426,8 +463,8 @@ class PoolScaler:
                         pool_name,
                         "backoff",
                         f"holding {count} launch(es) for "
-                        f"{int(st.backoff_until - now)}s after {st.consecutive_failures} "
-                        "failure(s)",
+                        f"{int(st.backoff_until - now)}s after "
+                        f"{st.consecutive_failures + st.failed_streak} failure(s)",
                     )
                 return []
             mine = [w for w in self.workers.values() if w.pool == pool_name]
@@ -475,11 +512,7 @@ class PoolScaler:
             if error:
                 st.consecutive_failures += 1
                 st.launch_errors_total += 1
-                delay = min(_BACKOFF_MAX_S, _BACKOFF_BASE_S * 2 ** (st.consecutive_failures - 1))
-                st.backoff_until = now + delay
-                if st.consecutive_failures >= _SHAPE_ESCALATE_AFTER and level + 1 < len(shapes):
-                    st.level = level + 1
-                    st.level_until = now + _LEVEL_HOLD_S
+                delay = self._back_off(pool_name, st, now, st.consecutive_failures)
                 self.error(pool_name, error)
                 self.event(pool_name, "launch_failed", f"{error} (retry in {delay}s)")
             elif started:

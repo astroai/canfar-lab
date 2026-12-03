@@ -328,7 +328,42 @@ def test_failed_worker_is_recorded_deleted_and_replaced(h: Harness) -> None:
     assert st.failed_total == 1 and st.oom_kills == 1
     assert row["id"] in h.sk.destroyed
     h.update()
+    assert h.live("cpu") == []  # a short backoff first
+    h.clock.advance(21)
+    h.update()
     assert len(h.live("cpu")) == 1
+
+
+def test_workers_that_keep_failing_back_off(h: Harness) -> None:
+    """A crash-looping pool (bad image, wrong token) must not relaunch every update."""
+    h.ask("cpu", 1)
+    for _ in range(6):
+        h.update()
+        for row in h.live("cpu"):
+            h.sk.set_status(row["id"], "Failed", statusMessage="InvalidAuthToken")
+        h.clock.advance(10)
+    assert len(h.sk.creates) <= 3, len(h.sk.creates)
+    st = h.pool_state("cpu")
+    assert st.backoff_until > h.clock()
+    # Each failure doubles the hold.
+    delays = []
+    for _ in range(3):
+        h.clock.t = st.backoff_until + 1
+        h.update()
+        (row,) = h.live("cpu")
+        h.sk.set_status(row["id"], "Failed", statusMessage="InvalidAuthToken")
+        h.update()
+        delays.append(round(st.backoff_until - h.clock()))
+    assert delays[1] == 2 * delays[0] and delays[2] == 2 * delays[1]
+    # A worker that stays up ends the streak.
+    h.clock.t = st.backoff_until + 1
+    h.update()
+    (row,) = h.live("cpu")
+    h.join(row["id"])
+    h.update()
+    h.clock.advance(150)
+    h.update()
+    assert st.failed_streak == 0
 
 
 def test_vanished_worker_is_dropped_and_replaced(h: Harness) -> None:

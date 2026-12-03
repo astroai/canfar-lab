@@ -1073,7 +1073,8 @@ def _print_autoscaler(auto: dict[str, Any]) -> None:
         if pool.get("backoff_s"):
             print(
                 f"       backing off {pool['backoff_s']}s after "
-                f"{pool.get('consecutive_failures', 0)} failed launch(es)"
+                f"{pool.get('consecutive_failures', 0)} refused launch(es), "
+                f"{pool.get('failed_streak', 0)} failed worker(s)"
             )
         if pool.get("last_error"):
             print(f"       last error: {pool['last_error']}")
