@@ -131,7 +131,7 @@ flexible first, retries, and a resumable ledger.
 |---------|----------------|
 | `fanout run MANIFEST` | Launch and supervise until every unit is done or failed (`--once` for one step, `--dry-run`, `--max-active`, `--ledger DIR`, `--poll S`) |
 | `fanout status MANIFEST` | Counts per state; failed units with Skaha's or the log's last error (`--json`) |
-| `fanout cancel MANIFEST` | Delete this fanout's live sessions; units go back to queued |
+| `fanout cancel MANIFEST` | Stop a fanout: delete its live sessions (tracked or not) and stop a running supervisor; units go back to queued |
 
 ```yaml
 name: cfht-w3
@@ -148,6 +148,8 @@ units: [w3-001, w3-002, w3-003]
 Sessions are `fo-<name>-<unit>-a<attempt>`. The ledger
 (`~/.canfar/lab/fanout/<name>/ledger.json` and `events.jsonl`) lives on
 `/arc`: stop `fanout run` and start it again from any session to resume.
+Each launch is written to the ledger before Skaha is asked, so a supervisor
+killed mid-launch does not run that unit twice. Run one supervisor per ledger.
 
 ### `canfar lab jobs`
 

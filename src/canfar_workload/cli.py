@@ -1502,7 +1502,7 @@ def _fanout_setup(manifest_path: Path, ledger_dir: Path | None) -> tuple[Any, An
 
 
 def _fanout_line(counts: dict[str, int], total: int) -> str:
-    order = ("done", "running", "pending", "queued", "failed")
+    order = ("done", "running", "pending", "launching", "queued", "failed")
     parts = [f"{k} {counts.get(k, 0)}" for k in order]
     return f"{time.strftime('%H:%M:%S')}  " + "  ".join(parts) + f"  of {total}"
 
@@ -1545,6 +1545,9 @@ def fanout_cmd_run(
                 f"{manifest.cmd or ''} {manifest.unit_args(unit) or ''}".rstrip()
             )
         return
+    if led.cancel_requested():
+        print(f"clearing the cancel request in {led.root}")
+        led.clear_cancel()
     fan = Fanout(manifest, led, CanfarOps())
     total = len(manifest.units)
     print(
@@ -1555,6 +1558,9 @@ def fanout_cmd_run(
         print(_fanout_line(fan.step(), total))
         return
     counts = fan.run(poll_s=poll, on_step=lambda c: print(_fanout_line(c, total), flush=True))
+    if fan.cancelled():
+        print("cancelled; run again to resume", file=sys.stderr)
+        raise typer.Exit(1)
     if counts.get("failed"):
         print(f"{counts['failed']} unit(s) failed; see {led.root}/ledger.json", file=sys.stderr)
         raise typer.Exit(1)
@@ -1593,7 +1599,10 @@ def fanout_cmd_cancel(
     manifest_path: Annotated[Path, typer.Argument(help="The manifest the run used.")],
     ledger: Annotated[Path | None, typer.Option("--ledger")] = None,
 ) -> None:
-    """Delete this fanout's live sessions; their units go back to queued."""
+    """Stop this fanout: delete its live sessions and stop a running supervisor.
+
+    Units go back to queued; `fanout run` resumes them.
+    """
     from canfar_workload.canfar_ops import CanfarOps
     from canfar_workload.fanout import Fanout
 

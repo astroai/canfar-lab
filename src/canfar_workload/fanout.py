@@ -28,9 +28,16 @@ first; a fixed shape that stays Pending past ``pending_minutes`` is deleted
 and relaunched with the next shape (not counted as an attempt).
 
 Ledger: ``<ledger>/ledger.json`` (atomic rewrite every step) and
-``<ledger>/events.jsonl``. A unit is ``queued``, ``pending``, ``running``,
-``done`` or ``failed``. Re-running the same manifest with the same ledger
-resumes: done units are skipped, live sessions are re-attached by ID.
+``<ledger>/events.jsonl``. A unit is ``queued``, ``launching``, ``pending``,
+``running``, ``done`` or ``failed``. Re-running the same manifest with the same
+ledger resumes: done units are skipped, live sessions are re-attached by ID.
+A unit is saved as ``launching`` (with its session name) before Skaha is
+asked, so a supervisor killed mid-launch is resolved by name on resume instead
+of launching the unit twice.
+
+``cancel`` writes ``<ledger>/CANCEL``, deletes every live ``fo-<name>-*``
+session (tracked or not) and requeues the units; a supervisor still running
+sees the flag, deletes what it launched and stops. ``fanout run`` clears it.
 """
 
 from __future__ import annotations
@@ -54,6 +61,9 @@ FAILURE = {"Failed", "Error"}
 _UNIT_RE = re.compile(r"[^a-z0-9-]+")
 _JOB_RE = re.compile(r"^[a-z][a-z0-9-]{0,23}$")
 _EVENTS_KEPT = 2000
+# A "launching" unit whose session is not listed after this long is requeued.
+_LAUNCH_GRACE_S = 120
+_GONE = {"Terminating"} | SUCCESS | FAILURE
 
 
 @dataclass
@@ -87,6 +97,14 @@ class Manifest:
         ids = [u.id for u in self.units]
         if len(ids) != len(set(ids)):
             raise ValueError("unit ids must be unique")
+        names: dict[str, str] = {}
+        for uid in ids:
+            other = names.setdefault(session_name(self.name, uid, 1), uid)
+            if other != uid:
+                raise ValueError(
+                    f"units {other!r} and {uid!r} get the same session name; "
+                    "make unit ids differ in their first 28 letters/digits"
+                )
         for unit in self.units:
             args = self.unit_args(unit) or ""
             if "$" in args or any("$" in v for v in self.unit_env(unit).values()):
@@ -153,7 +171,7 @@ def session_name(job: str, unit_id: str, attempt: int) -> str:
 
 @dataclass
 class UnitState:
-    status: str = "queued"  # queued | pending | running | done | failed
+    status: str = "queued"  # queued | launching | pending | running | done | failed
     attempts: int = 0
     session_id: str | None = None
     session_name: str | None = None
@@ -197,6 +215,20 @@ class Ledger:
         with self.events_path.open("a", encoding="utf-8") as fh:
             fh.write(line + "\n")
 
+    @property
+    def cancel_path(self) -> Path:
+        return self.root / "CANCEL"
+
+    def request_cancel(self) -> None:
+        self.root.mkdir(parents=True, exist_ok=True)
+        self.cancel_path.write_text(f"{time.time():.0f}\n", encoding="utf-8")
+
+    def clear_cancel(self) -> None:
+        self.cancel_path.unlink(missing_ok=True)
+
+    def cancel_requested(self) -> bool:
+        return self.cancel_path.exists()
+
     def counts(self) -> dict[str, int]:
         out: dict[str, int] = {}
         for st in self.units.values():
@@ -233,15 +265,26 @@ class Fanout:
 
     # -- one step -------------------------------------------------------------------
 
+    def cancelled(self) -> bool:
+        return self.ledger.cancel_requested()
+
     def step(self) -> dict[str, int]:
         now = self.clock()
+        if self.cancelled():
+            self._stop_for_cancel()
+            return self.ledger.counts()
         units = {u.id: u for u in self.m.units}
         try:
-            rows = self.ops.list_headless_sessions(name_prefix=f"{SESSION_PREFIX}{self.m.name}-")
+            rows = self._list()
         except Exception as exc:  # noqa: BLE001 — keep state, try again next step
             logger.warning("fanout: Skaha listing failed: %s", exc)
             return self.ledger.counts()
         by_id = {str(r.get("id")): r for r in rows if r.get("id")}
+        by_name = {
+            str(r.get("name")): r
+            for r in rows
+            if r.get("id") and str(r.get("status") or "") not in {"Terminating"}
+        }
 
         for uid, st in self.ledger.units.items():
             unit = units.get(uid)
@@ -250,6 +293,8 @@ class Fanout:
             marker = self.m.marker(unit)
             if st.status == "queued" and marker is not None and marker.exists():
                 self._finish(uid, st, "done", now, note="done marker present")
+                continue
+            if st.status == "launching" and not self._resolve_launching(uid, st, by_name, now):
                 continue
             if st.status not in {"pending", "running"}:
                 continue
@@ -278,8 +323,9 @@ class Fanout:
             elif status == "Pending":
                 self._check_pending(uid, st, now)
 
-        active = sum(1 for s in self.ledger.units.values() if s.status in {"pending", "running"})
-        pending = sum(1 for s in self.ledger.units.values() if s.status == "pending")
+        live = {"launching", "pending", "running"}
+        active = sum(1 for s in self.ledger.units.values() if s.status in live)
+        pending = sum(1 for s in self.ledger.units.values() if s.status in {"launching", "pending"})
         pool = self.m.pool()
         for unit in self.m.units:
             if active >= self.m.max_active:
@@ -289,6 +335,8 @@ class Fanout:
                 continue
             if pending >= max(pool.max_pending, 1) and not self.m.shapes()[0].flexible:
                 break  # fixed shapes: do not stack more Pending requests
+            if self.cancelled():
+                break
             if self._launch(unit, st, now):
                 active += 1
                 pending += 1
@@ -310,28 +358,78 @@ class Fanout:
             counts = self.step()
             if on_step:
                 on_step(counts)
-            if self.finished():
+            if self.finished() or self.cancelled():
                 return counts
             sleep(poll_s)
 
     def cancel(self) -> list[str]:
-        """Delete every live session of this fanout; units go back to queued."""
+        """Stop this fanout: flag it, delete its live sessions, requeue units.
+
+        Deletes every live ``fo-<name>-*`` session, including ones a running
+        supervisor launched but has not saved yet. That supervisor sees the
+        flag on its next step and stops; ``fanout run`` clears the flag.
+        """
+        self.ledger.request_cancel()
+        deleted = self._stop_for_cancel()
+        try:
+            rows = self._list()
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("fanout cancel: Skaha listing failed: %s", exc)
+            rows = []
+        for row in rows:
+            sid = str(row.get("id") or "")
+            if sid and sid not in deleted and str(row.get("status") or "") not in _GONE:
+                self._delete(sid)
+                deleted.append(sid)
+        return deleted
+
+    def _stop_for_cancel(self) -> list[str]:
         deleted: list[str] = []
         for uid, st in self.ledger.units.items():
-            if st.status in {"pending", "running"} and st.session_id:
+            if st.status not in {"launching", "pending", "running"}:
+                continue
+            if st.session_id:
                 self._delete(st.session_id)
                 deleted.append(st.session_id)
-                st.status, st.session_id = "queued", None
-                self.ledger.event(uid, "cancelled")
+            if st.status != "launching":
+                st.attempts = max(0, st.attempts - 1)  # cancelled, not failed
+            st.status, st.session_id = "queued", None
+            self.ledger.event(uid, "cancelled")
         self.ledger.save()
         return deleted
 
     # -- helpers --------------------------------------------------------------------
 
+    def _list(self) -> list[dict[str, Any]]:
+        return self.ops.list_headless_sessions(name_prefix=f"{SESSION_PREFIX}{self.m.name}-")
+
+    def _resolve_launching(
+        self, uid: str, st: UnitState, by_name: dict[str, dict[str, Any]], now: float
+    ) -> bool:
+        """A launch the last supervisor did not finish: adopt it by name or requeue.
+
+        Returns True when the unit now has a session to follow.
+        """
+        row = by_name.get(st.session_name or "")
+        if row is not None:
+            st.status = "pending"
+            st.session_id = str(row.get("id"))
+            st.attempts += 1
+            self.ledger.event(uid, "adopted", session=st.session_id, name=st.session_name)
+            return True
+        if now - (st.launched_at or 0) >= _LAUNCH_GRACE_S:
+            st.status = "queued"
+            self.ledger.event(uid, "launch-lost", name=st.session_name)
+        return False
+
     def _launch(self, unit: Unit, st: UnitState, now: float) -> bool:
         shapes = self.m.shapes()
         shape = shapes[min(st.shape_level, len(shapes) - 1)]
         name = session_name(self.m.name, unit.id, st.attempts + 1)
+        # Write-ahead: if this process dies after Skaha accepts the create, the
+        # next supervisor finds the session by this name instead of relaunching.
+        st.status, st.session_name, st.launched_at = "launching", name, now
+        self.ledger.save()
         try:
             launches = self.ops.create_headless(
                 name=name,
@@ -345,11 +443,13 @@ class Fanout:
                 replicas=1,
             )
         except Exception as exc:  # noqa: BLE001
+            st.status = "queued"
             st.last_error = str(exc)[:500]
             self.ledger.event(unit.id, "launch-error", error=st.last_error)
             logger.warning("fanout: launch %s failed: %s", name, exc)
             return False
         if not launches:
+            st.status = "queued"
             st.last_error = "Skaha returned no session"
             return False
         st.status = "pending"
@@ -360,6 +460,7 @@ class Fanout:
         self.ledger.event(
             unit.id, "launched", session=st.session_id, attempt=st.attempts, shape=shape.describe()
         )
+        self.ledger.save()
         return True
 
     def _check_pending(self, uid: str, st: UnitState, now: float) -> None:

@@ -201,3 +201,110 @@ def test_manifest_rejects(tmp_path: Path, body: str, msg: str) -> None:
 
 def test_session_name_is_skaha_safe() -> None:
     assert session_name("job", "W3/Exp_001.fits", 2) == "fo-job-w3-exp-001-fits-a2"
+
+
+# --- crash, resume, cancel: real CanfarOps over the Skaha stub ---------------------------
+
+
+class Killed(BaseException):
+    """The supervisor process dies (SIGKILL, session ended)."""
+
+
+def _skaha_fan(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, **kw: Any):  # noqa: ANN202
+    from canfar_workload import canfar_ops
+    from canfar_workload.canfar_ops import CanfarOps
+    from tests.skaha_stub import FakeSkaha
+
+    clock = Clock()
+    sk = FakeSkaha(clock)
+    monkeypatch.setattr(CanfarOps, "_fresh_session", lambda _self: sk.session())
+    monkeypatch.setattr(canfar_ops, "_registry_credential", lambda _s, _i: None)
+    monkeypatch.setattr(canfar_ops.time, "sleep", lambda _s: None)
+    units = [Unit(f"u{i}") for i in range(kw.pop("n", 3))]
+    manifest = Manifest(name="job", image="img:1", units=units, args="/arc/run.sh {unit}", **kw)
+    manifest.validate()
+
+    def new(ops: Any = None) -> Fanout:
+        led = Ledger(tmp_path / "ledger").load()
+        return Fanout(manifest, led, ops or CanfarOps(), clock=clock, image_resolver=str)
+
+    return sk, clock, new
+
+
+def _sessions_per_unit(sk: Any) -> dict[str, int]:
+    out: dict[str, int] = {}
+    for row in sk.live("fo-job-"):
+        unit = row["name"].split("-")[2]
+        out[unit] = out.get(unit, 0) + 1
+    return out
+
+
+def test_killed_right_after_launch_does_not_run_the_unit_twice(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from canfar_workload.canfar_ops import CanfarOps
+
+    sk, clock, new = _skaha_fan(tmp_path, monkeypatch, n=3, max_active=3)
+
+    class DiesAfterSecondCreate(CanfarOps):
+        n = 0
+
+        def create_headless(self, **kw: Any):  # noqa: ANN201
+            out = super().create_headless(**kw)
+            DiesAfterSecondCreate.n += 1
+            if DiesAfterSecondCreate.n == 2:
+                raise Killed  # Skaha accepted it; the ledger never heard
+            return out
+
+    with pytest.raises(Killed):
+        new(DiesAfterSecondCreate()).step()
+    assert len(sk.live("fo-job-")) == 2
+    fan = new()
+    fan.step()
+    clock.t += 300
+    fan.step()
+    assert _sessions_per_unit(sk) == {"u0": 1, "u1": 1, "u2": 1}
+    assert all(st.session_id for st in fan.ledger.units.values())
+
+
+def test_cancel_stops_a_running_supervisor_and_untracked_sessions(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    sk, _clock, new = _skaha_fan(tmp_path, monkeypatch, n=4, max_active=2)
+    supervisor = new()
+    supervisor.step()
+    stray = sk.add("fo-job-u3-a1")  # launched, not yet in the saved ledger
+    deleted = new().cancel()  # `canfar lab fanout cancel` from another terminal
+    assert stray in deleted
+    assert sk.live("fo-job-") == []
+    # The running supervisor's next step must not relaunch anything.
+    supervisor.step()
+    assert sk.live("fo-job-") == []
+    assert supervisor.cancelled()
+    counts = supervisor.run(poll_s=0, sleep=lambda _s: None)
+    assert counts.get("pending", 0) == 0 and sk.live("fo-job-") == []
+    # Running it again on purpose resumes.
+    fan = new()
+    fan.ledger.clear_cancel()
+    fan.step()
+    assert len(sk.live("fo-job-")) == 2
+
+
+def test_retry_exhaustion_over_skaha(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    sk, _clock, new = _skaha_fan(tmp_path, monkeypatch, n=1, retries=2)
+    fan = new()
+    for attempt in range(1, 4):
+        fan.step()
+        (row,) = sk.live("fo-job-")
+        assert row["name"] == f"fo-job-u0-a{attempt}"
+        sk.set_status(row["id"], "Failed", statusMessage="exit 1")
+    fan.step()
+    st = fan.ledger.units["u0"]
+    assert st.status == "failed" and st.attempts == 3 and fan.finished()
+    assert sk.live("fo-job-") == []
+
+
+def test_unit_ids_that_collide_as_session_names_are_rejected() -> None:
+    manifest = Manifest(name="job", image="x", units=[Unit("W3_001"), Unit("w3-001")])
+    with pytest.raises(ValueError, match="same session name"):
+        manifest.validate()
