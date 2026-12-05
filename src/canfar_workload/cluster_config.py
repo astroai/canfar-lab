@@ -45,6 +45,16 @@ MANAGER_MODES = ("headless", "contributed")
 _HEAD_TYPE = "ray.head.default"
 
 
+def safe_cluster_name(raw: str) -> str:
+    """*raw* as a valid cluster name: lowercase letters and digits, letter first.
+
+    For names that come from elsewhere (``RAY_CLUSTER_ID`` is ``mgr-<session>``
+    on a manager without a cluster config): ``mgr-u4n3gbxq`` -> ``mgru4n3gbxq``.
+    """
+    name = re.sub(r"[^a-z0-9]", "", raw.lower()).lstrip("0123456789")[:20]
+    return name or DEFAULT_CLUSTER_NAME
+
+
 def ray_home() -> Path:
     return Path(os.environ.get("HOME", str(Path.home()))) / ".canfar" / "lab" / "ray"
 

@@ -964,7 +964,7 @@ def write_autoscaling_config(
     manager env at launch time and are accepted for compatibility.
     """
     del ray_head_port, heartbeat_path, spill_dir
-    from canfar_workload.cluster_config import autoscaling_yaml_text
+    from canfar_workload.cluster_config import autoscaling_yaml_text, safe_cluster_name
 
     idle = (
         idle_timeout_minutes
@@ -982,9 +982,11 @@ def write_autoscaling_config(
         max_workers=max_workers,
         pending_minutes=int(os.environ.get("RAY_AUTOSCALING_PENDING_TIMEOUT_MINUTES", "15")),
     )
+    # The provider validates the config; RAY_CLUSTER_ID may be mgr-<session>.
     config = ClusterConfig(
-        name=cluster_name, idle_timeout_minutes=max(1, idle), pools={"cpu": pool}
+        name=safe_cluster_name(cluster_name), idle_timeout_minutes=max(1, idle), pools={"cpu": pool}
     )
+    config.validate()
     text = autoscaling_yaml_text(config, ray_version=ray_version)
     doc = json.loads(text.split("\n", 1)[1])
     doc["provider"]["config"].pop("cluster_config_path", None)
