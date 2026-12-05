@@ -539,3 +539,8 @@ def test_head_on_events_sends_no_body(lab: server_mod.LabServer) -> None:
     head, _, body = out.partition(b"\r\n\r\n")
     assert head.startswith(b"HTTP/1.1 200")
     assert body == b""
+
+
+def test_tabs_with_an_unhashable_active_is_a_400(lab: server_mod.LabServer) -> None:
+    status, body, _ = _req(lab, "POST", "/api/session/tabs", {"tabs": [], "active": []})
+    assert status == 400 and "active" in body["error"]

@@ -548,6 +548,8 @@ def _read_json(path: Path) -> dict[str, Any] | None:
 
 def validate_tabs(body: dict[str, Any]) -> dict[str, Any]:
     """Check a ``POST /api/session/tabs`` body; return the normalised record."""
+    if not isinstance(body, dict):
+        raise LabError("Tabs must be a JSON object with a 'tabs' list.")
     tabs = body.get("tabs")
     if not isinstance(tabs, list) or len(tabs) > MAX_TABS:
         raise LabError(f"'tabs' must be a list of at most {MAX_TABS} tabs.")
@@ -571,7 +573,9 @@ def validate_tabs(body: dict[str, Any]) -> dict[str, Any]:
             raise LabError(f"Tab {tab_id!r}: 'files' must be at most {MAX_FILES} paths.")
         clean.append({"id": tab_id, "files": list(files)})
     active = body.get("active")
-    if active is not None and active not in {t["id"] for t in clean}:
+    if active is not None and (
+        not isinstance(active, str) or active not in {t["id"] for t in clean}
+    ):
         raise LabError("'active' must be the id of one of the tabs.")
     workspace = body.get("jupyter_workspace")
     if workspace is not None and (not isinstance(workspace, str) or len(workspace) > 256):

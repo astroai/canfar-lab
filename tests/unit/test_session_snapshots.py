@@ -852,3 +852,19 @@ def test_prune_tolerates_a_folder_another_session_just_removed(
 
     monkeypatch.setattr(snapshots, "list_snapshots", _listed)
     assert snapshots.prune_auto(1) == ["auto-old"]
+
+
+@pytest.mark.parametrize(
+    "body", [[], "tabs", {"tabs": [], "active": []}, {"tabs": [], "active": 3}]
+)
+def test_tabs_that_are_not_the_right_shape_are_a_lab_error(body: object) -> None:
+    with pytest.raises(LabError):
+        parts.validate_tabs(body)  # type: ignore[arg-type]
+
+
+def test_saved_tabs_that_are_not_an_object_do_not_break_resume(scratch: Path) -> None:
+    (scratch / "src" / "f.txt").write_text("x", encoding="utf-8")
+    snap = snapshots.save("t", include_dsh=False)["path"]
+    (Path(snap) / parts.TABS_FILE).write_text("[]", encoding="utf-8")
+    out = snapshots.restore("t")
+    assert out["ok"]
