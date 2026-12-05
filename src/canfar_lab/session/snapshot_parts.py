@@ -118,7 +118,8 @@ def run_bounded(
     ``subprocess.run(capture_output=True, timeout=...)`` kills only the direct
     child, then waits forever on a pipe its own children (zstd under tar, ssh
     under git) still hold. Output goes to temporary files instead of pipes, and
-    a timeout raises :class:`subprocess.TimeoutExpired` after the group is gone.
+    a timeout raises :class:`subprocess.TimeoutExpired` (and Ctrl-C re-raises) after
+    the group is gone.
     """
     # File names in git/tar output are raw bytes: stdout keeps them
     # (surrogateescape round-trips to the same path); stderr is for people.
@@ -136,7 +137,9 @@ def run_bounded(
         )
         try:
             code = proc.wait(timeout=timeout)
-        except subprocess.TimeoutExpired:
+        except BaseException:
+            # Timeout, or Ctrl-C: the group is in its own session, so the
+            # terminal's SIGINT never reached it. Leave no tar/git behind.
             with contextlib.suppress(OSError):
                 os.killpg(proc.pid, signal.SIGKILL)
             proc.wait()

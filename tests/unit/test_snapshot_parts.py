@@ -28,3 +28,24 @@ def test_run_bounded_reads_output_that_is_not_utf8() -> None:
     assert done.returncode == 0
     assert done.stdout.encode("utf-8", "surrogateescape") == b"caf\xe9\0"
     assert "bad" in done.stderr
+
+
+def test_run_bounded_kills_the_group_on_ctrl_c(tmp_path) -> None:
+    """The child runs in its own session, so Ctrl-C never reaches it: we must kill it."""
+    import signal
+
+    marker = tmp_path / "late"
+
+    def _interrupt(*_a: object) -> None:
+        raise KeyboardInterrupt
+
+    old = signal.signal(signal.SIGALRM, _interrupt)
+    signal.setitimer(signal.ITIMER_REAL, 0.3)
+    try:
+        with pytest.raises(KeyboardInterrupt):
+            snapshot_parts.run_bounded(["sh", "-c", f"sleep 1; touch {marker}"], timeout=30)
+    finally:
+        signal.setitimer(signal.ITIMER_REAL, 0)
+        signal.signal(signal.SIGALRM, old)
+    time.sleep(1.5)
+    assert not marker.exists()
