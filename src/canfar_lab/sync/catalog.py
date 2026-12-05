@@ -86,8 +86,9 @@ def detect_github_user() -> str | None:
             if res.returncode == 0 and res.stdout.strip():
                 return res.stdout.strip()
 
-    with contextlib.suppress(Exception):
-        return getpass.getuser()
+    # Never fall back to the local login: on CANFAR it is not a GitHub
+    # account, and fork-first cloning from a stranger's repo of that name
+    # would make it `origin`.
     return None
 
 

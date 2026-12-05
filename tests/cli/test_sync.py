@@ -54,6 +54,18 @@ def test_detect_github_user_gh_cli(monkeypatch):
     assert detect_github_user() == "gh_cli_user"
 
 
+def test_detect_github_user_never_guesses_the_local_login(monkeypatch):
+    """The local (CANFAR) login is not a GitHub account: a stranger may own it."""
+    monkeypatch.delenv("GH_USER", raising=False)
+    monkeypatch.delenv("GITHUB_USER", raising=False)
+    monkeypatch.setattr("shutil.which", lambda _cmd: None)
+    monkeypatch.setattr(
+        subprocess, "run", lambda args, **_k: subprocess.CompletedProcess(args, 1, "", "")
+    )
+    monkeypatch.setattr("getpass.getuser", lambda: "canfaruser")
+    assert detect_github_user() is None
+
+
 def test_resolve_workspace_root(monkeypatch, tmp_path):
     # Explicit argument
     assert resolve_workspace_root(tmp_path) == tmp_path.resolve()
