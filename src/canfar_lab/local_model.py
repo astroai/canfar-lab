@@ -641,13 +641,14 @@ class _Store:
     """Where dsh keeps Models: ``settings.yaml`` until imported, then the profile patch."""
 
     def __init__(self, home: Path) -> None:
-        from canfar_lab.studio_layer import LAYER_MARK, dsh_home, studio_patch_path
+        from canfar_lab.studio_layer import dsh_home, studio_patch_path
+        from canfar_lab.studio_paths import is_studio_owned
 
         self.settings = dsh_home(home) / "settings.yaml"
         self.patch = studio_patch_path(home)
         patch_owned = False
         with contextlib.suppress(OSError):
-            patch_owned = LAYER_MARK in self.patch.read_text(encoding="utf-8")
+            patch_owned = is_studio_owned(self.patch.read_text(encoding="utf-8"))
         self.use_patch = patch_owned and not self.settings.is_file()
 
     def _doc(self) -> dict[str, Any]:

@@ -81,6 +81,6 @@
     "memory": "Persists on /arc via MEMORY_FILE_PATH",
     "github": "Set GITHUB_TOKEN (gh auth login exports it in agent env hook)",
     "fetch": "uvx mcp-server-fetch \u2014 no Node required",
-    "platform_clis": "canfar/cadcget/astroai in /opt/astroai/venv/cadc \u2014 upgrade-cadc-tools.sh; project deps use pixi/uv lockfiles under ${WORK}"
+    "platform_clis": "canfar/cadcget/canfar-lab in /opt/canfar \u2014 upgrade-cadc-tools.sh; project deps use pixi/uv lockfiles under ${WORK}"
   }
 }

@@ -438,7 +438,7 @@ def pin_mcp_bin(home: Path, mcp_bin: str, *, dry_run: bool = False) -> str | Non
 def _studio_profile_document(profile: StudioProfile) -> str:
     defaults = profile_defaults(profile)
     return (
-        "# AstroAI Studio profile — written by `canfar lab studio --prepare`\n"
+        "# CANFAR Studio profile — written by `canfar lab studio --prepare`\n"
         f"profile: {profile}\n"
         f"bash_timeout_sec: {defaults['bash_timeout_sec']}\n"
         f"max_parallel_children: {defaults['max_parallel_children']}\n"

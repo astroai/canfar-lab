@@ -57,7 +57,7 @@ DESK_BUTTONS: list[dict[str, Any]] = [
         "id": "launch-studio",
         "label": "Launch Studio",
         "action": "launch_studio",
-        "title": "Open a running AstroAI Studio session, or create one",
+        "title": "Open a running CANFAR Studio session, or create one",
     },
 ]
 

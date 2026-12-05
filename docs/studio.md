@@ -1,4 +1,4 @@
-# AstroAI Studio
+# CANFAR Studio
 
 A browser coding and analysis portal built on the upstream
 [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) (`dsh`).

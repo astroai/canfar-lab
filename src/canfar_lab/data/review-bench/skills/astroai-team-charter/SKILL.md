@@ -1,7 +1,7 @@
 ---
 name: astroai-team-charter
 description: >-
-  How to run an AstroAI Studio team as its Lead — choosing between a
+  How to run an CANFAR Studio team as its Lead — choosing between a
   one-shot specialist consult and a durable teammate, the standard role
   roster and what each role is for, the brief a delegated member needs,
   how to split work that touches shared files, and when to escalate from
@@ -18,7 +18,7 @@ metadata:
   panel: review-bench preset, agent teams
 ---
 
-# AstroAI Studio team charter
+# CANFAR Studio team charter
 
 Two delegation mechanisms are mounted, and they are **not** interchangeable.
 Pick one per piece of work; do not run both at the same task.

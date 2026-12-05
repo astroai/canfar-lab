@@ -188,7 +188,7 @@ Global flags work before or after the subcommand: `canfar lab status --json`.
 
 ```bash
 upgrade-cadc-tools.sh list
-upgrade-cadc-tools.sh --upgrade astroai-lab
+upgrade-cadc-tools.sh --upgrade canfar-lab
 canfar lab status --json
 ```
 

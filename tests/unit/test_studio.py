@@ -1,4 +1,4 @@
-"""Unit tests for AstroAI Studio launcher helpers."""
+"""Unit tests for CANFAR Studio launcher helpers."""
 
 from __future__ import annotations
 

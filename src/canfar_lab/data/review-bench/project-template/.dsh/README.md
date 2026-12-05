@@ -1,4 +1,4 @@
-# AstroAI Studio settings for this repo
+# CANFAR Studio settings for this repo
 
 `canfar lab studio` created this folder. Studio reads it when you open the repo.
 
