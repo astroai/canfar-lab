@@ -306,9 +306,9 @@ def test_headless_manager_discovered_from_head_record(monkeypatch, tmp_path) -> 
             {"mode": "headless", "ip": "10.4.4.4", "session_id": "m1", "dashboard_port": 8265}
         )
     )
-    monkeypatch.setattr(dashboard, "_live_manager_connect", lambda: (None, True, "m1"))
+    monkeypatch.setattr(dashboard, "_live_manager_lookup", lambda: (None, True, "m1"))
     assert dashboard.resolve_dashboard_url() == "http://10.4.4.4:8265"
-    monkeypatch.setattr(dashboard, "_live_manager_connect", lambda: (None, True, "other"))
+    monkeypatch.setattr(dashboard, "_live_manager_lookup", lambda: (None, True, "other"))
     assert dashboard.resolve_dashboard_url() is None
 
 

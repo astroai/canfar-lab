@@ -581,3 +581,48 @@ def test_provider_loads_a_cluster_json_with_newer_keys(
     inline = json.loads(path.read_text(encoding="utf-8"))
     assert _load_config_from({"cluster_config_path": str(path)}, "mine")().name == "mine"
     assert _load_config_from({"cluster": inline}, "mine")().name == "mine"
+
+
+class _ListingFails:
+    """CANFAR ops whose `canfar ps` fails (a Skaha 5xx, a network blip)."""
+
+    def auth_status(self):
+        from types import SimpleNamespace
+
+        return SimpleNamespace(authenticated=True)
+
+    def find_manager(self):
+        raise RuntimeError("HTTP 503 from skaha")
+
+
+@pytest.mark.parametrize("mode", ["contributed", "headless"])
+def test_a_failed_listing_does_not_forget_a_live_cluster(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mode: str
+) -> None:
+    """One failed `canfar ps` is "unknown", not "no manager": keep what is
+    persisted and use it, instead of clearing it and reporting no cluster."""
+    from canfar_workload import dashboard
+    from canfar_workload.cluster_config import ClusterConfig, save_cluster_config
+
+    monkeypatch.setenv("HOME", str(tmp_path))
+    for var in ("CANFAR_RAY_JOBS_ADDRESS", "ASTROAI_RAY_JOBS_ADDRESS", "RAY_DASHBOARD_URL"):
+        monkeypatch.delenv(var, raising=False)
+    monkeypatch.setattr("canfar_workload.canfar_ops.CanfarOps", _ListingFails)
+    monkeypatch.setattr(dashboard, "_probe_manager_url", lambda _url: False)  # pod unreachable
+    config = ClusterConfig(mode=mode)
+    save_cluster_config(config)
+    if mode == "contributed":
+        dashboard.persist_connect_url("mgr-m1", "https://canfar.net/session/contrib/m1")
+        expected = "https://canfar.net/session/contrib/m1/dashboard"
+    else:
+        (config.dir / "head.json").write_text(
+            json.dumps({"mode": "headless", "ip": "10.4.4.4", "session_id": "m1"})
+        )
+        expected = "http://10.4.4.4:8265"
+
+    assert dashboard._live_manager_lookup() == (None, None, None)
+    assert dashboard._live_manager_connect() == (None, False, None)
+    assert dashboard.resolve_dashboard_url() == expected
+    if mode == "contributed":
+        persisted = dashboard.read_persisted_connect_url() or ""
+        assert persisted.rstrip("/") == "https://canfar.net/session/contrib/m1"
