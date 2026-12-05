@@ -905,12 +905,14 @@ def restore(
             continue
         filled = parts.restore_env_files(snap / parts.ENV_DIR / parts.safe_name(rel), project)
         ready = (project / ".pixi").is_dir() or (project / ".venv").is_dir()
-        row = {"path": rel, "kind": env.get("kind"), "command": env.get("command"), "ready": ready}
+        # Kind and command come from the restored files, never the manifest's text.
+        local = parts.env_info(project) or {"kind": env.get("kind"), "command": "", "auto": False}
+        row = {"path": rel, "kind": local["kind"], "command": local["command"], "ready": ready}
         if filled:
             row["filled"] = filled
-        if install_envs and not ready and env.get("auto"):
-            log(f"Installing the {env.get('kind')} environment of {rel} …")
-            row["install"] = parts.install_env(project, env)
+        if install_envs and not ready and local.get("auto"):
+            log(f"Installing the {local['kind']} environment of {rel} …")
+            row["install"] = parts.install_env(project, local)
             row["ready"] = bool(row["install"].get("ok"))
         envs_out.append(row)
 

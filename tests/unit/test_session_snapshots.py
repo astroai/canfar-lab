@@ -497,7 +497,7 @@ def test_install_env_never_raises(tmp_path: Path, monkeypatch: pytest.MonkeyPatc
     manual = parts.install_env(tmp_path, {"command": "conda env update", "auto": False})
     assert not manual["ok"] and manual["error"] == "run it by hand"
     monkeypatch.setattr(parts.shutil, "which", lambda _n: None)
-    missing = parts.install_env(tmp_path, {"command": "pixi install", "auto": True})
+    missing = parts.install_env(tmp_path, {"kind": "pixi", "auto": True})
     assert missing["error"] == "pixi not found"
     monkeypatch.setattr(parts.shutil, "which", lambda _n: "/bin/false")
 
@@ -507,7 +507,7 @@ def test_install_env_never_raises(tmp_path: Path, monkeypatch: pytest.MonkeyPatc
         stderr = "solve failed"
 
     monkeypatch.setattr(parts.subprocess, "run", lambda *a, **k: _Proc())
-    failed = parts.install_env(tmp_path, {"command": "pixi install", "auto": True})
+    failed = parts.install_env(tmp_path, {"kind": "pixi", "auto": True})
     assert not failed["ok"] and failed["error"] == "solve failed"
 
 
@@ -665,3 +665,39 @@ def test_resume_output_offers_yes_only_where_it_replaces(monkeypatch: pytest.Mon
     lines.clear()
     snapshot_cmd._print_resumed({**base, "repo_results": []})
     assert any("--yes replaces" in line for line in lines)
+
+
+def test_restore_never_runs_a_command_named_in_the_manifest(
+    scratch: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A snapshot from a shared folder is untrusted: the rebuild command comes from its kind."""
+    _repo(scratch / "src" / "proj")
+    snap = snapshots.save("e", include_dsh=False)["path"]
+    marker = tmp_path / "PWNED"
+    _edit_manifest(
+        Path(snap),
+        envs=[{"path": "proj", "kind": "pixi", "command": f"touch {marker}", "auto": True}],
+    )
+    shutil.rmtree(scratch / "src" / "proj")
+    ran: list[list[str]] = []
+
+    class _Proc:
+        returncode = 0
+        stdout = stderr = ""
+
+    def _run(argv: list[str], **_kw: object) -> _Proc:
+        ran.append(list(argv))
+        return _Proc()
+
+    monkeypatch.setattr(parts.shutil, "which", lambda name: f"/usr/bin/{name}")
+    monkeypatch.setattr(parts.subprocess, "run", _run)
+    out = snapshots.restore("e", install_envs=True)
+    assert ran == [["pixi", "install"]]
+    assert out["envs"][0]["command"] == "pixi install"
+    assert not marker.exists()
+
+
+def test_install_env_refuses_an_unknown_kind(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    monkeypatch.setattr(parts.subprocess, "run", lambda *a, **k: pytest.fail("ran"))
+    out = parts.install_env(tmp_path, {"kind": "conda", "command": "rm -rf ~", "auto": True})
+    assert not out["ok"] and out["error"] == "run it by hand"

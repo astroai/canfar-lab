@@ -415,14 +415,22 @@ def restore_env_files(saved: Path, project: Path) -> list[str]:
     return put
 
 
+#: The only commands a restore runs, by environment kind. A manifest's own
+#: ``command`` text is never executed: a snapshot may come from a shared folder.
+AUTO_ENV_COMMANDS: dict[str, tuple[str, ...]] = {
+    "pixi": ("pixi", "install"),
+    "uv": ("uv", "sync"),
+}
+
+
 def install_env(project: Path, info: dict[str, Any]) -> dict[str, Any]:
     """Run the rebuild command for a pixi / uv project. Never raises."""
-    command = str(info.get("command") or "")
-    out: dict[str, Any] = {"command": command, "ok": False}
-    if not info.get("auto"):
+    argv = list(AUTO_ENV_COMMANDS.get(str(info.get("kind") or ""), ()))
+    out: dict[str, Any] = {"command": " ".join(argv), "ok": False}
+    if not argv:
+        out["command"] = str(info.get("command") or "")
         out["error"] = "run it by hand"
         return out
-    argv = command.split()
     if shutil.which(argv[0]) is None:
         out["error"] = f"{argv[0]} not found"
         return out
