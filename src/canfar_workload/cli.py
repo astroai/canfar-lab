@@ -1926,7 +1926,7 @@ def _fanout_supervise(manifest: Any, led: Any, lease: Any, *, once: bool, poll: 
     if led.cancel_requested():
         print(f"clearing the cancel request in {led.root}")
         led.clear_cancel()
-    fan = Fanout(manifest, led, CanfarOps())
+    fan = Fanout(manifest, led, CanfarOps(), lease=lease)
     total = len(manifest.units)
     print(
         f"fanout {manifest.name}: {total} units, max {manifest.max_active} active, "

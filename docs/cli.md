@@ -179,7 +179,13 @@ Sessions are `fo-<name>-<unit>-a<attempt>`. The ledger
 Each launch is written to the ledger before Skaha is asked, so a supervisor
 killed mid-launch does not run that unit twice. One supervisor per ledger:
 `fanout run` holds `<ledger>/supervisor.lock` and a second one is refused
-while the first runs. A session that leaves Skaha's listing between polls is
+while the first runs. The holder renews it every step and between Skaha calls
+of a long step; another supervisor takes it over only after it has gone
+unrenewed for the stale age (at least 300 s, 5 polls). Renewal never writes
+over another supervisor's lock (it is moved aside and checked, then replaced
+by a hard link that fails if a new lock exists), so a supervisor that lost it
+stops at its next renew. One limit: a supervisor frozen past the stale age
+(a suspended pod) finishes the one Skaha call it woke up in before it stops. A session that leaves Skaha's listing between polls is
 looked up by ID; one Skaha has no record of is retried after two minutes,
 since nothing says whether it finished: set `done_marker` when a unit must
 not run twice.
