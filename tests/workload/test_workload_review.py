@@ -275,3 +275,25 @@ def test_mcp_has_a_tool_for_every_jobs_verb() -> None:
     verbs = {c.name for c in jobs_app.registered_commands}
     tools = {t["name"] for t in mcp.TOOLS}
     assert {f"job_{v}" for v in verbs} <= tools, {f"job_{v}" for v in verbs} - tools
+
+
+@pytest.mark.parametrize("argv", [["cluster", "stop", "-y"], ["cluster", "start"]])
+def test_busy_control_lock_is_a_clean_error(
+    argv: list[str], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Another session's start/stop holds the lock: say so, no traceback."""
+    import time
+
+    from canfar_workload import cli
+
+    monkeypatch.setenv("HOME", str(tmp_path))
+    lock = tmp_path / ".canfar/lab/ray/control.lock"
+    lock.parent.mkdir(parents=True)
+    lock.write_text(f"other-pod 4242 {time.time()}\n", encoding="utf-8")
+    monkeypatch.setattr(cli, "_CLUSTER_LOCK_TIMEOUT", 0)
+    result = runner.invoke(cli.app, argv)
+    assert result.exit_code == 1
+    assert isinstance(result.exception, SystemExit), result.exception
+    assert "Another cluster start/stop is in progress" in result.output
+    assert str(lock) in result.output
+    assert lock.exists()  # someone else's fresh lock is left alone

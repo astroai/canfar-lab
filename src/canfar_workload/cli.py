@@ -102,17 +102,27 @@ def _cluster_control_lock() -> Iterator[None]:
     """Serialize cluster start/stop across sessions sharing /arc/home.
 
     Two sessions starting or one starting while the other stops would race on
-    ``ray-manager.env`` and the manager session itself. flock is unreliable on
-    NFS, so this is an O_EXCL lock file with staleness recovery.
+    ``cluster.json`` and the manager session itself. flock is unreliable on
+    NFS, so this is an O_EXCL lock file with staleness recovery. A lock that
+    is still busy after the timeout is a :class:`RuntimeError` naming the file.
     """
     from canfar_lab.core.pathlock import path_lock
+    from canfar_lab.errors import LabError
 
-    path = Path.home() / ".canfar" / "lab" / "ray" / "control.lock"
-    with path_lock(
-        path,
-        timeout=_CLUSTER_LOCK_TIMEOUT,
-        busy_hint="Another cluster start/stop is in progress",
-    ):
+    from .cluster_config import ray_home
+
+    with contextlib.ExitStack() as stack:
+        try:
+            stack.enter_context(
+                path_lock(
+                    ray_home() / "control.lock",
+                    timeout=_CLUSTER_LOCK_TIMEOUT,
+                    busy_hint="Another cluster start/stop is in progress",
+                )
+            )
+        except LabError as exc:
+            # A RuntimeError like every other start/stop failure (CLI, MCP, Studio).
+            raise RuntimeError(str(exc)) from exc
         yield
 
 
