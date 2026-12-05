@@ -113,7 +113,7 @@ def _free_port(start: int) -> int:
 def _desk_on_port(port: int) -> bool:
     """True when ``port`` is the desk proxy, not a bare dsh."""
     try:
-        response = httpx.get(f"http://127.0.0.1:{port}/__desk/state", timeout=1.5)
+        response = httpx.get(f"http://127.0.0.1:{port}/__desk/state", timeout=1.5, trust_env=False)
     except httpx.HTTPError:
         return False
     return response.status_code == 403 and "forbidden" in response.text
@@ -131,7 +131,7 @@ def studio_status_cmd(
     # 1. Try querying the in-container proxy status API
     status_data: dict[str, Any] | None = None
     try:
-        resp = httpx.get("http://127.0.0.1:5000/api/studio/status", timeout=0.8)
+        resp = httpx.get("http://127.0.0.1:5000/api/studio/status", timeout=0.8, trust_env=False)
         if resp.status_code == 200:
             parsed = resp.json()
             if isinstance(parsed, dict):
