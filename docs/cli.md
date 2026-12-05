@@ -32,6 +32,8 @@ Create a pixi or uv project under the work directory.
 canfar lab init mylab
 canfar lab init mylab --uv --no-git
 canfar lab init mylab --dir ~/src
+canfar lab --dry-run init mylab      # say what would be created; create nothing
+canfar lab --json init mylab         # {"ok": true, "path": ..., "kind": "pixi"}
 ```
 
 ### `canfar lab clone REPO [REPO…]`
@@ -54,7 +56,9 @@ canfar lab clone owner/repo --to $SRCDIR/custom
 `origin` (fast-forward only; refuses dirty trees unless `--force`). Prints the
 short HEAD SHA after clone/update. Forks get an `upstream` remote when GitHub
 reports a parent. `--dir` sets the parent source directory (any number of
-repos). `--to` is the exact destination for one repo only.
+repos). `--to` is the exact destination for one repo only. With `--json`,
+stdout is one document with a row per repo (`cloned`, `updated`,
+`would-clone`, `would-update` or `failed`).
 
 ```bash
 canfar lab clone owner/a owner/b
@@ -206,7 +210,9 @@ canfar lab save mylab --env-only [--full]    # old: lockfiles of this project on
 
 Resume a snapshot (default: the newest) into your code folder (or `--to`).
 Projects that exist are kept unless `--yes` (the current copy is moved aside).
-`--install` rebuilds pixi / uv environments; otherwise the command is printed.
+`--install` rebuilds pixi / uv environments (only `pixi install` or `uv sync`,
+chosen from the restored project's own files, never a command read from the
+snapshot); otherwise the command is printed.
 An environment-only save is restored the old way.
 
 ```bash
@@ -264,6 +270,36 @@ canfar lab clean
 canfar lab clean --yes
 canfar lab clean --yes --saves
 canfar lab clean --dry-run
+```
+
+### `canfar lab open [TAB|FILE] [FILE]`
+
+Inside a Studio session, print the URL of a tab (`chat`, `terminal`,
+`jupyter`, `marimo`, `vscode`, `settings`) or of a file opened in JupyterLab
+or marimo. The host comes from the Skaha session; `CANFAR_LAB_SESSION_BASE_URL`
+overrides it.
+
+```bash
+canfar lab open                                  # Chat
+canfar lab open jupyter notebooks/analysis.ipynb
+canfar lab open analysis.ipynb                   # .ipynb opens in JupyterLab, other files in VS Code
+canfar lab open settings
+```
+
+On a laptop only Chat exists (served by `canfar lab studio`).
+
+### `canfar lab model status|use|ensure|stage`
+
+An opt-in free local model for Chat (Gemma 4 E2B on the session CPU; needs
+6 GB of RAM and 2 cores; weights on `$SCRATCH`, never `$HOME`). Details:
+[studio.md](studio.md) → A free local model.
+
+```bash
+canfar lab model status
+canfar lab model use local        # copy/download the weights, start llama-server, make it Chat's default
+canfar lab model use provider     # stop it and restore the previous default
+canfar lab model ensure           # session start: bring it back if chosen (Chat keeps its default if it cannot)
+canfar lab model stage --to /arc/projects/<project>/models/gemma-4-e2b   # operators; then set CANFAR_LAB_MODEL_DIR
 ```
 
 ### `canfar lab studio`
@@ -575,6 +611,8 @@ current dir under `/arc/projects` or set explicitly.
 | `NPM_CONFIG_PREFIX` | Fallback npm prefix when `CANFAR_LAB_NPM_PREFIX` is unset |
 | `CANFAR_LAB_CONFIG_DIR` | Workbench config dir (default: `~/.canfar/lab`; earlier releases used `~/.astroai/lab`, moved here on first run and left as a symlink, with `~/.astroai/ray` -> `~/.canfar/lab/ray`) |
 | `CANFAR_LAB_PYTHONPATH` | Extra `PYTHONPATH` entries (colon-separated) |
+| `CANFAR_LAB_SNAPSHOT_DIR` | Where `save` writes session snapshots (default: `~/.canfar/lab/snapshots`) |
+| `CANFAR_LAB_SESSION_BASE_URL` | Base URL `open` builds tab links on (default: from the Skaha session) |
 | `PYTHONPATH` | Existing entries are preserved and merged into the export |
 
 ### XDG, cache, and runtime dirs
@@ -627,6 +665,11 @@ build-time defaults.
 | `CANFAR_LAB_AGENT_GIT_TIMEOUT` | Git-op timeout, seconds (default: `120`) |
 | `CANFAR_LAB_AGENT_INSTALL_TIMEOUT` | CLI-install timeout, seconds (default: `1500`; self-bootstrapping installers like hermes need more than 300) |
 | `CANFAR_LAB_AGENT_LOCK_TIMEOUT` | Setup-lock timeout, seconds (default: `30`) |
+| `CANFAR_LAB_SNAPSHOT_TIMEOUT` | Limit for one tar/zstd step of `save`/`resume`, seconds (default: `3600`) |
+| `CANFAR_LAB_RESUME_INSTALL_TIMEOUT` | Limit for `resume --install` per environment, seconds (default: `1800`) |
+| `CANFAR_LAB_LOCK_TIMEOUT` / `CANFAR_LAB_LOCK_STALE_AGE` | Wait for a state lock / age after which an abandoned lock is broken, seconds (defaults: `30` / `600`) |
+
+Numeric values that are empty or not integers fall back to the default.
 | `ASTROAI_SESSION_KIND` | Session kind label for `agent list --ui` (default: `unknown`) |
 | `ASTROAI_AGENT_WIZARD_PORT` | Agent wizard port (default: `4792`) |
 | `ASTROAI_OPENWORKER_PORT` | OpenWorker port (default: `5000`) |
