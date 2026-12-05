@@ -330,3 +330,73 @@ def test_fanout_names_cannot_prefix_another_fanout(name: str) -> None:
     with pytest.raises(ValueError, match="fanout name"):
         Manifest(name=name, image="x", units=[Unit("u")]).validate()
     Manifest(name="ab2026", image="x", units=[Unit("u")]).validate()
+
+
+class OpsWithInfo(Ops):
+    """Skaha whose listing has dropped some sessions that GET /session/<id> still knows."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.unlisted: set[str] = set()
+
+    def list_headless_sessions(self, *, name_prefix: str) -> list[dict[str, Any]]:
+        rows = super().list_headless_sessions(name_prefix=name_prefix)
+        return [r for r in rows if r["id"] not in self.unlisted]
+
+    def session_info(self, sid: str) -> dict[str, Any]:
+        return dict(self.rows.get(sid) or {})
+
+
+def _fan_with_info(tmp_path: Path, **kw: Any) -> tuple[Fanout, OpsWithInfo, Clock]:
+    fan, _ops, clock = _fan(tmp_path, **kw)
+    ops = OpsWithInfo()
+    fan.ops = ops
+    return fan, ops, clock
+
+
+def test_finished_unit_missing_from_the_listing_is_not_rerun(tmp_path: Path) -> None:
+    """It finished and left Skaha's listing between polls: ask Skaha by ID."""
+    fan, ops, _ = _fan_with_info(tmp_path, n=1, retries=2)
+    fan.step()
+    ops.set("s1", "Running")
+    fan.step()
+    ops.set("s1", "Succeeded")
+    ops.unlisted.add("s1")
+    fan.step()
+    st = fan.ledger.units["u0"]
+    assert st.status == "done", st
+    assert len(ops.created) == 1
+
+
+def test_vanished_session_is_retried_only_after_a_grace(tmp_path: Path) -> None:
+    """Gone from Skaha altogether (no record, no marker): not rerun on one missed listing."""
+    fan, ops, clock = _fan_with_info(tmp_path, n=1, retries=2)
+    fan.step()
+    ops.set("s1", "Running")
+    fan.step()
+    del ops.rows["s1"]
+    fan.step()
+    st = fan.ledger.units["u0"]
+    assert st.status == "running" and len(ops.created) == 1
+    clock.t += 30
+    fan.step()
+    assert len(ops.created) == 1
+    clock.t += 120
+    fan.step()
+    assert st.attempts == 2 and len(ops.created) == 2
+    assert "disappeared" in (fan.ledger.units["u0"].last_error or "")
+
+
+def test_a_session_back_in_the_listing_clears_the_grace(tmp_path: Path) -> None:
+    fan, ops, clock = _fan_with_info(tmp_path, n=1)
+    fan.step()
+    ops.set("s1", "Running")
+    ops.unlisted.add("s1")
+    ops.rows["s1"]["status"] = "Running"
+    fan.step()  # info says Running: a listing glitch
+    assert fan.ledger.units["u0"].status == "running"
+    ops.unlisted.clear()
+    clock.t += 600
+    fan.step()
+    assert fan.ledger.units["u0"].missing_since is None
+    assert len(ops.created) == 1

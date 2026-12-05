@@ -20,6 +20,11 @@ Manifest (YAML or JSON)::
     units: [w3-001, w3-002, {id: w3-003, args: /arc/.../special.sh w3-003}]
 
 ``{unit}`` is replaced in ``args``, ``env`` values and ``done_marker``.
+
+A session that leaves Skaha's listing between polls is looked up by ID; a
+unit whose session Skaha no longer knows at all is retried after
+``_VANISH_GRACE_S``, since nothing says whether it finished. Set
+``done_marker`` when a unit must not run twice.
 Skaha splits ``args`` on spaces and rejects ``$``; put logic in a script on
 /arc and pass the unit as an argument.
 
@@ -65,6 +70,9 @@ _JOB_RE = re.compile(r"^[a-z][a-z0-9]{0,23}$")
 _EVENTS_KEPT = 2000
 # A "launching" unit whose session is not listed after this long is requeued.
 _LAUNCH_GRACE_S = 120
+# A tracked session Skaha no longer knows at all (not listed, no record by ID)
+# is a failed attempt only after this long: one listing can miss a session.
+_VANISH_GRACE_S = 120
 _GONE = {"Terminating"} | SUCCESS | FAILURE
 
 
@@ -183,6 +191,8 @@ class UnitState:
     last_error: str | None = None
     # Launches Skaha refused (4xx) in a row; past ``retries`` the unit fails.
     refused: int = 0
+    # When its session was first missing from Skaha (None while it is seen).
+    missing_since: float | None = None
 
 
 class Ledger:
@@ -304,12 +314,24 @@ class Fanout:
                 continue
             row = by_id.get(st.session_id or "")
             if row is None:
-                # Gone from the listing: Skaha cleaned it up or it never started.
                 if marker is not None and marker.exists():
                     self._finish(uid, st, "done", now, note="session gone, marker present")
-                else:
-                    self._attempt_failed(uid, st, now, "session disappeared")
-                continue
+                    continue
+                # Not listed: it may have finished and left the listing between
+                # polls. Skaha's record by ID says how it ended, if it has one.
+                row = self._lookup(st.session_id)
+                if row is None:
+                    st.missing_since = st.missing_since or now
+                    if now - st.missing_since >= _VANISH_GRACE_S:
+                        self._attempt_failed(
+                            uid,
+                            st,
+                            now,
+                            "session disappeared from Skaha; how it ended is unknown "
+                            "(set done_marker so a finished unit is recognised)",
+                        )
+                    continue
+            st.missing_since = None
             status = str(row.get("status") or "")
             if status in SUCCESS:
                 if marker is not None and not marker.exists():
@@ -492,7 +514,19 @@ class Fanout:
         st.status, st.session_id = "queued", None
         st.attempts = max(0, st.attempts - 1)  # a Pending timeout is not a failed attempt
 
+    def _lookup(self, sid: str | None) -> dict[str, Any] | None:
+        """Skaha's record of one session by ID, or None when it has none."""
+        if not sid:
+            return None
+        try:
+            info = self.ops.session_info(sid)
+        except Exception as exc:  # noqa: BLE001 — unknown, like a missing record
+            logger.info("fanout: no record of %s: %s", sid, exc)
+            return None
+        return info if isinstance(info, dict) and info.get("status") else None
+
     def _attempt_failed(self, uid: str, st: UnitState, now: float, detail: str) -> None:
+        st.missing_since = None
         st.last_error = detail[:500]
         self.ledger.event(uid, "attempt-failed", session=st.session_id, error=st.last_error)
         if st.attempts > self.m.retries:
