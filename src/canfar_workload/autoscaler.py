@@ -729,9 +729,10 @@ def _load_config_from(
     def load() -> ClusterConfig:
         if path:
             with contextlib.suppress(OSError, ValueError):
-                return ClusterConfig.from_dict(json.loads(Path(path).read_text(encoding="utf-8")))
+                data = json.loads(Path(path).read_text(encoding="utf-8"))
+                return ClusterConfig.from_dict(data, strict=False)
         if isinstance(inline, dict):
-            return ClusterConfig.from_dict(inline)
+            return ClusterConfig.from_dict(inline, strict=False)
         raise RuntimeError(f"no cluster config for {cluster_name} (path={path!r})")
 
     return load

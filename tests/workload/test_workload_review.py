@@ -511,3 +511,73 @@ def test_stop_deletes_an_older_managers_tracked_fixed_workers_only(
     state = store.load()
     assert state is not None and state.phase == "Stopped"
     assert {w.phase for w in state.workers} == {"Stopped"}
+
+
+def _cluster_json_with_newer_keys(home: Path) -> Path:
+    """A cluster.json written by a newer canfar-lab: keys this one does not know."""
+    from canfar_workload.cluster_config import ClusterConfig, save_cluster_config
+
+    config = ClusterConfig(name="mine")
+    save_cluster_config(config)
+    data = json.loads(config.config_path.read_text(encoding="utf-8"))
+    data["spot_policy"] = "cheapest"
+    data["pools"]["cpu"]["preemptible"] = True
+    config.config_path.write_text(json.dumps(data), encoding="utf-8")
+    return config.config_path
+
+
+def test_cluster_json_from_a_newer_cli_loads_with_a_warning(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    from canfar_workload import cluster_config
+    from canfar_workload.cluster_config import load_cluster_config
+
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setattr(cluster_config, "_warned_unknown", set())
+    _cluster_json_with_newer_keys(tmp_path)
+    with caplog.at_level("WARNING", logger="canfar_workload.cluster_config"):
+        config = load_cluster_config()
+    assert config is not None and config.name == "mine"
+    assert "cpu" in config.pools
+    assert "spot_policy" in caplog.text and "preemptible" in caplog.text
+
+
+def test_user_written_pools_and_cli_input_stay_strict(tmp_path: Path) -> None:
+    from canfar_workload.cluster_config import ClusterConfig, load_pools_file
+    from canfar_workload.pools import parse_pool_spec
+
+    with pytest.raises(ValueError, match="unknown keys"):
+        ClusterConfig.from_dict({"name": "x", "spot_policy": "cheapest"})
+    pools = tmp_path / "pools.yaml"
+    pools.write_text("pools:\n  cpu:\n    cores: 2\n    preemptible: true\n", encoding="utf-8")
+    with pytest.raises(ValueError, match="preemptible"):
+        load_pools_file(pools)
+    with pytest.raises(ValueError, match="preemptible"):
+        parse_pool_spec("cpu:preemptible=1")
+
+
+def test_manager_env_reads_a_cluster_json_with_newer_keys(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An older manager image must still boot from a newer CLI's cluster.json."""
+    from canfar_workload.cli import app as workload_app
+
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("RAY_VERSION_EXPECTED", "2.60.1")
+    path = _cluster_json_with_newer_keys(tmp_path)
+    result = runner.invoke(workload_app, ["autoscaler", "manager-env"])
+    assert result.exit_code == 0, result.output
+    assert "RAY_CLUSTER_ID=mine" in result.stdout
+    assert "spot_policy" in path.read_text(encoding="utf-8")  # left for the newer CLI
+
+
+def test_provider_loads_a_cluster_json_with_newer_keys(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from canfar_workload.autoscaler import _load_config_from
+
+    monkeypatch.setenv("HOME", str(tmp_path))
+    path = _cluster_json_with_newer_keys(tmp_path)
+    inline = json.loads(path.read_text(encoding="utf-8"))
+    assert _load_config_from({"cluster_config_path": str(path)}, "mine")().name == "mine"
+    assert _load_config_from({"cluster": inline}, "mine")().name == "mine"
