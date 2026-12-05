@@ -135,6 +135,12 @@ def inspect_repo(repo_slug: str, root: Path) -> RepoSyncStatus:
             if len(parts) == 2:
                 status.behind_origin = int(parts[0])
                 status.ahead_origin = int(parts[1])
+        else:
+            # No origin/<branch>: a branch origin has never seen. Its commits
+            # exist only here, so count what no origin branch has.
+            new_res = _git_run(["rev-list", "--count", "HEAD", "--not", "--remotes=origin"], target)
+            if new_res.returncode == 0 and new_res.stdout.strip().isdigit():
+                status.ahead_origin = int(new_res.stdout.strip())
 
     # Upstream ahead/behind (comparing against upstream/main)
     if "upstream" in remotes:

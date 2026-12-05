@@ -229,6 +229,19 @@ class SyncEngine:
         except ValueError:
             return None
 
+    def _has_ref(self, repo: Path, branch: str) -> bool:
+        """True when ``origin/<branch>`` exists locally (after a fetch)."""
+        ref = f"refs/remotes/origin/{branch}"
+        return self._git(["rev-parse", "--verify", "--quiet", ref], repo).returncode == 0
+
+    def _unpushed(self, repo: Path) -> int:
+        """Commits on HEAD that no ``origin`` branch has."""
+        cp = self._git(["rev-list", "--count", "HEAD", "--not", "--remotes=origin"], repo)
+        try:
+            return int((cp.stdout or "0").strip() or 0) if cp.returncode == 0 else 0
+        except ValueError:
+            return 0
+
     # ---------------------------------------------------------------- publish
 
     def publish(
@@ -272,6 +285,12 @@ class SyncEngine:
             counts = self._counts(repo, f"origin/{branch}") if fetched else None
             if counts is not None:
                 record.behind, record.ahead = counts
+            # A branch origin has never seen: rev-list against origin/<branch>
+            # fails, which must not read as "in sync". Count what no origin
+            # branch has, and push it.
+            new_branch = fetched and counts is None and not self._has_ref(repo, branch)
+            if new_branch:
+                record.ahead = self._unpushed(repo)
 
             committed = False
             staged: list[str] = []
@@ -326,7 +345,7 @@ class SyncEngine:
                 continue
 
             ahead = record.ahead
-            if committed or ahead > 0:
+            if committed or ahead > 0 or new_branch:
                 if dry_run:
                     record.action = "pushed"
                     record.status = "ok"

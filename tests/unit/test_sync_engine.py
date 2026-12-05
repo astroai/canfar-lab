@@ -291,3 +291,12 @@ def test_catalog_slug_cannot_escape_the_root(tmp_path, monkeypatch):
     SyncEngine(root, ["../data"], side="session").absorb(bootstrap=True)
     assert (victim / "survey.fits").is_file()
 
+
+def test_publish_pushes_a_branch_origin_has_never_seen(tmp_path):
+    origin, desk, _session = make_worktrees(tmp_path)
+    git_run(["checkout", "-b", "feature"], desk)
+    commit_file(desk, "b.txt", "b\n", "feature work")
+    rec = _engine(tmp_path / "desk").publish().repos[0]
+    assert rec.action == "pushed", rec.detail
+    branches = git_run(["branch", "--list", "feature"], origin).stdout
+    assert "feature" in branches

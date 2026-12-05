@@ -157,3 +157,22 @@ def test_cmd_dirty(tmp_path):
     result = runner.invoke(sync_app, ["dirty", "--root", str(tmp_path)])
     assert result.exit_code == 1
     assert "Unsaved work detected" in result.output
+
+
+def test_never_pushed_branch_is_unsaved_work(tmp_path, monkeypatch):
+    """A branch origin has never seen holds work only on ephemeral scratch."""
+    from tests.helpers import clone_repo, commit_file, git_run, make_origin
+
+    origin = make_origin(tmp_path, "astroai/uspm")
+    repo = clone_repo(origin, tmp_path / "root" / "astroai" / "uspm")
+    commit_file(repo, "a.txt", "1\n", "seed")
+    git_run(["push", "-u", "origin", "main"], repo)
+    git_run(["checkout", "-b", "analysis"], repo)
+    commit_file(repo, "b.txt", "2\n", "work")
+
+    st = inspect_repo("astroai/uspm", tmp_path / "root")
+    assert st.ahead_origin == 1
+    result = runner.invoke(sync_app, ["dirty", "--root", str(tmp_path / "root")])
+    assert result.exit_code == 1
+    assert "unpushed" in result.output
+
