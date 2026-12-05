@@ -200,10 +200,34 @@ Usual path: one autoscaling cluster per user, then jobs whose tasks ask for
 what they need. Same as Studio **⚙ Settings → Cluster → Start a cluster**.
 
 ```bash
-canfar lab cluster start                # autoscaling head; Ray adds workers on demand
-canfar lab run train.py                 # discovers the manager; the driver runs on the head
-canfar lab cluster status               # pools: running / starting / pending, errors
+canfar lab cluster start                # head (a headless session); workers come on demand
+canfar lab run train.py --cpus 2        # submit and wait; prints the job's log at the end
+canfar lab cluster status               # per pool: running / starting / pending, last error
+canfar lab cluster stop -y              # deletes the workers and the manager
 ```
+
+`cluster start` launches the **ray-manager** as a headless session (no
+interactive-session slot) and waits until Ray is up (a new session usually
+takes 1-3 minutes). It prints the Jobs address and the Ray Dashboard URL:
+`http://<head pod IP>:8265`. That address works from your CANFAR sessions
+only (pod network), not from your laptop; open the dashboard through AstroAI
+Studio, or from a session's browser, and log in with the token in
+`~/.ray/auth_token`. `--mode contributed` gives the manager a Skaha URL and
+web UI instead, at the cost of an interactive slot.
+
+`canfar lab run` names the job, prints when it is submitted and each status
+change, and exits with the job's result. `--cpus 0` (the default) runs the
+driver on the head; `--cpus 2` reserves two CPUs for it, so it runs on a
+worker (the cluster adds one if none is free). Ctrl-C stops waiting; the job
+keeps running (`canfar lab jobs logs <id>`, `canfar lab jobs cancel <id>`).
+
+Run `cluster start` again to change the cluster. Pool and idle-timeout
+changes apply to the running cluster within seconds (Ray's autoscaler, v1 or
+v2, re-reads the config every update) and `start` lists each one. Changing
+the manager itself (`--mode`, `--autoscaler-version`,
+`--gcs-reconnect-timeout`, its image or size) needs a new manager: `start`
+names the setting and replaces it, but not while jobs are running unless
+`--force`.
 
 ### Node pools
 
@@ -261,23 +285,31 @@ ray.init(
 ### Security and limits
 
 - The cluster uses Ray token auth. The manager creates `~/.ray/auth_token`
-  (0600); `canfar lab run`, `jobs` and `cluster status` send it. Nobody
-  else on the pod network can submit jobs or open the dashboard.
+  (0600, on `/arc`); `canfar lab run`, `jobs` and `cluster status` send it.
+  Nobody else on the pod network can submit jobs or open the dashboard. A
+  wrong or missing token is reported as such ("refused your Ray token"), not
+  as an unreachable cluster.
 - `cluster start` never replaces a manager with running jobs unless
   `--force`. A head restart ends running work: workers wait
   `--gcs-reconnect-timeout` seconds (default 60) for the head, then exit.
-- `--mode headless` runs the manager without an interactive slot; your
-  other sessions reach it on the head pod's IP.
+- Your sessions find a headless manager through
+  `~/.canfar/lab/ray/clusters/<name>/head.json` (head pod IP and ports), which
+  the manager writes at boot.
 
-Optional: `export CANFAR_RAY_JOBS_ADDRESS=…` overrides discovery. Inside the
-manager session the default is localhost. `canfar lab status` is this
-session's quota, not the cluster.
+Optional: `export CANFAR_RAY_JOBS_ADDRESS=…` overrides discovery (`cluster
+start` prints the line). Inside the manager session the default is localhost.
+`canfar lab status` is this session's quota, not the cluster.
 
 ```bash
-canfar lab cluster stop                 # destroys workers AND the manager
 canfar lab cluster dashboard            # Ray Dashboard URL
 canfar lab jobs list
 ```
+
+When Skaha refuses to start a worker or the manager, `cluster status` (or
+`cluster start`) shows Skaha's text and what to do: a Harbor image tag needs
+the `headless` label (`contributed` for a contributed manager), a private
+image needs `canfar registry login images.canfar.net`, and HTTP 401 means
+`canfar login`.
 
 Do not use `ray job submit`. The job command is `canfar lab run`.
 Shared data on `/arc`; `/scratch` is per-pod.
@@ -287,8 +319,9 @@ More: [containers RAY.md](https://github.com/astroai/canfar-containers/blob/main
 
 `canfar lab fanout run manifest.yaml` launches one headless session per unit
 (flexible first, at most `max_active` at once, retries) and keeps a ledger on
-`/arc`, so you can stop it and resume from another session. Manifest format:
-[cli.md](cli.md#canfar-lab-fanout).
+`/arc`, so you can stop it and resume from another session. One supervisor
+runs a ledger at a time. Set `done_marker` when a unit must not run twice.
+Manifest format: [cli.md](cli.md#canfar-lab-fanout).
 
 ---
 
