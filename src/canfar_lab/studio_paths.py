@@ -107,6 +107,7 @@ CANFAR_MCP_TOOLS = (
     "job_list",
     "job_logs",
     "job_cancel",
+    "job_wait",
     "cluster_start",
     "cluster_status",
     "cluster_stop",

@@ -93,10 +93,8 @@ def test_env_export_includes_persisted_ray_address(tmp_path, monkeypatch) -> Non
     def _boom() -> tuple[None, bool]:
         raise AssertionError("env export must not call live canfar discovery")
 
-    monkeypatch.setattr(
-        "canfar_workload.dashboard._live_manager_connect",
-        _boom,
-    )
+    for name in ("_live_manager_connect", "_live_manager_lookup"):
+        monkeypatch.setattr(f"canfar_workload.dashboard.{name}", _boom)
     url = tmp_path / ".canfar" / "lab" / "ray" / "clusters" / "default" / "connect-url"
     url.parent.mkdir(parents=True)
     url.write_text("https://mgr.example/", encoding="utf-8")
@@ -119,10 +117,8 @@ def test_env_export_skips_live_manager_discovery(tmp_path, monkeypatch) -> None:
     def _boom() -> tuple[None, bool]:
         raise AssertionError("env export must not call live canfar discovery")
 
-    monkeypatch.setattr(
-        "canfar_workload.dashboard._live_manager_connect",
-        _boom,
-    )
+    for name in ("_live_manager_connect", "_live_manager_lookup"):
+        monkeypatch.setattr(f"canfar_workload.dashboard.{name}", _boom)
     runner = CliRunner()
     result = runner.invoke(app, ["env", "export", "--no-ensure", "--json"])
     assert result.exit_code == 0
@@ -138,10 +134,8 @@ def test_env_export_without_ray_state_has_no_ray_address(tmp_path, monkeypatch) 
     def _boom() -> tuple[None, bool]:
         raise AssertionError("should not live-discover")
 
-    monkeypatch.setattr(
-        "canfar_workload.dashboard._live_manager_connect",
-        _boom,
-    )
+    for name in ("_live_manager_connect", "_live_manager_lookup"):
+        monkeypatch.setattr(f"canfar_workload.dashboard.{name}", _boom)
     runner = CliRunner()
     result = runner.invoke(app, ["env", "export", "--no-ensure", "--json"])
     assert result.exit_code == 0
