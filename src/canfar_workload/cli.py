@@ -914,15 +914,23 @@ def _cluster_start_locked(
                         "that replacing it would kill. Wait for them, or pass --force. "
                         "Pool and idle-timeout changes alone apply to the running cluster."
                     )
-            from .autoscaler import destroy_autoscaler_workers
+            from .autoscaler import (
+                destroy_autoscaler_workers,
+                sweep_workers_until_quiet,
+                wait_manager_gone,
+            )
             from .dashboard import clear_persisted_connect_urls
 
             old_name = previous.name if previous is not None else None
-            # Manager first: while its autoscaler runs it replaces deleted workers.
+            # Manager first: while its autoscaler runs it replaces deleted
+            # workers. Then sweep until a create it had in flight has landed.
             mid = str((manager or {}).get("id") or "").strip()
             if mid:
                 _destroy_manager_or_raise(ops, mid, why)
-            destroy_autoscaler_workers(ops, cluster_name=old_name)
+            if not mid or wait_manager_gone(ops, mid):
+                sweep_workers_until_quiet(ops, cluster_name=old_name)
+            else:
+                destroy_autoscaler_workers(ops, cluster_name=old_name)
             clear_persisted_connect_urls()
             replaced_manager = True
             existing_manager = False
@@ -1466,76 +1474,123 @@ def cluster_cmd_pools(
             )
 
 
-def cluster_stop_payload(*, address: str | None = None) -> dict[str, Any]:
+def cluster_stop_payload() -> dict[str, Any]:
     """Tear down the whole cluster — workers and manager — CLI + MCP shared.
 
-    Asks the manager to stop, deletes every ``ray-as-*`` worker session and
-    the ray-manager session, and clears the persisted connect URLs. The
-    cluster config (pools) stays, so the next ``cluster start`` reuses it.
-    Runs under the control lock so a concurrent start/stop from another
-    session sharing this home cannot interleave. Returns a JSON-safe dict.
+    Deletes the ray-manager session first (its autoscaler replaces workers
+    deleted while it runs), waits for it to go, then deletes this user's
+    ``ray-as-*`` worker sessions until none has appeared for a quiet period
+    (a create in flight when the manager died lands seconds later), plus the
+    fixed workers an older manager tracked by session ID. It never calls the
+    manager's own stop API. The cluster config (pools) stays, so the next
+    ``cluster start`` reuses it. Runs under the control lock so a concurrent
+    start/stop from another session sharing this home cannot interleave.
+    Returns a JSON-safe dict.
     """
     with _cluster_control_lock():
-        return _cluster_stop_locked(address=address)
+        return _cluster_stop_locked()
 
 
-def _cluster_stop_locked(*, address: str | None) -> dict[str, Any]:
+def _cluster_stop_locked() -> dict[str, Any]:
     """Cluster teardown body — caller holds the control lock."""
-    import httpx
-
-    from .autoscaler import destroy_autoscaler_workers
+    from .autoscaler import (
+        destroy_autoscaler_workers,
+        sweep_workers_until_quiet,
+        wait_manager_gone,
+    )
     from .dashboard import clear_persisted_connect_urls
 
-    stopped_cluster = False
-    manager_error: str | None = None
-    try:
-        _manager_client(address).stop_cluster()
-        stopped_cluster = True
-    except (RuntimeError, OSError, httpx.HTTPError) as exc:
-        # Unreachable/half-up managers must not block tearing down the session.
-        manager_error = str(exc)
-
-    destroyed_manager = False
     try:
         from .canfar_ops import CanfarOps
     except ImportError as exc:
         raise RuntimeError("The canfar client is required to tear down the manager.") from exc
 
     ops = CanfarOps()
-    # The manager goes first: its Ray autoscaler replaces worker sessions
-    # deleted while it runs (min_workers, queued tasks), and those would be
-    # orphaned. Then delete ray-as-* even when the manager API is down: they
-    # belong to Ray's autoscaler, not the manager's state store.
     manager = ops.find_manager()
+    mid = str((manager or {}).get("id") or "").strip()
+    destroyed_manager = False
+    manager_gone = manager is None
     detail: str | None = None
-    if manager and manager.get("id"):
-        destroyed_manager = bool(ops.destroy(str(manager["id"])))
-        if not destroyed_manager:
-            detail = ops.session_failure_detail(str(manager["id"]))
-    destroyed_autoscaler = destroy_autoscaler_workers(ops)
+    error: str | None = None
+    if mid:
+        destroyed_manager = bool(ops.destroy(mid))
+        if destroyed_manager:
+            manager_gone = wait_manager_gone(ops, mid)
+            if not manager_gone:
+                error = (
+                    f"the ray-manager session {mid} was still up after it was deleted; "
+                    "workers it starts now may be left behind (run `canfar lab cluster "
+                    "stop` again)"
+                )
+        else:
+            detail = ops.session_failure_detail(mid)
+    if destroyed_manager and manager_gone:
+        destroyed_autoscaler = sweep_workers_until_quiet(ops)
+    else:
+        # No manager (one pass for leftovers), or one that would replace
+        # what is deleted: a quiet period would never come.
+        destroyed_autoscaler = destroy_autoscaler_workers(ops)
+    destroyed_fixed = _stop_fixed_workers(ops, manager_id=mid)
     cleared = clear_persisted_connect_urls()
     from .dashboard import forget_head_record
 
     forget_head_record()
     return {
-        "stopped_cluster": stopped_cluster,
+        "stopped_cluster": destroyed_manager and manager_gone,
         "manager_found": bool(manager),
         "destroyed_manager": destroyed_manager,
         "destroyed_autoscaler_workers": destroyed_autoscaler,
+        "destroyed_fixed_workers": destroyed_fixed,
         "cleared_state": cleared,
-        "error": manager_error,
+        "error": error,
         "detail": detail,
     }
+
+
+def _stop_fixed_workers(ops: Any, *, manager_id: str) -> list[str]:
+    """Delete the fixed ``ray-w-*`` workers an older manager tracked.
+
+    Only the exact session IDs in that manager's ``state.json`` (its cluster
+    ID is the cluster name, or ``mgr-<session>`` without a cluster config),
+    so nothing else of the user's is touched. Marks that state Stopped.
+    """
+    from .cluster_config import active_cluster_name
+    from .state_store import StateStore
+    from .workers import destroy_all_workers
+
+    ids = [active_cluster_name() or "default"]
+    if manager_id:
+        ids.append(f"mgr-{manager_id}")
+    deleted: list[str] = []
+    for cluster_id in dict.fromkeys(ids):
+        store = StateStore(cluster_id)
+        if not store.state_path.is_file():
+            continue
+        try:
+            results = destroy_all_workers(canfar=ops, store=store, include_terminal=True)
+            deleted.extend(str(r["session_id"]) for r in results if r.get("destroyed"))
+            state = store.load()
+            if state is not None:
+                for worker in state.workers:
+                    worker.phase = "Stopped"
+                state.phase = "Stopped"
+                store.save(state)
+        except Exception as exc:  # noqa: BLE001 — the rest of the teardown still runs
+            print(f"warning: fixed workers of {cluster_id}: {exc}", file=sys.stderr)
+    return deleted
 
 
 @cluster_app.command("stop")
 def cluster_cmd_stop(
     ctx: typer.Context,
-    address: Annotated[str | None, typer.Option("--address")] = None,
+    address: Annotated[
+        str | None, typer.Option("--address", hidden=True, help="Ignored (kept for scripts).")
+    ] = None,
     yes: Annotated[bool, typer.Option("--yes", "-y", help="Do not ask first.")] = False,
     as_json: Annotated[bool, typer.Option("--json")] = False,
 ) -> None:
-    """Stop the cluster: destroy every worker session and the manager."""
+    """Stop the cluster: destroy the manager, then every worker session."""
+    del address  # stop works through Skaha, never the manager's API
     as_json = as_json or _root_opts(ctx).json
     if _root_opts(ctx).dry_run:
         _dry_run("cluster stop", as_json)
@@ -1545,13 +1600,14 @@ def cluster_cmd_stop(
         if not typer.confirm("Destroy every worker session and the manager?"):
             raise typer.Exit(1)
     try:
-        payload = cluster_stop_payload(address=address)
+        payload = cluster_stop_payload()
     except RuntimeError as exc:
         _cli_fail(exc)
     if as_json:
         _print_json(payload)
         return
     workers = len(payload.get("destroyed_autoscaler_workers") or [])
+    workers += len(payload.get("destroyed_fixed_workers") or [])
     if not payload["manager_found"]:
         print("no ray-manager was running")
         print(f"deleted {workers} leftover worker session(s)" if workers else "nothing to stop")
@@ -1559,6 +1615,8 @@ def cluster_cmd_stop(
     if payload["destroyed_manager"]:
         print("deleted the ray-manager session")
         print(f"deleted {workers} worker session(s)")
+        if payload.get("error"):
+            print(f"warning: {payload['error']}", file=sys.stderr)
     else:
         print("could not destroy the manager session", file=sys.stderr)
         if payload.get("detail"):

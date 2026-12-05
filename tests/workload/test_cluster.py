@@ -820,6 +820,8 @@ class TestClusterStopTeardown:
 
         class _Ops:
             def find_manager(self):
+                if "sess-1" in destroyed:
+                    return None
                 return {"id": "sess-1", "name": "raymgr", "status": "Running"}
 
             def destroy(self, session_id: str) -> bool:
@@ -827,9 +829,8 @@ class TestClusterStopTeardown:
                 return True
 
             def list_headless_sessions(self, **kwargs):
-                return [
-                    {"id": "as-9", "status": "Running", "name": "ray-as-x-cpu-s0-1764710000000"}
-                ]
+                status = "Terminating" if "as-9" in destroyed else "Running"
+                return [{"id": "as-9", "status": status, "name": "ray-as-x-cpu-s0-1764710000000"}]
 
             def session_failure_detail(self, session_id: str):
                 return None
@@ -844,7 +845,7 @@ class TestClusterStopTeardown:
         assert result["destroyed_autoscaler_workers"] == ["as-9"]
         assert result["cleared_state"] == 1
         assert destroyed == ["sess-1", "as-9"]  # manager first
-        assert client.stop_calls == 1
+        assert client.stop_calls == 0  # never the manager's API while it scales
         assert not url_file.exists()
 
     def test_reports_already_down_when_no_manager(

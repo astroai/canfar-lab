@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+from typing import Any
 from unittest.mock import patch
 
 import pytest
@@ -372,3 +373,141 @@ def test_start_wait_timeout_is_seconds_not_polls(monkeypatch: pytest.MonkeyPatch
             manager_changes=[],
         )
     assert now[0] - start <= 65, now[0] - start
+
+
+class _InFlightCreateOps:
+    """Skaha where the autoscaler sent a worker create just before its manager
+    was deleted: the session shows up only seconds after the manager is gone."""
+
+    _OTHERS = [  # the user's other headless work, which stop must never touch
+        {"id": "cf-1", "name": "cfhtcast-0042", "status": "Running"},
+        {"id": "x-1", "name": "ray-as-notes", "status": "Running"},
+    ]
+
+    def __init__(self, clock: Any, delay_s: float = 12.0) -> None:
+        self.clock = clock
+        self.delay_s = delay_s
+        self.manager_alive = True
+        self.workers = {"as-1": "ray-as-default-cpu-s0-1764710000000"}
+        self.create_lands_at: float | None = None
+        self.destroyed: list[str] = []
+
+    def find_manager(self):
+        if not self.manager_alive:
+            return None
+        return {"id": "mgr-1", "name": "raymgr", "status": "Running"}
+
+    def list_headless_sessions(self, **kwargs):
+        if self.create_lands_at is not None and self.clock.now >= self.create_lands_at:
+            self.workers["as-late"] = "ray-as-default-cpu-s0-1764710000009"
+            self.create_lands_at = None
+        rows = [{"id": k, "name": v, "status": "Pending"} for k, v in self.workers.items()]
+        prefix = kwargs.get("name_prefix") or ""
+        return rows + [r for r in self._OTHERS if r["name"].startswith(prefix)]
+
+    def destroy(self, session_id: str) -> bool:
+        self.destroyed.append(session_id)
+        if session_id == "mgr-1":
+            self.manager_alive = False
+            self.create_lands_at = self.clock.now + self.delay_s
+            return True
+        self.workers.pop(session_id, None)
+        return True
+
+    def session_failure_detail(self, session_id: str):
+        return None
+
+
+def test_stop_leaves_no_worker_from_a_create_in_flight(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, _instant_teardown_sweeps: Any
+) -> None:
+    """`cluster stop` deletes the manager, never calls its stop API, and sweeps
+    until a create the autoscaler had in flight has landed and been deleted."""
+    from canfar_workload.cli import cluster_stop_payload
+
+    monkeypatch.setenv("HOME", str(tmp_path))
+    ops = _InFlightCreateOps(_instant_teardown_sweeps)
+    monkeypatch.setattr("canfar_workload.canfar_ops.CanfarOps", lambda: ops)
+
+    def _no_manager_api(*args, **kwargs):
+        raise AssertionError("cluster stop must not call the manager's stop API")
+
+    monkeypatch.setattr("canfar_workload.cli._manager_client", _no_manager_api)
+
+    result = cluster_stop_payload()
+    assert result["destroyed_manager"] is True
+    assert ops.destroyed[0] == "mgr-1"
+    _instant_teardown_sweeps.sleep(60)  # the in-flight create has landed by now
+    ops.list_headless_sessions()
+    assert ops.workers == {}, ops.workers
+    assert sorted(result["destroyed_autoscaler_workers"]) == ["as-1", "as-late"]
+    assert "cf-1" not in ops.destroyed and "x-1" not in ops.destroyed
+
+
+def test_start_replacement_leaves_no_worker_from_a_create_in_flight(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, _instant_teardown_sweeps: Any
+) -> None:
+    """Replacing a manager sweeps the old workers the same way `cluster stop` does."""
+    from canfar_workload.cli import cluster_start_payload
+
+    monkeypatch.setenv("HOME", str(tmp_path))
+    ops = _InFlightCreateOps(_instant_teardown_sweeps)
+    ops.create_contributed = lambda **kwargs: None  # type: ignore[attr-defined]
+    ops.create_headless = lambda **kwargs: []  # type: ignore[attr-defined]
+    monkeypatch.setattr("canfar_workload.canfar_ops.CanfarOps", lambda: ops)
+    monkeypatch.setattr("canfar_workload.cli._running_jobs", lambda address: [])
+    monkeypatch.setattr("canfar_workload.dashboard.clear_persisted_connect_urls", lambda: 0)
+    monkeypatch.setattr(
+        "canfar_workload.cli._cluster_start_wait", lambda **kw: {"created_manager": True}
+    )
+    cluster_start_payload()  # no cluster.json: the older manager is replaced
+    _instant_teardown_sweeps.sleep(60)  # the in-flight create has landed by now
+    ops.list_headless_sessions()
+    assert ops.workers == {}, ops.workers
+    assert "cf-1" not in ops.destroyed and "x-1" not in ops.destroyed
+
+
+def test_stop_with_a_manager_that_lingers_is_bounded_and_says_so(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, _instant_teardown_sweeps: Any
+) -> None:
+    from canfar_workload.cli import cluster_stop_payload
+
+    monkeypatch.setenv("HOME", str(tmp_path))
+    ops = _InFlightCreateOps(_instant_teardown_sweeps)
+    ops.find_manager = lambda: {"id": "mgr-1", "name": "raymgr", "status": "Running"}  # type: ignore[method-assign]
+    monkeypatch.setattr("canfar_workload.canfar_ops.CanfarOps", lambda: ops)
+    result = cluster_stop_payload()
+    assert result["destroyed_manager"] is True
+    assert result["stopped_cluster"] is False
+    assert "still up" in (result["error"] or "")
+    assert "as-1" in ops.destroyed
+
+
+def test_stop_deletes_an_older_managers_tracked_fixed_workers_only(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, _instant_teardown_sweeps: Any
+) -> None:
+    """Fixed ``ray-w-*`` workers go by the exact IDs the old manager tracked."""
+    from canfar_workload.cli import cluster_stop_payload
+    from canfar_workload.state_store import ClusterState, StateStore, WorkerRecord
+
+    monkeypatch.setenv("HOME", str(tmp_path))
+    store = StateStore("mgr-mgr-1")  # no cluster.json: RAY_CLUSTER_ID is mgr-<session>
+    store.ensure_dir()
+    store.save(
+        ClusterState(
+            cluster_id="mgr-mgr-1",
+            manager_ip="10.0.0.1",
+            ray_address="10.0.0.1:6379",
+            phase="Running",
+            workers=[WorkerRecord(session_id="w-1", name="ray-w-mgr-mgr-1-1", phase="Running")],
+        )
+    )
+    ops = _InFlightCreateOps(_instant_teardown_sweeps)
+    ops.session_logs = lambda sid: ""  # type: ignore[attr-defined]
+    monkeypatch.setattr("canfar_workload.canfar_ops.CanfarOps", lambda: ops)
+    result = cluster_stop_payload()
+    assert result["destroyed_fixed_workers"] == ["w-1"]
+    assert "cf-1" not in ops.destroyed
+    state = store.load()
+    assert state is not None and state.phase == "Stopped"
+    assert {w.phase for w in state.workers} == {"Stopped"}

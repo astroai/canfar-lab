@@ -92,7 +92,7 @@ One Ray cluster per user. Workloads share it through typed node pools.
 | `cluster start` | Write the cluster config (`~/.canfar/lab/ray/clusters/<name>/`), start the manager if needed and wait until it is ready. Ray adds `ray-as-*` workers per pool when jobs need them |
 | `cluster status` | Cluster, manager and dashboard URLs, Ray nodes (or why they are unknown), the manager's CANFAR login, and per pool: running/starting/pending (oldest Pending age), launches, failures, refusals, OOM kills, backoff and the last error with its age |
 | `cluster pools` | Pools, launch shapes and the Ray resource each pool advertises |
-| `cluster stop` | Delete the workers **and** the manager (the config stays). It deletes only the session running a `ray-manager` image and sessions named like autoscaler workers (`ray-as-<cluster>-<pool>-s<n>-<ms>…`); your other sessions are never touched |
+| `cluster stop` | Delete the manager, then the workers (the config stays). It deletes only the session running a `ray-manager` image and sessions named like autoscaler workers (`ray-as-<cluster>-<pool>-s<n>-<ms>…`), sweeping until none has appeared for 30 s so a worker created as the manager went is not left behind; your other sessions are never touched |
 | `cluster dashboard` | Print the Ray Dashboard URL. `proxy` / `iframe` for notebooks |
 
 `start` options:

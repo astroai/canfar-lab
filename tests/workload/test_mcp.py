@@ -268,7 +268,7 @@ def test_tools_call_cluster_stop(monkeypatch: pytest.MonkeyPatch) -> None:
         _rpc("tools/call", {"name": "cluster_stop", "arguments": {"address": "https://m"}})
     )
     assert json.loads(resp["result"]["content"][0]["text"]) == {"destroyed_manager": True}
-    assert calls.get("address") == "https://m"
+    assert calls == {}  # stop works through Skaha, never a manager address
 
 
 def test_initialize_echoes_known_protocol_version() -> None:

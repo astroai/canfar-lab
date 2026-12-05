@@ -289,9 +289,13 @@ ray.init(
   Nobody else on the pod network can submit jobs or open the dashboard. A
   wrong token is reported as such ("refused your Ray token"), a missing one
   as "no Ray token" with the path looked at, not as an unreachable cluster.
-- `cluster stop` deletes the session running the `ray-manager` image and
-  the sessions named like autoscaler workers (`ray-as-<cluster>-<pool>-…`),
-  nothing else: your other headless jobs keep running.
+- `cluster stop` deletes the session running the `ray-manager` image first,
+  waits for it to go, then deletes the sessions named like autoscaler workers
+  (`ray-as-<cluster>-<pool>-…`) until none has appeared for 30 s, so a worker
+  the autoscaler was creating as it stopped is caught too (this takes about
+  half a minute, at most four). It also deletes the fixed workers an older
+  manager recorded by session ID. Nothing else: your other headless jobs keep
+  running.
 - `cluster start` never replaces a manager with running jobs unless
   `--force`. A head restart ends running work: workers wait
   `--gcs-reconnect-timeout` seconds (default 60) for the head, then exit.

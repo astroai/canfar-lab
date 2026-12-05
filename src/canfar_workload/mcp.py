@@ -120,7 +120,8 @@ def _tool_cluster_status(args: dict[str, Any]) -> dict[str, Any]:
 def _tool_cluster_stop(args: dict[str, Any]) -> dict[str, Any]:
     from canfar_workload.cli import cluster_stop_payload
 
-    return cluster_stop_payload(address=args.get("address"))
+    del args
+    return cluster_stop_payload()
 
 
 def _tool_dashboard_url(args: dict[str, Any]) -> dict[str, Any]:
@@ -409,18 +410,10 @@ TOOLS: list[dict[str, Any]] = [
     {
         "name": "cluster_stop",
         "description": (
-            "Tear down the whole cluster: destroy every worker session and "
-            "the ray-manager session, and clear persisted state."
+            "Tear down the whole cluster: destroy the ray-manager session, "
+            "then every worker session, and clear persisted state."
         ),
-        "inputSchema": {
-            "type": "object",
-            "properties": {
-                "address": {
-                    "type": "string",
-                    "description": "Manager connect URL or Jobs API URL.",
-                },
-            },
-        },
+        "inputSchema": {"type": "object", "properties": {}},
         "handler": _tool_cluster_stop,
     },
     {

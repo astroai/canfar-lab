@@ -875,6 +875,53 @@ def destroy_autoscaler_workers(
     return gc_autoscaler_sessions(ops or CanfarOps(), cluster_name, include_live=True)
 
 
+# Teardown after the manager is deleted. A worker create the autoscaler sent
+# just before can still become a session some seconds later, so one sweep is
+# not enough: sweep until no new worker has appeared for SWEEP_QUIET_S.
+SWEEP_QUIET_S = 30.0
+SWEEP_POLL_S = 5.0
+SWEEP_LIMIT_S = 240.0
+MANAGER_GONE_LIMIT_S = 120.0
+_sweep_clock = time.monotonic
+_sweep_sleep = time.sleep
+
+
+def wait_manager_gone(ops: CanfarOps, session_id: str) -> bool:
+    """Poll until the deleted manager is no longer Running/Pending (bounded)."""
+    start = _sweep_clock()
+    while True:
+        try:
+            row = ops.find_manager()
+        except Exception as exc:  # noqa: BLE001 — a failed listing is not "gone"
+            logger.warning("waiting for the manager to go: list failed (%s)", exc)
+        else:
+            if row is None or str(row.get("id") or "") != session_id:
+                return True
+        if _sweep_clock() - start >= MANAGER_GONE_LIMIT_S:
+            return False
+        _sweep_sleep(SWEEP_POLL_S)
+
+
+def sweep_workers_until_quiet(ops: CanfarOps, cluster_name: str | None = None) -> list[str]:
+    """Delete the cluster's workers until none has appeared for ``SWEEP_QUIET_S``.
+
+    Call only once the manager is gone, or its autoscaler replaces what this
+    deletes. Same scope as :func:`destroy_autoscaler_workers`. Bounded by
+    ``SWEEP_LIMIT_S``; returns every deleted session ID.
+    """
+    deleted: list[str] = []
+    start = last_found = _sweep_clock()
+    while True:
+        found = gc_autoscaler_sessions(ops, cluster_name, include_live=True)
+        now = _sweep_clock()
+        if found:
+            deleted.extend(found)
+            last_found = now
+        if now - last_found >= SWEEP_QUIET_S or now - start >= SWEEP_LIMIT_S:
+            return deleted
+        _sweep_sleep(SWEEP_POLL_S)
+
+
 _DESTROY_RETRIES = 3
 _DESTROY_RETRY_SLEEP_S = 0.5
 
