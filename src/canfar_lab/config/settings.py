@@ -3,13 +3,19 @@ from __future__ import annotations
 import os
 from functools import lru_cache
 from pathlib import Path
-from typing import Literal
+from typing import Any, Literal
 
-from pydantic import AliasChoices, Field
-from pydantic_settings import BaseSettings, SettingsConfigDict
+from pydantic import AliasChoices, Field, ValidationError
+from pydantic.fields import FieldInfo
+from pydantic_settings import (
+    BaseSettings,
+    PydanticBaseSettingsSource,
+    SettingsConfigDict,
+)
 
 from canfar_lab import config_dir, saves_dir
 from canfar_lab.core.session_common import PLATFORM_SRC, ensure_writable_dir, overlay_work_dir
+from canfar_lab.errors import LabError
 
 
 class LabSettings(BaseSettings):
@@ -57,6 +63,18 @@ class LabSettings(BaseSettings):
     # Operator-staged local model (`canfar lab model stage --to DIR`), usually a
     # shared /arc path. ``CANFAR_LAB_MODEL_DIR``; no default.
     model_dir: Path | None = None
+
+    @classmethod
+    def settings_customise_sources(
+        cls,
+        settings_cls: type[BaseSettings],
+        init_settings: PydanticBaseSettingsSource,
+        env_settings: PydanticBaseSettingsSource,
+        dotenv_settings: PydanticBaseSettingsSource,
+        file_secret_settings: PydanticBaseSettingsSource,
+    ) -> tuple[PydanticBaseSettingsSource, ...]:
+        # Environment first, then ~/.canfar/lab/config.yaml (docs/config.md).
+        return (init_settings, env_settings, _YamlSource(settings_cls))
 
     def resolve_work_dir(self) -> Path:
         scratch = self.resolve_scratch_dir()
@@ -123,16 +141,47 @@ def _yaml_settings_source() -> dict:
     path = config_file_path()
     if not path.is_file():
         return {}
+    import yaml
+
     try:
-        import yaml
-    except ImportError:
-        return {}
-    with path.open(encoding="utf-8") as fh:
-        data = yaml.safe_load(fh) or {}
+        with path.open(encoding="utf-8") as fh:
+            data = yaml.safe_load(fh) or {}
+    except (OSError, UnicodeDecodeError, yaml.YAMLError) as exc:
+        raise LabError(
+            f"Cannot read {path}: {exc}",
+            hint="Fix or remove the file (every key is optional; see docs/config.md).",
+        ) from exc
     return data if isinstance(data, dict) else {}
+
+
+class _YamlSource(PydanticBaseSettingsSource):
+    """``~/.canfar/lab/config.yaml``, below the environment in precedence."""
+
+    def get_field_value(self, field: FieldInfo, field_name: str) -> tuple[Any, str, bool]:
+        return None, field_name, False
+
+    def __call__(self) -> dict[str, Any]:
+        return _yaml_settings_source()
+
+
+def _settings_error(exc: ValidationError) -> LabError:
+    bits = []
+    for err in exc.errors():
+        name = str(err["loc"][0]) if err.get("loc") else "?"
+        field = LabSettings.model_fields.get(name)
+        # Aliased fields (SRCDIR, SCRATCH) report the alias, which is the variable.
+        plain = field is not None and field.validation_alias is None
+        env = f"CANFAR_LAB_{name.upper()}" if plain else name
+        bits.append(f"{env} / {name}: {err['msg']}")
+    return LabError(
+        "Bad setting: " + "; ".join(bits),
+        hint=f"Fix the environment variable, or the key in {config_file_path()}.",
+    )
 
 
 @lru_cache
 def get_settings() -> LabSettings:
-    yaml_data = _yaml_settings_source()
-    return LabSettings(**yaml_data)
+    try:
+        return LabSettings()
+    except ValidationError as exc:
+        raise _settings_error(exc) from exc

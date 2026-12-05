@@ -23,6 +23,11 @@ Environment variables override YAML:
 | `CANFAR_LAB_CLONE_FROM_ENV` | `clone_from_env` |
 | `CANFAR_LAB_DESK` | `desk` (`1`/`true`/`yes` opens the CANFAR bar at boot; otherwise click its CANFAR handle) |
 
+Every other key `name` is also `CANFAR_LAB_NAME` (for example `desk_port` and
+`CANFAR_LAB_DESK_PORT`), and the variable wins. A malformed `config.yaml` or a
+value of the wrong type stops the command with an error naming the file or the
+variable.
+
 Inspect current settings:
 
 ```bash
