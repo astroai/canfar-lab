@@ -25,19 +25,11 @@ from contextlib import contextmanager
 from pathlib import Path
 
 from canfar_lab.errors import LabError
+from canfar_lab.utils.env import env_int
 
-
-def _env_int(name: str, default: int) -> int:
-    """An integer setting from the environment; a bad or empty value keeps *default*."""
-    try:
-        return int(os.environ.get(name, "").strip())
-    except ValueError:
-        return default
-
-
-LOCK_TIMEOUT_SEC = _env_int("CANFAR_LAB_LOCK_TIMEOUT", 30)
+LOCK_TIMEOUT_SEC = env_int("CANFAR_LAB_LOCK_TIMEOUT", 30)
 # Cross-host / crashed-holder recovery. Keep well above normal critical sections.
-LOCK_STALE_AGE_SEC = _env_int("CANFAR_LAB_LOCK_STALE_AGE", 600)
+LOCK_STALE_AGE_SEC = env_int("CANFAR_LAB_LOCK_STALE_AGE", 600)
 #: How long past the deadline to keep trying a stale lock that will not move.
 _STALE_BREAK_GRACE_SEC = 5.0
 

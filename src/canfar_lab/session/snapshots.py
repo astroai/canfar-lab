@@ -45,6 +45,7 @@ from typing import Any
 
 from canfar_lab.errors import LabError
 from canfar_lab.session import snapshot_parts as parts
+from canfar_lab.utils.env import env_int
 
 MANIFEST = "manifest.json"
 SRC_ARCHIVE = "src.tar.zst"
@@ -64,7 +65,7 @@ DSH_MEMBERS = (
 )
 AUTO_PREFIX = "auto-"
 NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
-TAR_TIMEOUT_SEC = int(os.environ.get("CANFAR_LAB_SNAPSHOT_TIMEOUT", "3600"))
+TAR_TIMEOUT_SEC = env_int("CANFAR_LAB_SNAPSHOT_TIMEOUT", 3600)
 #: Room left free on the snapshot disk after a save; below it, code is not tarred.
 _HEADROOM = 200 * 1024 * 1024
 

@@ -27,8 +27,14 @@ def test_cli_starts_with_a_bad_timeout_value() -> None:
     env["CANFAR_LAB_AGENT_INSTALL_TIMEOUT"] = "30m"
     env["CANFAR_LAB_AGENT_LOCK_TIMEOUT"] = ""
     env["CANFAR_LAB_AGENT_GIT_TIMEOUT"] = "x"
+    env["CANFAR_LAB_SNAPSHOT_TIMEOUT"] = "1h"
+    env["CANFAR_LAB_RESUME_INSTALL_TIMEOUT"] = "30m"
+    code = (
+        "import canfar_lab.cli.main, canfar_lab.session.snapshots, "
+        "canfar_lab.session.snapshot_parts"
+    )
     proc = subprocess.run(
-        [sys.executable, "-c", "import canfar_lab.cli.main"],
+        [sys.executable, "-c", code],
         env=env,
         capture_output=True,
         text=True,

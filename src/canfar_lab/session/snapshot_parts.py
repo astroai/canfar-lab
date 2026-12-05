@@ -32,6 +32,7 @@ from pathlib import Path
 from typing import Any
 
 from canfar_lab.errors import LabError
+from canfar_lab.utils.env import env_int
 
 REPOS_DIR = "repos"
 ENV_DIR = "env"
@@ -52,7 +53,7 @@ ENV_FILES = (
 #: One env file larger than this is not copied (a lockfile is far smaller).
 ENV_FILE_CAP = 20 * 1024 * 1024
 #: Seconds one environment install may take when restore runs it.
-INSTALL_TIMEOUT_SEC = int(os.environ.get("CANFAR_LAB_RESUME_INSTALL_TIMEOUT", "1800"))
+INSTALL_TIMEOUT_SEC = env_int("CANFAR_LAB_RESUME_INSTALL_TIMEOUT", 1800)
 GIT_TIMEOUT_SEC = 600
 
 
