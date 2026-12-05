@@ -697,7 +697,62 @@ def test_restore_never_runs_a_command_named_in_the_manifest(
     assert not marker.exists()
 
 
-def test_install_env_refuses_an_unknown_kind(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+def test_install_env_refuses_an_unknown_kind(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
     monkeypatch.setattr(parts.subprocess, "run", lambda *a, **k: pytest.fail("ran"))
     out = parts.install_env(tmp_path, {"kind": "conda", "command": "rm -rf ~", "auto": True})
     assert not out["ok"] and out["error"] == "run it by hand"
+
+
+def _foreign_autos(root: Path, owner: str | None, count: int = 3) -> None:
+    root.mkdir(parents=True, exist_ok=True)
+    for i in range(count):
+        snap = root / f"auto-col{i}"
+        snap.mkdir()
+        manifest: dict[str, object] = {
+            "format": 2,
+            "auto": True,
+            "session_id": "col-session",
+            "created_at": f"2026-01-0{i + 1}T00:00:00+00:00",
+        }
+        if owner is not None:
+            manifest["user"] = owner
+        (snap / snapshots.MANIFEST).write_text(json.dumps(manifest), encoding="utf-8")
+
+
+def test_without_user_env_a_colleagues_saves_are_not_mine(
+    scratch: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A headless process without $USER must not prune a shared folder's snapshots."""
+    root = Path(os.environ["CANFAR_LAB_SNAPSHOT_DIR"])
+    _foreign_autos(root, "colleague")
+    monkeypatch.delenv("USER")
+    monkeypatch.delenv("LOGNAME", raising=False)
+    assert snapshots.list_snapshots() == []
+    assert snapshots.prune_auto(1, session="mine") == []
+    assert len(snapshots.list_snapshots(everyone=True)) == 3
+
+
+def test_an_unknown_owner_is_judged_by_who_owns_the_folder(
+    scratch: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """'unknown' (saved without $USER) is not everyone's: the folder's owner decides."""
+    root = Path(os.environ["CANFAR_LAB_SNAPSHOT_DIR"])
+    _foreign_autos(root, "unknown")
+    assert len(snapshots.list_snapshots()) == 3  # these folders are ours (same uid)
+    real_uid = os.getuid()
+    monkeypatch.setattr(snapshots.os, "getuid", lambda: real_uid + 1)
+    assert snapshots.list_snapshots() == []
+    assert snapshots.prune_auto(1, session="mine") == []
+
+
+def test_save_records_the_user_without_user_env(
+    scratch: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    (scratch / "src" / "f.txt").write_text("x", encoding="utf-8")
+    monkeypatch.delenv("USER")
+    monkeypatch.setenv("LOGNAME", "tester")
+    out = snapshots.save("u", include_dsh=False)
+    assert out["user"] == "tester"
+    assert [r["name"] for r in snapshots.list_snapshots()] == ["u"]

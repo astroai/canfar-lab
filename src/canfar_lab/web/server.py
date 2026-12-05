@@ -194,7 +194,7 @@ def lab_state(
     return {
         "ok": True,
         "version": display_version(),
-        "user": os.environ.get("USER", ""),
+        "user": snap_mod._current_user(),
         "session": session_info(),
         "snapshot_root": str(snap_mod.snapshot_root()),
         "agents": agent_state["agents"],

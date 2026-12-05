@@ -8,6 +8,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 from canfar_lab.core.disk_usage import naturalsize
+from canfar_lab.core.session_common import user_tag
 from canfar_lab.errors import LabError
 from canfar_lab.models.manifest import EnvManifest, ProjectKind
 from canfar_lab.utils.subprocess import run
@@ -174,7 +175,7 @@ def save_env(name: str, save_dir: Path, source: Path, *, full: bool = False) -> 
                 kind=kind,
                 saved_at=datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ"),
                 saved_from=str(source.resolve()),
-                user=os.environ.get("USER", "").strip() or "unknown",
+                user=user_tag(),
                 full=full,
             ),
         )

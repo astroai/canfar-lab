@@ -380,14 +380,26 @@ def _snapshot_path(name: str, root: Path | None) -> Path:
 
 
 def _current_user() -> str:
-    return os.environ.get("USER", "").strip()
+    """$USER, $LOGNAME, the passwd name, else the uid: never empty."""
+    from canfar_lab.core.session_common import user_tag
+
+    return user_tag()
 
 
-def _owned(manifest: dict[str, Any], me: str) -> bool:
+def _owned(manifest: dict[str, Any], me: str, folder: Path) -> bool:
     """Saved by *me*? A snapshot folder on /arc/projects is shared with the
-    group: a colleague's snapshots must never be resumed by default or pruned."""
+    group: a colleague's snapshots must never be resumed by default or pruned.
+
+    A manifest without a real owner (older saves, or ``"unknown"``) belongs to
+    whoever owns its folder.
+    """
     owner = str(manifest.get("user") or "").strip()
-    return not me or not owner or owner in (me, "unknown")
+    if owner and owner != "unknown":
+        return owner == me
+    try:
+        return folder.stat().st_uid == os.getuid()
+    except OSError:
+        return False
 
 
 def list_snapshots(root: Path | None = None, *, everyone: bool = False) -> list[dict[str, Any]]:
@@ -409,7 +421,7 @@ def list_snapshots(root: Path | None = None, *, everyone: bool = False) -> list[
             manifest = _read_manifest(entry)
         except LabError:
             continue
-        if "format" not in manifest or not _owned(manifest, me):
+        if "format" not in manifest or (me and not _owned(manifest, me, entry)):
             continue
         rows.append({**manifest, "name": entry.name, "path": str(entry)})
     rows.sort(key=lambda r: str(r.get("created_at") or ""), reverse=True)
@@ -694,7 +706,7 @@ def save(
             "format": FORMAT_VERSION,
             "name": name,
             "created_at": datetime.now(UTC).isoformat(timespec="microseconds"),
-            "user": os.environ.get("USER", "").strip() or "unknown",
+            "user": _current_user(),
             "session_id": session,
             "src": str(src) if has_src else None,
             "code_mode": mode if has_src else None,
