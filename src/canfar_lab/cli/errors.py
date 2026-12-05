@@ -9,6 +9,7 @@ sees an empty or plain-text stdout.
 
 from __future__ import annotations
 
+import os
 from typing import Any
 
 import typer
@@ -20,7 +21,10 @@ from canfar_lab.errors import LabError
 
 
 def _wants_json(ctx: Any, argv: list[str]) -> bool:
-    return "--json" in argv or bool(getattr(ctx.obj, "json", False))
+    params = getattr(ctx, "params", None) or {}
+    return (
+        "--json" in argv or bool(getattr(ctx.obj, "json", False)) or bool(params.get("json_output"))
+    )
 
 
 def _emit(error: str, code: int, hint: str | None = None) -> None:
@@ -30,11 +34,23 @@ def _emit(error: str, code: int, hint: str | None = None) -> None:
     ui.print_json(payload)
 
 
+def _check_cwd() -> None:
+    """Many commands look at the current folder; a deleted one breaks them all."""
+    try:
+        os.getcwd()
+    except FileNotFoundError as exc:
+        raise LabError(
+            "The current folder no longer exists.",
+            hint="cd to a folder that exists (for example `cd ~`) and run the command again.",
+        ) from exc
+
+
 class LabGroup(TyperGroup):
     def invoke(self, ctx: Any) -> Any:
         argv = [*getattr(ctx, "_protected_args", []), *ctx.args]
         ui.reset_output_state()
         try:
+            _check_cwd()
             return super().invoke(ctx)
         except LabError as exc:
             ui.print_error(str(exc))
