@@ -944,10 +944,16 @@ def _cluster_start_wait(
         # whole timeout.
         poll_s = 5
         max_polls = max(1, timeout // poll_s) if timeout else 12
+        missing = 0
         for _ in range(max_polls):
             found = resolve_dashboard_url() or ""
             if found:
                 break
+            # A manager that failed (bad image, no resources) is not Running or
+            # Pending any more: say why instead of polling until the timeout.
+            missing = missing + 1 if _manager_gone() else 0
+            if missing >= 4:
+                raise RuntimeError(_manager_failed_message())
             time.sleep(poll_s)
     if not found:
         raise RuntimeError(
@@ -1004,6 +1010,50 @@ def _cluster_start_wait(
         result["live_changes"] = live_changes
         result["pools_updated_live"] = any(c.startswith("pool ") for c in live_changes)
     return result
+
+
+def _manager_gone() -> bool:
+    """True when Skaha lists no Running or Pending ray-manager session."""
+    try:
+        from .canfar_ops import CanfarOps
+
+        return CanfarOps().find_manager() is None
+    except Exception:  # noqa: BLE001 — cannot tell: keep waiting
+        return False
+
+
+def _manager_failed_message() -> str:
+    """Why the ray-manager session ended before it was ready, as far as Skaha says."""
+    detail = ""
+    sid = ""
+    try:
+        from .canfar_ops import CanfarOps
+
+        ops = CanfarOps()
+        rows = [
+            r
+            for r in ops.list_sessions()
+            if str(r.get("name") or "") == _MANAGER_SESSION_NAME
+            and str(r.get("status") or "") not in {"Running", "Pending"}
+        ]
+        if rows:
+            row = rows[-1]
+            sid = str(row.get("id") or "")
+            for key in ("statusMessage", "message", "reason", "exitCode"):
+                if row.get(key) not in (None, ""):
+                    detail = f"{row.get('status')}: {row[key]}"
+                    break
+            if not detail and sid:
+                tail = (ops.session_logs(sid) or "").strip().splitlines()[-3:]
+                detail = f"{row.get('status')}: " + (" | ".join(tail) or "no log")
+    except Exception:  # noqa: BLE001 — the message is best effort
+        pass
+    where = f" `canfar logs {sid}` shows its log." if sid else ""
+    return (
+        "The ray-manager session stopped before it was ready"
+        + (f" ({detail})" if detail else "")
+        + f".{where} Fix the cause, then run `canfar lab cluster start` again."
+    )
 
 
 def dashboard_hint(url: str) -> str:

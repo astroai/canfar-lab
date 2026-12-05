@@ -1242,3 +1242,26 @@ def test_start_and_stop_say_what_they_did(tmp_path: Path, monkeypatch: pytest.Mo
     out = runner.invoke(app, ["cluster", "stop", "-y"])
     assert "deleted the ray-manager session" in out.stdout
     assert "deleted 1 worker session(s)" in out.stdout
+
+
+def test_start_stops_waiting_when_the_manager_session_fails(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A manager that fails to start must not leave `cluster start` polling for 30 min."""
+    from canfar_workload.cli import cluster_start_payload
+
+    monkeypatch.setenv("HOME", str(tmp_path))
+    ops = _StartOps()
+    _StartOps.manager = None
+    ops.list_sessions = lambda: [
+        {"id": "m1", "name": "raymgr", "status": "Failed", "statusMessage": "ErrImagePull"}
+    ]
+    ops.session_logs = lambda sid: ""
+    monkeypatch.setattr("canfar_workload.canfar_ops.CanfarOps", lambda: ops)
+    monkeypatch.setattr("canfar_workload.dashboard.resolve_dashboard_url", lambda: None)
+    sleeps: list[float] = []
+    monkeypatch.setattr("canfar_workload.cli.time.sleep", sleeps.append)
+    with pytest.raises(RuntimeError, match="ErrImagePull") as info:
+        cluster_start_payload(timeout=1800)
+    assert "m1" in str(info.value)
+    assert sum(sleeps) <= 60, sum(sleeps)
