@@ -603,7 +603,7 @@ current dir under `/arc/projects` or set explicitly.
 | Variable | Purpose |
 |----------|---------|
 | `SRCDIR` / `WORK` / `SCRATCH` / `PROJECT` | Set explicitly to override detected session paths. `SRCDIR` wins over `WORK` |
-| `CANFAR_LAB_WORK_DIR` / `CANFAR_LAB_SCRATCH_DIR` | Source and scratch dirs that win over `config.yaml`; plain `SRCDIR` / `WORK` / `SCRATCH` lose to it (see [config.md](config.md)) |
+| `CANFAR_LAB_WORK_DIR` / `CANFAR_LAB_SCRATCH_DIR` | Explicit source and scratch dirs; they win over everything else. `config.yaml` `scratch_dir` beats plain `SCRATCH`, but `SRCDIR` / `WORK` beat a YAML `work_dir` (see [config.md](config.md)) |
 | `CANFAR_LAB_WORK_ON_SCRATCH` | Set `0` to keep `SRCDIR` on the container overlay (`/srcdir`) instead of `$SCRATCH/src` |
 | `CANFAR_LAB_SAVE_DIR` | Env saves dir (default: `~/.canfar/lab/saves`) |
 | `CANFAR_LAB_BIN_DIR` | User CLI install dir (default: `$SCRATCH/.local/bin`) |

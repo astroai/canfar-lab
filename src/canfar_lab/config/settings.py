@@ -28,12 +28,12 @@ class LabSettings(BaseSettings):
         extra="ignore",
     )
 
-    # Source directory (clones, init) and scratch disk, set only by
-    # CANFAR_LAB_WORK_DIR / CANFAR_LAB_SCRATCH_DIR or config.yaml (work_dir or
-    # srcdir, scratch_dir). The generic $SRCDIR / $WORK / $SCRATCH are image
-    # defaults (ENV in the Dockerfile, the shell profile) and are read in
-    # resolve_*_dir below config.yaml, so a value chosen there wins. Overlay
-    # /srcdir relocates to $SCRATCH/src unless the user set something else.
+    # Source directory (clones, init) and scratch disk: CANFAR_LAB_WORK_DIR /
+    # CANFAR_LAB_SCRATCH_DIR or config.yaml (work_dir or srcdir, scratch_dir).
+    # The generic $SRCDIR / $WORK / $SCRATCH are read in resolve_*_dir: a
+    # session's $SRCDIR/$WORK beat a YAML work_dir (as in 0.10.0), while the
+    # image's baked $SCRATCH loses to a YAML scratch_dir. Overlay /srcdir
+    # relocates to $SCRATCH/src unless the user set something else.
     work_dir: Path | None = None
     scratch_dir: Path | None = None
     save_dir: Path | None = Field(default=None)
@@ -75,14 +75,21 @@ class LabSettings(BaseSettings):
 
     def resolve_work_dir(self) -> Path:
         scratch = self.resolve_scratch_dir()
-        # CANFAR_LAB_WORK_DIR or config.yaml wins, then an explicit $SRCDIR or
-        # $WORK (a session or job started with it), then the code dir chosen in
-        # Settings (persisted on /arc). The base image's ENV WORK=/srcdir is a
-        # default, not a choice, so it comes after.
+        # CANFAR_LAB_WORK_DIR wins, then an explicit $SRCDIR or $WORK (a job
+        # started with it, or startup-studio from the Settings code folder),
+        # then that Settings choice (persisted on /arc). The base image's ENV
+        # WORK=/srcdir is a default, not a choice, so it comes after. A
+        # config.yaml work_dir is last: the Settings page is the control.
         work = _env_path("WORK")
         explicit_work = work if work is not None and work != PLATFORM_SRC else None
-        candidates = [_env_path("SRCDIR"), explicit_work, _saved_code_dir(scratch), work]
-        for raw in (self.work_dir, *candidates):
+        candidates = [
+            _env_path("CANFAR_LAB_WORK_DIR"),
+            _env_path("SRCDIR"),
+            explicit_work,
+            _saved_code_dir(scratch),
+            work,
+        ]
+        for raw in (*candidates, self.work_dir):
             if raw is None:
                 continue
             raw = raw.expanduser()

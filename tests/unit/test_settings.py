@@ -119,27 +119,52 @@ def test_canfar_lab_scratch_dir_beats_config_yaml(
 
 
 @pytest.mark.parametrize("key", ["work_dir", "srcdir"])
-def test_config_yaml_work_dir_beats_bare_srcdir_and_work(
+def test_srcdir_and_work_beat_config_yaml_work_dir(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, key: str
 ) -> None:
-    """The profile always exports SRCDIR/WORK; a work_dir in config.yaml must still win."""
+    """As in 0.10.0: startup-studio sets SRCDIR/WORK from the Settings code
+    folder, which is the supported control; a YAML key must not override it."""
+    _clean_path_env(monkeypatch)
+    _home_with_config(tmp_path, monkeypatch, f'{key}: "{tmp_path / "mine"}"\n')
+    src, work = tmp_path / "session-src", tmp_path / "session-work"
+    monkeypatch.setenv("SRCDIR", str(src))
+    monkeypatch.setenv("WORK", str(work))
+    assert get_settings().resolve_work_dir() == src
+    get_settings.cache_clear()
+    monkeypatch.delenv("SRCDIR")
+    assert get_settings().resolve_work_dir() == work
+
+
+def test_settings_code_folder_beats_config_yaml_work_dir(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _clean_path_env(monkeypatch)
+    _home_with_config(tmp_path, monkeypatch, f'work_dir: "{tmp_path / "mine"}"\n')
+    chosen = tmp_path / "chosen"
+    monkeypatch.setattr("canfar_lab.config.settings._saved_code_dir", lambda scratch: chosen)
+    assert get_settings().resolve_work_dir() == chosen
+
+
+@pytest.mark.parametrize("key", ["work_dir", "srcdir"])
+def test_config_yaml_work_dir_used_when_nothing_else_is_set(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, key: str
+) -> None:
     _clean_path_env(monkeypatch)
     mine = tmp_path / "mine"
     _home_with_config(tmp_path, monkeypatch, f'{key}: "{mine}"\n')
-    monkeypatch.setenv("SRCDIR", str(tmp_path / "image-src"))
-    monkeypatch.setenv("WORK", str(tmp_path / "image-work"))
     settings = get_settings()
     assert settings.work_dir == mine
     assert settings.resolve_work_dir() == mine
 
 
-def test_canfar_lab_work_dir_beats_config_yaml(
+def test_canfar_lab_work_dir_beats_srcdir_and_config_yaml(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     _clean_path_env(monkeypatch)
     explicit = tmp_path / "explicit"
     _home_with_config(tmp_path, monkeypatch, f'work_dir: "{tmp_path / "mine"}"\n')
-    monkeypatch.setenv("SRCDIR", str(tmp_path / "image-src"))
+    monkeypatch.setenv("SRCDIR", str(tmp_path / "session-src"))
+    monkeypatch.setenv("WORK", str(tmp_path / "session-work"))
     monkeypatch.setenv("CANFAR_LAB_WORK_DIR", str(explicit))
     assert get_settings().resolve_work_dir() == explicit
 
