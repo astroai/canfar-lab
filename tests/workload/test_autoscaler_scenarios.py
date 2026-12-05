@@ -292,6 +292,64 @@ def test_timeout_after_skaha_created_the_session_is_not_a_double_launch(h: Harne
     assert len(h.sk.creates) == 1
 
 
+def _record_sleeps(h: Harness) -> list[float]:
+    slept: list[float] = []
+    h.monkeypatch.setattr(canfar_ops.time, "sleep", slept.append)
+    h.monkeypatch.setattr(autoscaler_mod.time, "sleep", slept.append)
+    return slept
+
+
+@pytest.mark.parametrize("failure", [TIMEOUT, (502, "bad gateway")])
+def test_a_launch_failure_does_not_stall_the_update_loop(h: Harness, failure: Any) -> None:
+    """v1 launches inside update(): no ~40 s of name probes after a timeout or 5xx."""
+    slept = _record_sleeps(h)
+    h.sk.plan = [failure]
+    h.ask("cpu", 1)
+    listings = 0
+    fetch = h.sk.session().__class__.fetch
+
+    def counting_fetch(self: Any, *a: Any, **kw: Any) -> Any:
+        nonlocal listings
+        listings += 1
+        return fetch(self, *a, **kw)
+
+    h.monkeypatch.setattr("tests.skaha_stub.FakeSession.fetch", counting_fetch)
+    h.update()
+    assert sum(slept) <= 1, slept
+    assert listings <= 2  # the update's own listing + at most one name probe
+    assert h.pool_state("cpu").consecutive_failures == 1
+
+
+def test_session_listed_late_after_a_timeout_is_adopted_not_doubled(h: Harness) -> None:
+    """Skaha created it but lists it only after the probe: hold, then adopt it."""
+    h.sk.plan = [TIMEOUT]
+    h.ask("cpu", 1)
+    h.update()
+    assert h.live("cpu") == [] and len(h.sk.creates) == 1
+    # It shows up in Skaha's listing a little later, under the requested name.
+    h.sk.add(h.sk.creates[0]["name"], env=h.sk.creates[0]["env"])
+    h.clock.advance(st_backoff := h.pool_state("cpu").backoff_until - h.clock() + 1)
+    assert st_backoff > 0
+    h.update(3)
+    assert len(h.live("cpu")) == 1
+    assert len(h.sk.creates) == 1
+
+
+def test_unconfirmed_launch_holds_its_slot_until_listed(h: Harness) -> None:
+    """While a timed-out launch is unaccounted for, it counts against the pool."""
+    h.sk.plan = [TIMEOUT]
+    h.ask("cpu", 1)
+    h.update()
+    h.clock.advance(h.pool_state("cpu").backoff_until - h.clock() + 1)
+    h.update()
+    assert len(h.sk.creates) == 1  # not relaunched while it may still appear
+    status = json.loads(h.config.status_path.read_text())
+    assert status["pools"]["cpu"]["unconfirmed"] == 1
+    h.clock.advance(10 * 60)  # never appeared: Skaha did not create it
+    h.update()
+    assert len(h.sk.creates) == 2 and len(h.live("cpu")) == 1
+
+
 def test_partial_replicas_track_what_started(h: Harness) -> None:
     h.sk.plan = [OK, (500, "quota")]
     h.ask("cpu", 2)

@@ -167,7 +167,7 @@ def test_create_headless_empty_create_recovers_by_name() -> None:
     ops._resolve_names = MagicMock(return_value={"ray-w": "recovered"})
     launches = ops.create_headless(name="ray-w", image="i/x:1")
     assert [launch.session_id for launch in launches] == ["recovered"]
-    ops._resolve_names.assert_called_once_with(["ray-w"])
+    ops._resolve_names.assert_called_once_with(["ray-w"], attempts=6)
 
 
 def test_create_headless_empty_create_and_no_match_raises() -> None:

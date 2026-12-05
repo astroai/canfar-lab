@@ -42,6 +42,8 @@ class LaunchError(RuntimeError):
 
     ``refused`` is True when Skaha rejected every failed replica with a 4xx
     (bad image, bad args): retrying the same request will not help.
+    ``unsure`` names replicas whose request timed out or got a 5xx and that
+    were not found by name afterwards: Skaha may still list them later.
     """
 
     def __init__(
@@ -50,10 +52,12 @@ class LaunchError(RuntimeError):
         *,
         launches: list[SessionLaunch] | None = None,
         refused: bool = False,
+        unsure: list[str] | None = None,
     ) -> None:
         super().__init__(message)
         self.launches = list(launches or [])
         self.refused = refused
+        self.unsure = list(unsure or [])
 
 
 class CanfarOps:
@@ -112,8 +116,14 @@ class CanfarOps:
         env: dict[str, Any] | None = None,
         replicas: int = 1,
         private: bool | None = None,
+        name_probes: int = 6,
     ) -> list[SessionLaunch]:
         """Launch *replicas* headless sessions; ``cores``/``ram`` None = flexible.
+
+        After a timeout or 5xx the session list is searched for the replica
+        names up to *name_probes* times (2 s, 4 s, ... apart; ~30 s for 6).
+        A caller that must not block (the autoscaler's update loop) passes 1
+        and tracks :attr:`LaunchError.unsure` names itself.
 
         ``private=None`` (default) tries a public launch first and retries with
         the saved Harbor credential only when Skaha rejects it and a
@@ -149,8 +159,8 @@ class CanfarOps:
         # session anyway (slow image pull). Look those replicas up by name so
         # they are tracked, not relaunched next to an untracked twin.
         unsure = [n for n, exc in failed.items() if not _is_client_error(exc)]
-        if unsure:
-            for found_name, sid in self._resolve_names(unsure).items():
+        if unsure and name_probes > 0:
+            for found_name, sid in self._resolve_names(unsure, attempts=name_probes).items():
                 started[found_name] = sid
                 failed.pop(found_name, None)
         refused = [exc for exc in failed.values() if _is_client_error(exc)]
@@ -173,11 +183,14 @@ class CanfarOps:
         launches = [SessionLaunch(session_id=sid, name=n) for n, sid in started.items()]
         if failed:
             first = next(iter(failed.values()))
+            refused = all(_is_client_error(e) for e in failed.values())
+            verb = "refused" if refused else "did not start"
             raise LaunchError(
-                f"Skaha refused {len(failed)} of {replicas} '{name}' session(s): "
+                f"Skaha {verb} {len(failed)} of {replicas} '{name}' session(s): "
                 + "; ".join(dict.fromkeys(_skaha_error_text(e) for e in failed.values())),
                 launches=launches,
-                refused=all(_is_client_error(e) for e in failed.values()),
+                refused=refused,
+                unsure=[n for n, e in failed.items() if not _is_client_error(e)],
             ) from first
         if not launches:
             raise LaunchError("CANFAR session create returned no session ID")
@@ -292,11 +305,11 @@ class CanfarOps:
         found = self._resolve_names(expected)
         return [found[n] for n in expected if n in found]
 
-    def _resolve_names(self, expected: list[str]) -> dict[str, str]:
+    def _resolve_names(self, expected: list[str], *, attempts: int = 6) -> dict[str, str]:
         """``{name: session id}`` for live sessions named in *expected* (retries)."""
         found: dict[str, str] = {}
         replicas = len(expected)
-        for attempt in range(1, 7):
+        for attempt in range(1, attempts + 1):
             try:
                 # Own sessions only — view=all strips id/name (platform privacy).
                 rows = self._fresh_session().fetch()
@@ -308,7 +321,7 @@ class CanfarOps:
                 gone = str(row.get("status") or "") in _GONE_STATUSES
                 if row_name in expected and row_id and not gone:
                     found[row_name] = row_id
-            if len(found) >= replicas:
+            if len(found) >= replicas or attempt == attempts:
                 break
             time.sleep(attempt * 2)
         return found

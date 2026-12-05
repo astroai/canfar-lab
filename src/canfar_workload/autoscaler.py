@@ -99,6 +99,10 @@ _HEALTHY_AFTER_S = 120
 # A worker failing this long after its session started is not a crash loop
 # (e.g. workers of a restarted manager losing their head): no backoff.
 _CRASH_LOOP_AGE_S = 30 * 60
+# A replica whose create timed out (or got a 5xx) and that the one name probe
+# did not find may still show up in Skaha's listing: it holds a slot of its
+# pool this long, so the next update does not launch a twin.
+_UNCONFIRMED_HOLD_S = 5 * 60
 
 
 def autoscaler_worker_prefix(cluster_name: str) -> str:
@@ -200,6 +204,8 @@ class PoolScaler:
         self._backoff_logged: dict[str, float] = {}
         # First time each worker was seen Running with an IP.
         self._up_since: dict[str, float] = {}
+        # Session name -> (pool, time) of creates Skaha may or may not have done.
+        self._unconfirmed: dict[str, tuple[str, float]] = {}
         self._lock = threading.RLock()
 
     # -- state persistence -------------------------------------------------
@@ -289,6 +295,10 @@ class PoolScaler:
                     status=status,
                     age_s=session_age_seconds(row, now=now),
                 )
+            listed = {str(row.get("name") or "") for row in rows}
+            for name, (_pool, since) in list(self._unconfirmed.items()):
+                if name in listed or now - since > _UNCONFIRMED_HOLD_S:
+                    self._unconfirmed.pop(name, None)
             self._gc_terminal(terminal)
             self._resolve_ips(live)
             self._note_healthy(live, now)
@@ -480,8 +490,9 @@ class PoolScaler:
                     )
                 return []
             mine = [w for w in self.workers.values() if w.pool == pool_name]
-            pending = sum(1 for w in mine if w.status == "Pending")
-            room = min(pool.max_workers - len(mine), pool.max_pending - pending)
+            unsure = self.unconfirmed(pool_name)
+            pending = sum(1 for w in mine if w.status == "Pending") + unsure
+            room = min(pool.max_workers - len(mine) - unsure, pool.max_pending - pending)
             if room <= 0:
                 reason = "max_workers" if len(mine) >= pool.max_workers else "max_pending"
                 self.event(pool_name, "throttled", f"{count} wanted; at {reason}")
@@ -500,11 +511,15 @@ class PoolScaler:
                     gpu=pool.gpus or None,
                     env=self.worker_env(pool, shape),
                     replicas=count,
+                    # One immediate look-up: this runs inside Ray's update loop.
+                    name_probes=1,
                 )
                 error: str | None = None
             except LaunchError as exc:
                 launches = exc.launches
                 error = str(exc)
+                for unsure_name in exc.unsure:
+                    self._unconfirmed[unsure_name] = (pool_name, now)
             except Exception as exc:  # noqa: BLE001 — any client failure is a launch failure
                 launches = []
                 error = f"{type(exc).__name__}: {exc}"
@@ -542,8 +557,9 @@ class PoolScaler:
                 mine = [w for w in self.workers.values() if w.pool == name]
                 want = max(0, min(int(desired.get(name, len(mine))), pool.max_workers))
                 self.pool_state(name).desired = want
-                if want > len(mine):
-                    self.launch(name, want - len(mine))
+                have = len(mine) + self.unconfirmed(name)
+                if want > have:
+                    self.launch(name, want - have)
                 elif want < len(mine):
                     pending = sorted(
                         (w for w in mine if w.status == "Pending"), key=lambda w: w.age_s or 0
@@ -552,6 +568,10 @@ class PoolScaler:
                     if extra:
                         self.delete(set(extra), "scale request lowered")
             self.write_status(force=True)
+
+    def unconfirmed(self, pool_name: str) -> int:
+        """Timed-out creates of *pool_name* Skaha has not listed yet."""
+        return sum(1 for pool, _since in self._unconfirmed.values() if pool == pool_name)
 
     # -- worker contract -------------------------------------------------------
 
@@ -625,6 +645,7 @@ class PoolScaler:
                 "starting": sum(1 for w in mine if w.status == "Running" and not w.ip),
                 "pending": len(pending),
                 "pending_ages_s": sorted(int(w.age_s or 0) for w in pending),
+                "unconfirmed": self.unconfirmed(name),
                 "backoff_s": max(0, int(st.backoff_until - now)),
                 **st.to_dict(),
             }

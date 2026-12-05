@@ -218,7 +218,7 @@ class TestCanfarOpsCreateHeadless:
             mock_new.return_value = mock_sess
             results = ops.create_headless(name="ray-w-test", image="img")
             assert results[0].session_id == "recovered-sid"
-            probe.assert_called_once_with(["ray-w-test"])
+            probe.assert_called_once_with(["ray-w-test"], attempts=6)
 
     def test_create_contributed(self) -> None:
         ops = CanfarOps()
