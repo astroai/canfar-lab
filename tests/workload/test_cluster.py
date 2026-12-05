@@ -56,7 +56,10 @@ except ImportError:
     sys.modules.setdefault("canfar.models", _canfar_models)
     sys.modules.setdefault("canfar.models.config", _canfar_config)
     sys.modules.setdefault("canfar.sessions", _canfar_sessions)
-sys.modules.setdefault("ray", MagicMock(__version__="2.56.1"))
+try:  # stub Ray only when it is missing: a MagicMock "ray" would hide the real one
+    import ray  # noqa: F401
+except ImportError:
+    sys.modules.setdefault("ray", MagicMock(__version__="2.56.1"))
 
 from canfar_workload.canfar_ops import (  # noqa: E402
     CanfarOps,
