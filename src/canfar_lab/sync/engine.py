@@ -15,6 +15,7 @@ own the desk ↔ session protocol.
 from __future__ import annotations
 
 import fnmatch
+import os
 import shutil
 import subprocess
 from dataclasses import dataclass, field
@@ -188,6 +189,8 @@ class SyncEngine:
                 text=True,
                 check=False,
                 timeout=limit,
+                # Unattended (the session watcher): fail, never wait on a prompt.
+                env={**os.environ, "GIT_TERMINAL_PROMPT": "0"},
             )
         except subprocess.TimeoutExpired:
             # A stalled fetch/push fails this repo; it must not abort the run.

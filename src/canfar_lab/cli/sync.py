@@ -81,6 +81,7 @@ def _git_run(args: list[str], cwd: Path) -> subprocess.CompletedProcess[str]:
             text=True,
             check=False,
             timeout=30,
+            env={**os.environ, "GIT_TERMINAL_PROMPT": "0"},
         )
     except (OSError, subprocess.TimeoutExpired) as exc:
         return subprocess.CompletedProcess(["git", *args], 124, "", str(exc))
@@ -231,11 +232,14 @@ def cmd_status(
 
 @sync_app.command("dirty")
 def cmd_dirty(
+    ctx: typer.Context,
     root: Annotated[Path | None, typer.Option("--root", "-r")] = None,
 ) -> None:
     """Exit with code 1 if any repository has uncommitted or unpushed changes."""
+    opts = merge_opts(ctx)
     ws_root = resolve_workspace_root(root)
     dirty_repos: list[str] = []
+    rows: list[dict[str, Any]] = []
 
     for repo_slug in DEFAULT_REPOSITORIES:
         st = inspect_repo(repo_slug, ws_root)
@@ -246,7 +250,20 @@ def cmd_dirty(
             if st.ahead_origin > 0:
                 reason.append(f"{st.ahead_origin} commits unpushed to origin")
             dirty_repos.append(f"{st.name}: {', '.join(reason)}")
+            rows.append(
+                {
+                    "name": st.name,
+                    "branch": st.branch,
+                    "dirty": st.dirty,
+                    "ahead_origin": st.ahead_origin,
+                }
+            )
 
+    if opts.json:
+        ui.print_json({"ok": not rows, "root": str(ws_root), "dirty": rows})
+        if rows:
+            raise typer.Exit(1)
+        return
     if dirty_repos:
         err_console.print("[bold red]Unsaved work detected:[/bold red]")
         for item in dirty_repos:
@@ -258,58 +275,84 @@ def cmd_dirty(
 
 @sync_app.command("push")
 def cmd_push(
+    ctx: typer.Context,
     root: Annotated[Path | None, typer.Option("--root", "-r")] = None,
 ) -> None:
     """Push committed changes on current branch to origin for all repositories."""
+    opts = merge_opts(ctx)
     ws_root = resolve_workspace_root(root)
+    pushed: list[dict[str, Any]] = []
+    failed = False
     for repo_slug in DEFAULT_REPOSITORIES:
         st = inspect_repo(repo_slug, ws_root)
-        if not st.exists or st.ahead_origin == 0:
+        if not st.exists or st.ahead_origin == 0 or st.branch == "DETACHED":
             continue
-        console.print(f"[bold cyan]Pushing {st.name} ({st.branch}) to origin...[/bold cyan]")
+        row: dict[str, Any] = {"name": st.name, "branch": st.branch, "ok": True}
+        pushed.append(row)
+        if opts.dry_run:
+            row["detail"] = f"would push {st.ahead_origin} commit(s)"
+            if not opts.json:
+                console.print(f"{st.name} ({st.branch}): {row['detail']}", markup=False)
+            continue
+        if not opts.json:
+            console.print(f"[bold cyan]Pushing {st.name} ({st.branch}) to origin...[/bold cyan]")
         res = _git_run(["push", "-u", "origin", st.branch], st.path)
         if res.returncode != 0:
-            err_console.print(f"[red]Failed to push {st.name}:[/red] {res.stderr}")
+            failed = True
+            row.update(ok=False, detail=res.stderr.strip())
+            if not opts.json:
+                err_console.print(f"[red]Failed to push {st.name}:[/red]")
+                err_console.print(res.stderr, markup=False)
         else:
-            console.print(f"[green]Pushed {st.name}.[/green]")
+            row["detail"] = "pushed"
+            if not opts.json:
+                console.print(f"[green]Pushed {st.name}.[/green]")
+    if opts.json:
+        ui.print_json({"ok": not failed, "root": str(ws_root), "pushed": pushed})
+    if failed:
+        raise typer.Exit(1)
 
 
 @sync_app.command("bootstrap")
 def cmd_bootstrap(
+    ctx: typer.Context,
     root: Annotated[Path | None, typer.Option("--root", "-r")] = None,
     user: Annotated[
         str | None, typer.Option("--user", "-u", help="GitHub user for fork remotes.")
     ] = None,
 ) -> None:
     """Clone missing repositories and configure fork origin and canonical upstream."""
+    opts = merge_opts(ctx)
     ws_root = resolve_workspace_root(root)
     gh_user = user or detect_github_user()
-
+    # "" (not None): never fall back to detection a second time.
+    engine = SyncEngine(
+        ws_root, list(DEFAULT_REPOSITORIES), side="session", github_user=gh_user or ""
+    )
+    rows: list[dict[str, Any]] = []
     for repo_slug in DEFAULT_REPOSITORIES:
-        org, name = repo_slug.split("/", 1)
-        dest = ws_root / org / name
+        dest = engine.repo_path(repo_slug)
         if dest.exists():
+            rows.append({"slug": repo_slug, "status": "exists", "detail": str(dest)})
             continue
-
-        dest.parent.mkdir(parents=True, exist_ok=True)
-        canon_url = f"git@github.com:{repo_slug}.git"
-        origin_url = f"git@github.com:{gh_user}/{name}.git" if gh_user else canon_url
-
-        console.print(f"[cyan]Cloning {repo_slug} -> {dest}...[/cyan]")
-        clone_res = subprocess.run(["git", "clone", origin_url, str(dest)], check=False)
-        if clone_res.returncode != 0:
-            # Fall back to canonical if user fork doesn't exist
-            console.print(
-                f"[yellow]Fork {origin_url} not found; cloning canonical {canon_url}...[/yellow]"
-            )
-            subprocess.run(["git", "clone", canon_url, str(dest)], check=True)
-
-        if gh_user and origin_url != canon_url:
-            _git_run(["remote", "add", "upstream", canon_url], dest)
-            _git_run(["fetch", "upstream"], dest)
-            _git_run(["branch", "--set-upstream-to=upstream/main", "main"], dest)
-
-        console.print(f"[green]Configured {repo_slug}[/green]")
+        if opts.dry_run:
+            rows.append({"slug": repo_slug, "status": "ok", "detail": f"would clone to {dest}"})
+            continue
+        if not opts.json:
+            console.print(f"[cyan]Cloning {repo_slug} -> {dest}...[/cyan]")
+        # One clone path for both commands: fork-first, timeouts, no prompts.
+        ok, detail = engine._clone(repo_slug)
+        rows.append({"slug": repo_slug, "status": "ok" if ok else "error", "detail": detail})
+        if not opts.json:
+            if ok:
+                console.print(f"[green]{detail}[/green]")
+            else:
+                err_console.print(f"{repo_slug}: {detail}", markup=False, style="red")
+    failed = any(row["status"] == "error" for row in rows)
+    if opts.json:
+        ui.print_json({"ok": not failed, "root": str(ws_root), "repos": rows})
+    if failed:
+        raise typer.Exit(1)
 
 
 @sync_app.callback(invoke_without_command=True)
@@ -321,33 +364,52 @@ def default_sync(
     if ctx.invoked_subcommand is not None:
         return
 
+    opts = merge_opts(ctx)
     ws_root = resolve_workspace_root(root)
-    console.print(f"[bold]Syncing repositories in:[/bold] {ws_root}")
+
+    def say(text: str) -> None:
+        if not opts.json:
+            console.print(text)
+
+    say(f"[bold]Syncing repositories in:[/bold] {ws_root}")
 
     seen = 0
     skipped_dirty: list[str] = []
+    rows: list[dict[str, Any]] = []
     for repo_slug in DEFAULT_REPOSITORIES:
         st = inspect_repo(repo_slug, ws_root)
         if not st.exists:
             continue
         seen += 1
 
-        console.print(f"… fetching {st.name}")
-        _git_run(["fetch", "--all", "--prune"], st.path)
+        say(f"… fetching {st.name}")
+        fetch = _git_run(["fetch", "--all", "--prune"], st.path)
+        row: dict[str, Any] = {
+            "name": st.name,
+            "branch": st.branch,
+            "fetched": not fetch.returncode,
+        }
+        rows.append(row)
 
         # Fast-forward main if clean
         if st.branch == "main" and not st.dirty:
             target_remote = "upstream" if st.upstream_configured else "origin"
             ff_res = _git_run(["merge", "--ff-only", f"{target_remote}/main"], st.path)
             if ff_res.returncode == 0:
-                console.print(f"  [green]Fast-forwarded {st.name} to {target_remote}/main[/green]")
+                row["status"] = "fast-forwarded"
+                say(f"  [green]Fast-forwarded {st.name} to {target_remote}/main[/green]")
             else:
-                console.print(
-                    f"  [yellow]Cannot fast-forward {st.name}; divergence detected[/yellow]"
-                )
+                row["status"] = "diverged"
+                say(f"  [yellow]Cannot fast-forward {st.name}; divergence detected[/yellow]")
         elif st.dirty:
+            row["status"] = "skipped-dirty"
             skipped_dirty.append(st.name)
-            console.print(f"  [dim]Skipped merge for dirty repo {st.name}[/dim]")
+            say(f"  [dim]Skipped merge for dirty repo {st.name}[/dim]")
+        else:
+            row["status"] = "fetched"
+    if opts.json:
+        ui.print_json({"ok": True, "root": str(ws_root), "repos": rows})
+        return
     if seen == 0:
         console.print("[yellow]No clones under this root.[/yellow] Next: canfar lab sync bootstrap")
     elif skipped_dirty:
