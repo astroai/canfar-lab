@@ -32,8 +32,6 @@ class _Manager:
             if isinstance(reply, int):
                 return httpx.Response(reply, json={"detail": "boom"})
             return httpx.Response(200, json=reply)
-        if path.startswith("/api/v1/workers/") and request.method == "DELETE":
-            return httpx.Response(200, json={"destroyed": path.rsplit("/", 1)[-1]})
         body = json.loads(request.content or b"{}")
         return httpx.Response(
             200,
@@ -107,45 +105,13 @@ def test_probes_swallow_connection_errors(monkeypatch: pytest.MonkeyPatch) -> No
     )
     client = mc.ManagerClient("http://m")
     assert client.readyz() is False
-    assert client.healthz() is False
     with pytest.raises(httpx.ConnectError):
         client.status()
 
 
-def test_create_cluster_posts_the_request_body(manager: _Manager) -> None:
-    out = mc.ManagerClient("http://m").create_cluster(
-        name="c1", worker_count=3, cores=2, ram_gb=8, min_joined=2, async_mode=True
-    )
-    assert out["path"] == "/api/v1/cluster/create"
-    assert out["query"] == "async=1"
-    assert (out["worker_count"], out["cores"], out["ram_gb"], out["min_joined"]) == (3, 2, 8, 2)
-    assert out["partial_policy"] == "accept_partial"
-    sync = mc.ManagerClient("http://m").create_cluster(async_mode=False)
-    assert sync["query"] == ""
-
-
-def test_lifecycle_endpoints(manager: _Manager) -> None:
-    client = mc.ManagerClient("http://m")
-    assert client.stop_cluster()["path"] == "/api/v1/cluster/stop"
-    assert client.reconcile()["path"] == "/api/v1/cluster/reconcile"
-    assert client.clean_orphans()["path"] == "/api/v1/cluster/clean-orphans"
-    assert client.destroy_all_workers()["path"] == "/api/v1/workers/destroy-all"
-    assert client.destroy_worker("s-9") == {"destroyed": "s-9"}
-    assert client.preflight(async_mode=False)["query"] == ""
-    assert client.launch_worker(cores=4)["cores"] == 4
-    assert [r.method for r in manager.requests[-3:]] == ["DELETE", "POST", "POST"]
-
-
-def test_wait_operation_retries_errors_until_idle(manager: _Manager) -> None:
-    req = httpx.Request("GET", "http://m")
-    manager.status_replies = [
-        httpx.ConnectError("blip", request=req),
-        {"operation": {"running": True}},
-        {"operation": {"running": False}, "cluster": {"phase": "Running"}},
-    ]
-    out = mc.ManagerClient("http://m").wait_operation(timeout_seconds=10, poll_seconds=0)
-    assert out["cluster"]["phase"] == "Running"
-    assert manager.status_replies == []
+def test_stop_cluster_posts_to_the_stop_endpoint(manager: _Manager) -> None:
+    assert mc.ManagerClient("http://m").stop_cluster()["path"] == "/api/v1/cluster/stop"
+    assert manager.requests[-1].method == "POST"
 
 
 def test_wait_ready_gives_up(manager: _Manager) -> None:

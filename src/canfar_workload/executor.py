@@ -37,12 +37,6 @@ def _job_submission_client_class() -> type[Any]:
     return JobSubmissionClient
 
 
-def _client_cert() -> tuple[str, str] | str | None:
-    from .manager_client import _client_cert as cert
-
-    return cert()
-
-
 def make_jobs_client(address: str, *, cls: type[Any] | None = None) -> Any:
     """A Ray ``JobSubmissionClient`` that authenticates on CANFAR.
 
@@ -53,6 +47,7 @@ def make_jobs_client(address: str, *, cls: type[Any] | None = None) -> Any:
     addresses (the head itself, or a headless manager's pod IP) get the token
     only.
     """
+    from .manager_client import _client_cert
     from .ray_auth import ray_auth_headers
 
     base = cls or _job_submission_client_class()
