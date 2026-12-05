@@ -266,12 +266,18 @@ def repo_summary(src: Path) -> list[dict[str, Any]]:
 # --------------------------------------------------------------------------
 
 
-def _walk(src: Path, excludes: tuple[str, ...]) -> tuple[int, int, int, list[str]]:
+def _walk(
+    src: Path, excludes: tuple[str, ...], git_objects: list[Path] | None = None
+) -> tuple[int, int, int, list[str]]:
+    """Count, size and newest mtime under *src*, skipping *excludes* and
+    ``.git/objects`` (whose dirs are appended to *git_objects* when given)."""
     import fnmatch
 
     count = size = newest = 0
     names: list[str] = []
     for dirpath, dirnames, filenames in os.walk(src):
+        if git_objects is not None and "objects" in dirnames and dirpath.endswith(".git"):
+            git_objects.append(Path(dirpath) / "objects")
         dirnames[:] = [
             d
             for d in dirnames
@@ -581,10 +587,13 @@ def save(
     warnings: list[str] = []
     src_fp = None
     if has_src:
-        count, size, newest, names = _walk(src, patterns)
+        objects: list[Path] = []
+        count, size, newest, names = _walk(src, patterns, objects)
         digest = hashlib.sha256("\0".join(names).encode()).hexdigest()[:12]
         src_fp = f"{count}:{size}:{newest}:{digest}"
         if mode == "tar":
+            # The fingerprint skips .git/objects; the tarball does not.
+            size += sum(parts.tree_stats(o)[1] for o in objects)
             fits, free = _fits(root, size)
             if not fits:
                 mode = "refs"

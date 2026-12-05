@@ -756,3 +756,23 @@ def test_save_records_the_user_without_user_env(
     out = snapshots.save("u", include_dsh=False)
     assert out["user"] == "tester"
     assert [r["name"] for r in snapshots.list_snapshots()] == ["u"]
+
+
+def test_the_space_check_counts_git_history(scratch: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """tar mode packs .git/objects, so the "does it fit" estimate must include them."""
+    repo = scratch / "src" / "proj"
+    _repo(repo)
+    (repo / "big.bin").write_bytes(os.urandom(2 * 1024 * 1024))
+    _git(repo, "add", ".")
+    _git(repo, "commit", "-qm", "big")
+    _git(repo, "rm", "-q", "big.bin")
+    _git(repo, "commit", "-qm", "rm")
+    asked: list[int] = []
+
+    def _fits(_root: Path, raw: int) -> tuple[bool, int | None]:
+        asked.append(raw)
+        return True, None
+
+    monkeypatch.setattr(snapshots, "_fits", _fits)
+    snapshots.save("big", code="tar", include_dsh=False)
+    assert asked and asked[0] >= 2 * 1024 * 1024
