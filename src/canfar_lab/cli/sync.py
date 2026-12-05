@@ -543,7 +543,7 @@ def cmd_exchange(
             ui.print_warn(
                 "Mailbox is laptop-local: the session cannot read it. The push is on "
                 "GitHub, so `canfar lab sync` inside the session still pulls it; set "
-                "sync_mailbox, or `canfar data` (client v1.5) for the arc:/home doorbell."
+                "sync_mailbox, or `canfar data` (canfar 1.6) for the arc:/home doorbell."
             )
     else:
         ui.print_ok(f"Event {result['event']} queued; the desk absorbs it on its next pass.")

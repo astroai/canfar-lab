@@ -33,17 +33,6 @@ DEFAULT_SCIENCE_REPOSITORIES: list[str] = [
 
 DEFAULT_REPOSITORIES: list[str] = DEFAULT_SCIENCE_REPOSITORIES + ["astroai/canfar-lab"]
 
-#: Fast-bootstrap tier for a fresh session scratch (workspace-sync.py keeps the
-#: same list for images without this CLI).
-CORE_REPOSITORIES: list[str] = [
-    "astroai/torchsky",
-    "astroai/uspm",
-    "astroai/cosmodist",
-    "astroai/torchfits",
-    "astroai/canfar-lab",
-    "astroai/canfar-skills",
-]
-
 WORKSPACE_TOML = "workspace.toml"
 
 _SLUG_PART = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.-]*")
@@ -222,7 +211,6 @@ def repo_path(root: Path, slug: str) -> Path:
 
 
 __all__ = [
-    "CORE_REPOSITORIES",
     "DEFAULT_REPOSITORIES",
     "DEFAULT_SCIENCE_REPOSITORIES",
     "WORKSPACE_TOML",

@@ -47,7 +47,7 @@ def env_export(
     ] = True,
     json_output: Annotated[bool, typer.Option("--json", help="Machine-readable output.")] = False,
 ) -> None:
-    """Print bash export statements for the current AstroAI lab session.
+    """Print bash export statements for the current CANFAR session.
 
     With `--json`, prints the resolved session environment as a JSON object
     instead (same keys and values, no shell syntax).
