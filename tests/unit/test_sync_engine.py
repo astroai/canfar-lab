@@ -300,3 +300,11 @@ def test_publish_pushes_a_branch_origin_has_never_seen(tmp_path):
     assert rec.action == "pushed", rec.detail
     branches = git_run(["branch", "--list", "feature"], origin).stdout
     assert "feature" in branches
+
+
+def test_missing_git_fails_the_repo_not_the_run(tmp_path, monkeypatch):
+    engine = _engine(tmp_path)
+    monkeypatch.setenv("PATH", str(tmp_path / "empty-bin"))
+    cp = engine._git(["status"], tmp_path)
+    assert cp.returncode != 0
+    assert "git" in cp.stderr

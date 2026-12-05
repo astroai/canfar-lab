@@ -197,6 +197,8 @@ class SyncEngine:
             return subprocess.CompletedProcess(
                 ["git", *args], 124, "", f"git {args[0]} timed out after {limit}s"
             )
+        except OSError as exc:  # git missing or not runnable
+            return subprocess.CompletedProcess(["git", *args], 127, "", f"cannot run git: {exc}")
 
     @staticmethod
     def _clean(text: str, limit: int = 300) -> str:
@@ -543,11 +545,9 @@ class SyncEngine:
     def _wire_upstream(self, repo: Path, slug: str, *, user_fork: bool) -> None:
         if user_fork:
             self._git(["remote", "add", "upstream", f"git@github.com:{slug}.git"], repo)
-        try:
-            self._git(["fetch", "--quiet", "upstream"], repo, timeout=150)
-            self._git(["branch", "--set-upstream-to=upstream/main", "main"], repo)
-        except subprocess.SubprocessError:
-            pass
+        # _git never raises: a failed fetch leaves the clone usable.
+        self._git(["fetch", "--quiet", "upstream"], repo, timeout=150)
+        self._git(["branch", "--set-upstream-to=upstream/main", "main"], repo)
 
 
 __all__ = [

@@ -111,8 +111,13 @@ def _load_toml(path: Path) -> dict[str, Any]:
     try:
         with path.open("rb") as fh:
             data = tomllib.load(fh)
-    except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError):
-        return _parse_toml_fallback(path)
+    except tomllib.TOMLDecodeError:
+        try:
+            return _parse_toml_fallback(path)
+        except (OSError, UnicodeDecodeError) as exc:
+            raise LabError(f"Cannot read {path}: {exc}") from exc
+    except (OSError, UnicodeDecodeError) as exc:
+        raise LabError(f"Cannot read {path}: {exc}") from exc
     return data if isinstance(data, dict) else {}
 
 

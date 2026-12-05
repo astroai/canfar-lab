@@ -89,3 +89,9 @@ def test_scan_clones_skips_hidden_and_plain_dirs(tmp_path):
     (tmp_path / "astroai" / "plain").mkdir()
     (tmp_path / ".cache" / "b" / ".git").mkdir(parents=True)
     assert catalog.scan_clones(tmp_path) == ["astroai/a"]
+
+
+def test_unreadable_workspace_toml_is_a_lab_error(tmp_path):
+    (tmp_path / "workspace.toml").write_bytes(b'[repositories."a/b"]\nnote = "\xff\xfe"\n')
+    with pytest.raises(LabError, match="workspace.toml"):
+        catalog.load_catalog(tmp_path)
