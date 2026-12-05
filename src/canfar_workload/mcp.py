@@ -32,6 +32,7 @@ from canfar_workload.cli import (
     job_run_payload,
     job_status_payload,
     job_submit_payload,
+    job_wait_payload,
 )
 
 PROTOCOL_VERSION = "2024-11-05"
@@ -100,6 +101,7 @@ def _tool_cluster_start(args: dict[str, Any]) -> dict[str, Any]:
         name=args.get("name"),
         mode=args.get("mode"),
         autoscaler_version=_opt_int(args, "autoscaler_version"),
+        gcs_reconnect_timeout_s=_opt_int(args, "gcs_reconnect_timeout_s"),
         force=bool(args.get("force", False)),
     )
 
@@ -187,6 +189,18 @@ def _tool_job_cancel(args: dict[str, Any]) -> dict[str, Any]:
     if not run_id:
         raise ValueError("run_id is required")
     return job_cancel_payload(str(run_id), args.get("address"))
+
+
+def _tool_job_wait(args: dict[str, Any]) -> dict[str, Any]:
+    run_id = args.get("run_id")
+    if not run_id:
+        raise ValueError("run_id is required")
+    return job_wait_payload(
+        str(run_id),
+        address=args.get("address"),
+        timeout=None if args.get("timeout") is None else float(args["timeout"]),
+        poll_interval=float(args.get("poll_interval", 2.0)),
+    )
 
 
 def _tool_job_list(args: dict[str, Any]) -> dict[str, Any]:
@@ -351,6 +365,10 @@ TOOLS: list[dict[str, Any]] = [
                     ),
                 },
                 "autoscaler_version": {"type": "integer", "enum": [1, 2]},
+                "gcs_reconnect_timeout_s": {
+                    "type": "integer",
+                    "description": "Seconds workers survive a lost head before exiting (60).",
+                },
                 "force": {
                     "type": "boolean",
                     "description": "Replace the manager even if jobs are running.",
@@ -513,6 +531,24 @@ TOOLS: list[dict[str, Any]] = [
             "required": ["run_id"],
         },
         "handler": _tool_job_cancel,
+    },
+    {
+        "name": "job_wait",
+        "description": (
+            "Wait until a job finishes (or timeout seconds pass), then return its "
+            "status and driver log."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "run_id": {"type": "string"},
+                "address": {"type": "string"},
+                "timeout": {"type": "number"},
+                "poll_interval": {"type": "number", "default": 2},
+            },
+            "required": ["run_id"],
+        },
+        "handler": _tool_job_wait,
     },
     {
         "name": "job_list",

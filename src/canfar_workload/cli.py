@@ -64,7 +64,10 @@ autoscaler_app = typer.Typer(
 )
 mcp_app = typer.Typer(
     name="mcp",
-    help="Stdio tools for agents: cluster start/status plus job run/list/status/logs/cancel.",
+    help=(
+        "Stdio tools for agents: cluster start/status/pools/stop, dashboard URL, "
+        "job run/submit/list/status/logs/wait/cancel and astronomy data."
+    ),
     no_args_is_help=True,
     add_completion=False,
 )
@@ -1709,8 +1712,9 @@ def dashboard_cmd_proxy(
 def mcp_cmd_serve() -> None:
     """Serve cluster and job tools over stdio for agents.
 
-    Tools: cluster start/check/scale, dashboard URL, and job
-    run/submit/list/status/logs/cancel. Same functions as the CLI.
+    Tools: cluster start/status/pools/stop, dashboard URL, job
+    run/submit/list/status/logs/wait/cancel, a jobs report, this session's
+    resources and astronomy data. Same functions as the CLI.
 
         canfar-lab mcp serve
     """

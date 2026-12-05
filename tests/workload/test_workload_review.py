@@ -248,3 +248,30 @@ def test_head_dashboard_never_gets_the_canfar_token(
     assert "platform-secret" not in json.dumps(sent)
     if ray_token:
         assert sent[0]["Authorization"] == f"Bearer {ray_token}"
+
+
+def test_mcp_cluster_start_takes_every_cli_option(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The MCP tool and `cluster start` share cluster_start_payload: no option may drift."""
+    import inspect
+
+    from canfar_workload import mcp
+    from canfar_workload.cli import cluster_start_payload
+
+    tool = next(t for t in mcp.TOOLS if t["name"] == "cluster_start")
+    params = set(inspect.signature(cluster_start_payload).parameters) - {"progress"}
+    assert params <= set(tool["inputSchema"]["properties"]), params - set(
+        tool["inputSchema"]["properties"]
+    )
+    seen: dict = {}
+    monkeypatch.setattr(mcp, "cluster_start_payload", lambda **kw: seen.update(kw) or {})
+    mcp._tool_cluster_start({"gcs_reconnect_timeout_s": 120})
+    assert seen["gcs_reconnect_timeout_s"] == 120
+
+
+def test_mcp_has_a_tool_for_every_jobs_verb() -> None:
+    from canfar_workload import mcp
+    from canfar_workload.cli import jobs_app
+
+    verbs = {c.name for c in jobs_app.registered_commands}
+    tools = {t["name"] for t in mcp.TOOLS}
+    assert {f"job_{v}" for v in verbs} <= tools, {f"job_{v}" for v in verbs} - tools

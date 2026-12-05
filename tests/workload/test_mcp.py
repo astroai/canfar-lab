@@ -60,17 +60,18 @@ def test_tools_list_exposes_cluster_and_job_tools() -> None:
         "cluster_stop",
         "dashboard_url",
     ]
-    assert names[5:13] == [
+    assert names[5:14] == [
         "job_run",
         "job_submit",
         "job_status",
         "job_logs",
         "job_cancel",
+        "job_wait",
         "job_list",
         "session_resources",
         "jobs_report",
     ]
-    assert names[13:] == [
+    assert names[14:] == [
         "resolve_target",
         "tap_services",
         "tap_query",
