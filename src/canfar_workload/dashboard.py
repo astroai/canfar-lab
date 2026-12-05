@@ -117,8 +117,8 @@ def read_head_record(cluster: str | None = None) -> dict[str, Any] | None:
     atomically at boot, in either mode, at
     ``~/.canfar/lab/ray/clusters/<cluster>/head.json``; ``<cluster>`` is the
     name in ``~/.canfar/lab/ray/active``. Readers: canfar-lab (Jobs address,
-    ``cluster status``) and the AstroAI Studio route that proxies a headless
-    head's dashboard. Fields (all always present):
+    ``cluster status``) and CANFAR Studio's ``/ray/`` route, which proxies a
+    headless head's dashboard. Fields (all always present):
 
     ``session_id`` (str)
         Skaha session ID of the manager (may be ``""`` if Skaha did not set

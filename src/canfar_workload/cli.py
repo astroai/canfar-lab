@@ -1061,7 +1061,7 @@ def dashboard_hint(url: str) -> str:
     if url.startswith("http://") and not url.startswith(("http://127.", "http://localhost")):
         return (
             "head pod address: open it from one of your CANFAR sessions "
-            "(token: ~/.ray/auth_token), or through AstroAI Studio"
+            "(token: ~/.ray/auth_token), or at <your CANFAR Studio URL>/ray/"
         )
     return "open in a browser (log in with the token in ~/.ray/auth_token)"
 

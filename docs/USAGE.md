@@ -210,9 +210,9 @@ canfar lab cluster stop -y              # deletes the workers and the manager
 interactive-session slot) and waits until Ray is up (a new session usually
 takes 1-3 minutes). It prints the Jobs address and the Ray Dashboard URL:
 `http://<head pod IP>:8265`. That address works from your CANFAR sessions
-only (pod network), not from your laptop; open the dashboard through AstroAI
-Studio, or from a session's browser, and log in with the token in
-`~/.ray/auth_token`. `--mode contributed` gives the manager a Skaha URL and
+only (pod network), not from your laptop. From a browser, open
+`<your CANFAR Studio session URL>/ray/`: Studio proxies the dashboard and adds
+the token (`~/.ray/auth_token`) for you. `--mode contributed` gives the manager a Skaha URL and
 web UI instead, at the cost of an interactive slot.
 
 `canfar lab run` names the job, prints when it is submitted and each status

@@ -131,7 +131,8 @@ A headless manager's URLs are `http://<head pod IP>:5000` (manager API) and
 `:8265` (Jobs API and Ray Dashboard), reachable from your CANFAR sessions
 only. The manager writes them to `~/.canfar/lab/ray/clusters/<name>/head.json`
 (`session_id`, `ip`, `port`, `dashboard_port`, `manager_port`, `mode`,
-`started`).
+`started`). In a browser, CANFAR Studio serves the dashboard at
+`<Studio session URL>/ray/`.
 
 Pin tasks to a pool with its resource: `@ray.remote(resources={"pool_cpu_io": 1})`.
 
