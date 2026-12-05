@@ -88,7 +88,7 @@ def test_resolve_dashboard_url_from_persisted(
     monkeypatch.delenv("RAY_DASHBOARD_URL", raising=False)
     monkeypatch.setenv("HOME", str(tmp_path))
     monkeypatch.setattr(
-        "canfar_workload.dashboard._live_manager_connect", lambda: (None, False, None)
+        "canfar_workload.dashboard._live_manager_lookup", lambda: (None, False, None)
     )
     monkeypatch.setattr("canfar_workload.dashboard._probe_manager_url", lambda _url: True)
     persist_connect_url("c9", "https://canfar.net/session/contrib/xyz")
@@ -102,7 +102,7 @@ def test_resolve_dashboard_url_clears_dead_persist(
     monkeypatch.delenv("RAY_DASHBOARD_URL", raising=False)
     monkeypatch.setenv("HOME", str(tmp_path))
     monkeypatch.setattr(
-        "canfar_workload.dashboard._live_manager_connect", lambda: (None, False, None)
+        "canfar_workload.dashboard._live_manager_lookup", lambda: (None, False, None)
     )
     monkeypatch.setattr("canfar_workload.dashboard._probe_manager_url", lambda _url: False)
     persist_connect_url("c9", "https://canfar.net/session/contrib/dead")
@@ -118,7 +118,7 @@ def test_resolve_dashboard_url_live_beats_persist(
     monkeypatch.setenv("HOME", str(tmp_path))
     persist_connect_url("old", "https://canfar.net/session/contrib/dead")
     monkeypatch.setattr(
-        "canfar_workload.dashboard._live_manager_connect",
+        "canfar_workload.dashboard._live_manager_lookup",
         lambda: ("https://canfar.net/session/contrib/live", True, "live"),
     )
     assert resolve_dashboard_url() == "https://canfar.net/session/contrib/live/dashboard"
@@ -159,7 +159,7 @@ def test_resolve_dashboard_url_pending_manager_not_stale_persist(
     monkeypatch.setenv("HOME", str(tmp_path))
     persist_connect_url("old", "https://canfar.net/session/contrib/dead")
     monkeypatch.setattr(
-        "canfar_workload.dashboard._live_manager_connect", lambda: (None, True, "new")
+        "canfar_workload.dashboard._live_manager_lookup", lambda: (None, True, "new")
     )
     assert resolve_dashboard_url() is None
 

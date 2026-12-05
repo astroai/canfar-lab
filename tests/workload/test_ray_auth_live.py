@@ -166,6 +166,10 @@ def test_wrong_token_is_an_auth_error_not_an_unreachable_cluster(
     with pytest.raises(RayAuthError, match="Ray token") as info:
         RayExecutor(address=url)
     assert "Cannot reach" not in str(info.value)
+    # A wrong token was refused; a missing one was never sent (Ray >= 2.61
+    # refuses to build the client): the message says which.
+    expected = "refused your Ray token" if token else "has no Ray token"
+    assert expected in str(info.value), str(info.value)
     # The manager's node count: no silent "0 nodes" for a token mismatch.
     assert ray_cluster.list_ray_nodes() == []
     assert "token" in (ray_cluster.nodes_error() or "")

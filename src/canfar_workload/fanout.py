@@ -41,7 +41,8 @@ asked, so a supervisor killed mid-launch is resolved by name on resume instead
 of launching the unit twice.
 
 One supervisor per ledger: ``fanout run`` holds ``<ledger>/supervisor.lock``
-(:class:`SupervisorLease`: host, PID and a timestamp renewed every step) and a
+(:class:`SupervisorLease`: host, PID and a timestamp renewed every step and
+between Skaha calls of a long one) and a
 second ``fanout run`` on the same ledger, from any session, is refused until
 the first one exits or stops renewing it.
 
@@ -52,6 +53,7 @@ sees the flag, deletes what it launched and stops. ``fanout run`` clears it.
 
 from __future__ import annotations
 
+import contextlib
 import json
 import logging
 import os
@@ -262,22 +264,55 @@ class FanoutBusy(RuntimeError):
     """Another supervisor holds this ledger."""
 
 
+_RENEW_RETRY_S = 0.2
+
+
 class SupervisorLease:
     """``<ledger>/supervisor.lock``: the one supervisor allowed to run a ledger.
 
-    An ``O_EXCL`` file (flock is unreliable on /arc) holding host, PID, a
-    random token and a timestamp the holder renews every step. Another
+    The file holds host, PID, a random token and a timestamp the holder
+    renews every step and between Skaha calls in a long step. Another
     supervisor takes it over only when it is older than *stale_after_s*, or
     when its holder ran on this host and its PID is gone.
+
+    ``/arc`` is NFS, where flock is unreliable and only rename and link are
+    atomic, so no step ever overwrites the file in place:
+
+    - a lease is published whole: written to a private temp file, then
+      ``link``-ed to the lock path, which fails if any lease is there;
+    - renew moves the lock aside (``rename``: one mover wins), checks the
+      token in what it moved, then publishes a fresh lease the same way. A
+      lease that turns out to be someone else's is put back, and a lock that
+      appeared meanwhile wins: either way this supervisor stops;
+    - release removes the lease only if what it moved aside is its own.
+
+    So a renew can lose the lease but never overwrite another supervisor's.
+    What it cannot prevent: a holder frozen longer than *stale_after_s* (a
+    suspended pod) that wakes in the middle of a Skaha call finishes that one
+    call before its next renew tells it to stop. Staleness compares the
+    holder's clock with the reader's, so hosts must agree on the time to
+    well within *stale_after_s* (NTP on CANFAR).
     """
 
-    def __init__(self, root: Path, *, stale_after_s: float) -> None:
+    def __init__(
+        self,
+        root: Path,
+        *,
+        stale_after_s: float,
+        renew_every_s: float | None = None,
+        clock: Callable[[], float] = time.monotonic,
+    ) -> None:
         self.path = root / "supervisor.lock"
         self.stale_after_s = stale_after_s
+        self.renew_every_s = (
+            renew_every_s if renew_every_s is not None else max(1.0, stale_after_s / 10)
+        )
+        self.clock = clock
         self.token = uuid.uuid4().hex
         self.held = False
+        self._renewed_at = 0.0
 
-    def _body(self) -> str:
+    def _body(self) -> bytes:
         return json.dumps(
             {
                 "host": socket.gethostname(),
@@ -285,18 +320,83 @@ class SupervisorLease:
                 "token": self.token,
                 "ts": time.time(),
             }
+        ).encode("utf-8")
+
+    def _private(self, kind: str) -> Path:
+        return self.path.with_name(
+            f".{self.path.name}.{kind}.{socket.gethostname()}.{os.getpid()}.{uuid.uuid4().hex}"
         )
 
-    def _holder(self) -> dict[str, Any] | None:
+    @staticmethod
+    def _read(path: Path) -> dict[str, Any] | None:
         try:
-            data = json.loads(self.path.read_text(encoding="utf-8"))
-        except (OSError, ValueError):
+            fd = os.open(str(path), os.O_RDONLY)
+        except OSError:
+            return None
+        try:
+            chunks: list[bytes] = []
+            while chunk := os.read(fd, 65536):
+                chunks.append(chunk)
+        except OSError:
+            return None
+        finally:
+            os.close(fd)
+        try:
+            data = json.loads(b"".join(chunks).decode("utf-8"))
+        except ValueError:
             return None
         return data if isinstance(data, dict) else None
 
+    def _holder(self) -> dict[str, Any] | None:
+        return self._read(self.path)
+
+    def _publish(self) -> bool:
+        """Put a fresh lease at the lock path if none is there (atomic)."""
+        tmp = self._private("new")
+        fd = os.open(str(tmp), os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o644)
+        try:
+            os.write(fd, self._body())
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+        try:
+            os.link(tmp, self.path)
+            linked = True
+        except OSError:
+            # NFS: a retransmitted link can fail after the first one worked.
+            try:
+                linked = os.stat(tmp).st_nlink == 2
+            except OSError:
+                linked = False
+        with contextlib.suppress(OSError):
+            os.unlink(tmp)
+        return linked
+
+    def _move_aside(self) -> Path | None:
+        """Rename the lock to a private name; ``None`` when there is none."""
+        aside = self._private("aside")
+        for attempt in range(3):
+            try:
+                os.rename(self.path, aside)
+                return aside
+            except OSError:
+                with contextlib.suppress(OSError):
+                    os.stat(aside)
+                    return aside  # NFS: the rename worked, its reply was lost
+            if attempt < 2:
+                # A stale-breaker may be about to put a fresh lease back.
+                time.sleep(_RENEW_RETRY_S)
+        return None
+
+    def _put_back(self, aside: Path) -> None:
+        with contextlib.suppress(OSError):
+            os.link(aside, self.path)  # fails if a newer lease is already there
+        with contextlib.suppress(OSError):
+            os.unlink(aside)
+
     def _stale(self, holder: dict[str, Any] | None) -> bool:
         if holder is None:
-            # Unreadable: a holder between create and write, or garbage.
+            # Unreadable: garbage, or a holder from a version that wrote in place.
             try:
                 return time.time() - self.path.stat().st_mtime > 5
             except OSError:
@@ -313,51 +413,75 @@ class SupervisorLease:
             return not _pid_alive(int(holder.get("pid") or 0))
         return False
 
+    def _busy(self, holder: dict[str, Any] | None, what: str) -> FanoutBusy:
+        holder = holder or {}
+        return FanoutBusy(f"{what} ({holder.get('host', '?')} pid {holder.get('pid', '?')})")
+
     def acquire(self) -> None:
         from canfar_lab.core.pathlock import _break_stale, _snapshot
 
         self.path.parent.mkdir(parents=True, exist_ok=True)
         for _ in range(5):
-            try:
-                fd = os.open(str(self.path), os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o644)
-            except FileExistsError:
-                judged = _snapshot(self.path)
-                holder = self._holder()
-                if not self._stale(holder):
-                    holder = holder or {}
-                    age = int(time.time() - float(holder.get("ts") or time.time()))
-                    raise FanoutBusy(
-                        f"another `fanout run` is already supervising {self.path.parent} "
-                        f"({holder.get('host', '?')} pid {holder.get('pid', '?')}, "
-                        f"seen {age}s ago). Stop it first, or wait {int(self.stale_after_s)}s "
-                        "after it stopped."
-                    ) from None
-                _break_stale(self.path, judged)
-                continue
-            with os.fdopen(fd, "w", encoding="utf-8") as fh:
-                fh.write(self._body())
-            self.held = True
-            return
+            if self._publish():
+                self.held = True
+                self._renewed_at = self.clock()
+                return
+            judged = _snapshot(self.path)
+            holder = self._holder()
+            if not self._stale(holder):
+                holder = holder or {}
+                age = int(time.time() - float(holder.get("ts") or time.time()))
+                raise FanoutBusy(
+                    f"another `fanout run` is already supervising {self.path.parent} "
+                    f"({holder.get('host', '?')} pid {holder.get('pid', '?')}, "
+                    f"seen {age}s ago). Stop it first, or wait {int(self.stale_after_s)}s "
+                    "after it stopped."
+                )
+            _break_stale(self.path, judged)
         raise FanoutBusy(f"could not take {self.path}")
 
-    def renew(self) -> None:
-        """Refresh the timestamp; raise :class:`FanoutBusy` if the lease was taken."""
-        from canfar_lab.utils.json_utils import atomic_write_text
+    def _lost(self, holder: dict[str, Any] | None) -> FanoutBusy:
+        self.held = False
+        return self._busy(
+            holder or self._holder(),
+            f"{self.path} was taken over by another supervisor; stopping this one",
+        )
 
-        holder = self._holder()
-        if not self.held or (holder or {}).get("token") != self.token:
-            self.held = False
-            raise FanoutBusy(
-                f"{self.path} was taken over by another supervisor "
-                f"({(holder or {}).get('host', '?')} pid {(holder or {}).get('pid', '?')}); "
-                "stopping this one"
-            )
-        atomic_write_text(self.path, self._body())
+    def renew(self) -> None:
+        """Refresh the lease; raise :class:`FanoutBusy` if it was taken."""
+        if not self.held:
+            raise self._lost(None)
+        aside = self._move_aside()
+        if aside is None:
+            raise self._lost(None)
+        moved = self._read(aside)
+        if (moved or {}).get("token") != self.token:
+            self._put_back(aside)
+            raise self._lost(moved)
+        published = self._publish()
+        with contextlib.suppress(OSError):
+            os.unlink(aside)
+        if not published:
+            raise self._lost(None)
+        self._renewed_at = self.clock()
+
+    def renew_if_due(self) -> None:
+        """Renew when ``renew_every_s`` has passed: call it between slow calls."""
+        if self.clock() - self._renewed_at >= self.renew_every_s:
+            self.renew()
 
     def release(self) -> None:
-        if self.held and (self._holder() or {}).get("token") == self.token:
-            self.path.unlink(missing_ok=True)
+        if not self.held:
+            return
         self.held = False
+        aside = self._move_aside()
+        if aside is None:
+            return
+        if (self._read(aside) or {}).get("token") == self.token:
+            with contextlib.suppress(OSError):
+                os.unlink(aside)
+        else:
+            self._put_back(aside)
 
 
 class Fanout:
@@ -371,11 +495,13 @@ class Fanout:
         *,
         clock: Callable[[], float] = time.time,
         image_resolver: Callable[[str], str] | None = None,
+        lease: SupervisorLease | None = None,
     ) -> None:
         self.m = manifest
         self.ledger = ledger
         self.ops = ops
         self.clock = clock
+        self.lease = lease
         if image_resolver is None:
             from canfar_workload.cluster_config import expand_image
 
@@ -392,6 +518,16 @@ class Fanout:
     def cancelled(self) -> bool:
         return self.ledger.cancel_requested()
 
+    def _keepalive(self) -> None:
+        """Renew the lease when due, between Skaha calls of a long step.
+
+        Raises :class:`FanoutBusy` when another supervisor took the ledger:
+        the step stops there without saving over that supervisor's ledger
+        (each launch was saved before Skaha was asked).
+        """
+        if self.lease is not None:
+            self.lease.renew_if_due()
+
     def step(self) -> dict[str, int]:
         now = self.clock()
         if self.cancelled():
@@ -403,6 +539,7 @@ class Fanout:
         except Exception as exc:  # noqa: BLE001 — keep state, try again next step
             logger.warning("fanout: Skaha listing failed: %s", exc)
             return self.ledger.counts()
+        self._keepalive()
         by_id = {str(r.get("id")): r for r in rows if r.get("id")}
         by_name = {
             str(r.get("name")): r
@@ -414,6 +551,7 @@ class Fanout:
             unit = units.get(uid)
             if unit is None or st.status in {"done", "failed"}:
                 continue
+            self._keepalive()
             marker = self.m.marker(unit)
             if st.status == "queued" and marker is not None and marker.exists():
                 self._finish(uid, st, "done", now, note="done marker present")
@@ -473,6 +611,7 @@ class Fanout:
                 break  # fixed shapes: do not stack more Pending requests
             if self.cancelled():
                 break
+            self._keepalive()
             if not self._launch(unit, st, now):
                 break  # Skaha is refusing or failing: do not try every unit now
             active += 1
@@ -492,9 +631,11 @@ class Fanout:
         on_step: Callable[[dict[str, int]], None] | None = None,
         lease: SupervisorLease | None = None,
     ) -> dict[str, int]:
+        if lease is not None:
+            self.lease = lease
         while True:
-            if lease is not None:
-                lease.renew()
+            if self.lease is not None:
+                self.lease.renew()
             counts = self.step()
             if on_step:
                 on_step(counts)

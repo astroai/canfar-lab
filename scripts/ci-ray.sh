@@ -14,7 +14,9 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "${ROOT}"
 
-RAY_VERSION="${RAY_VERSION:-2.60.1}"
+# 2.61.0: token auth is Ray's default and a Jobs client with no token fails at
+# construction; the tests pin both (test_ray_auth_live.py).
+RAY_VERSION="${RAY_VERSION:-2.61.0}"
 RAY_PYTHON="${RAY_PYTHON:-3.13}"
 VENV="${CI_RAY_VENV:-${ROOT}/.venv-ray}"
 
