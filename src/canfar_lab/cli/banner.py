@@ -46,7 +46,9 @@ def show_banner(*, json_output: bool = False) -> None:
         )
         return
 
-    ui.print_info(f"[bold]canfar-lab {display_version()}[/bold] — CANFAR session workbench")
+    ui.print_markup(
+        f"[bold #00d7ff]canfar-lab {display_version()} — CANFAR session workbench[/bold #00d7ff]"
+    )
     ui.print_hint(f"  work:    {paths.work_dir}  (your code)")
     ui.print_hint(
         f"  scratch: {paths.scratch_dir or '(not mounted)'}  (fast; wiped at session end)"
