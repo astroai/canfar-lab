@@ -247,3 +247,47 @@ def test_git_timeout_fails_the_repo_not_the_run(tmp_path, monkeypatch):
     cp = engine._git(["fetch", "origin"], tmp_path)
     assert cp.returncode == 124
     assert "timed out" in cp.stderr
+
+
+def test_bootstrap_never_deletes_an_existing_directory(tmp_path, monkeypatch):
+    """A failed clone into a folder that was already there must leave it alone."""
+    monkeypatch.setenv("GIT_SSH_COMMAND", "false")  # no network
+    root = tmp_path / "src"
+    notes = root / "notes"
+    notes.mkdir(parents=True)
+    (notes / "thesis.tex").write_text("years of work", encoding="utf-8")
+    engine = SyncEngine(root, ["astroai/torchfits"], side="session", github_user="someone")
+    rec = engine.absorb(repos=["notes"], bootstrap=True).repos[0]
+    assert (notes / "thesis.tex").is_file()
+    assert rec.status == "error"
+
+
+def test_bootstrap_refuses_an_existing_org_dir_that_is_not_a_checkout(tmp_path, monkeypatch):
+    monkeypatch.setenv("GIT_SSH_COMMAND", "false")
+    root = tmp_path / "src"
+    plain = root / "demo" / "one"
+    plain.mkdir(parents=True)
+    (plain / "data.fits").write_text("x", encoding="utf-8")
+    rec = _engine(root, side="session").absorb(bootstrap=True).repos[0]
+    assert (plain / "data.fits").is_file()
+    assert rec.status == "error"
+    assert "not a git checkout" in rec.detail
+
+
+def test_catalog_slug_cannot_escape_the_root(tmp_path, monkeypatch):
+    from canfar_lab.sync.catalog import load_catalog
+
+    monkeypatch.setenv("GIT_SSH_COMMAND", "false")
+    root = tmp_path / "src"
+    root.mkdir()
+    victim = tmp_path / "data"
+    victim.mkdir()
+    (victim / "survey.fits").write_text("x", encoding="utf-8")
+    (root / "workspace.toml").write_text(
+        '[repositories."../data"]\nlifecycle = "active"\n', encoding="utf-8"
+    )
+    catalog = load_catalog(root)
+    assert "../data" not in catalog
+    SyncEngine(root, ["../data"], side="session").absorb(bootstrap=True)
+    assert (victim / "survey.fits").is_file()
+

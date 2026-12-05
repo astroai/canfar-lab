@@ -9,8 +9,8 @@ ever touches repos in the resolved catalog.
 from __future__ import annotations
 
 import contextlib
-import getpass
 import os
+import re
 import shutil
 import subprocess
 from pathlib import Path
@@ -45,6 +45,14 @@ CORE_REPOSITORIES: list[str] = [
 ]
 
 WORKSPACE_TOML = "workspace.toml"
+
+_SLUG_PART = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.-]*")
+
+
+def is_slug(slug: str) -> bool:
+    """True for a plain GitHub ``org/name``: no ``..``, no absolute path, two parts."""
+    parts = str(slug).split("/")
+    return len(parts) == 2 and all(_SLUG_PART.fullmatch(part) for part in parts)
 
 
 def detect_github_user() -> str | None:
@@ -130,7 +138,7 @@ def _catalog_from_workspace(path: Path) -> list[str]:
     repos: list[str] = []
     for key, info in table.items():
         slug = str(key)
-        if "/" not in slug:
+        if not is_slug(slug):
             continue
         lifecycle = "active"
         if isinstance(info, dict):
@@ -214,6 +222,7 @@ __all__ = [
     "WORKSPACE_TOML",
     "detect_github_user",
     "find_workspace_toml",
+    "is_slug",
     "load_catalog",
     "normalize_selection",
     "repo_path",

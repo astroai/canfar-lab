@@ -480,7 +480,20 @@ class SyncEngine:
     def _clone(self, slug: str) -> tuple[bool, str]:
         """Clone ``slug`` fork-first; returns (ok, detail)."""
         org, _, name = slug.partition("/")
+        if not catalog_mod.is_slug(slug):
+            return False, f"not a GitHub org/name: {slug!r}"
         dest = self.repo_path(slug)
+        if not dest.resolve().is_relative_to(self.root.resolve()):
+            return False, f"{slug!r} points outside {self.root}"
+        if dest.exists() and (not dest.is_dir() or any(dest.iterdir())):
+            # Never clone over, or delete, a folder that was already here.
+            return False, f"{dest} exists but is not a git checkout; move it aside to clone"
+        created = not dest.exists()
+
+        def _discard() -> None:
+            if created:
+                shutil.rmtree(dest, ignore_errors=True)
+
         dest.parent.mkdir(parents=True, exist_ok=True)
         clone_timeout = max(self.timeout, 600)
         user = self._resolve_user()
@@ -492,14 +505,14 @@ class SyncEngine:
             if cp.returncode == 0:
                 self._wire_upstream(dest, slug, user_fork=True)
                 return True, f"cloned fork {user}/{name}"
-            shutil.rmtree(dest, ignore_errors=True)
+            _discard()
         cp = self._git(
             ["clone", "--quiet", f"git@github.com:{slug}.git", str(dest)],
             self.root,
             timeout=clone_timeout,
         )
         if cp.returncode != 0:
-            shutil.rmtree(dest, ignore_errors=True)
+            _discard()
             return False, f"clone failed: {self._clean(cp.stderr)}"
         if user and org == "astroai":
             self._wire_upstream(dest, slug, user_fork=False)
