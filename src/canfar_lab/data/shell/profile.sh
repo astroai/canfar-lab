@@ -2,7 +2,8 @@
 # AstroAI lab session environment — sourced from /etc/astroai-lab/profile.sh
 # Image PATH (/opt/astroai/...) is applied in /etc/profile.d/astroai.sh after export.
 
-[[ -n "${BASH_VERSION:-}" ]] || return 0 2>/dev/null || exit 0
+# `[`, not `[[`: this line must also parse when sh/dash sources the file.
+[ -n "${BASH_VERSION:-}" ] || return 0 2>/dev/null || exit 0
 
 if [[ -n "${CANFAR_LAB_PROFILE_LOADED:-}" ]]; then
     return 0 2>/dev/null || true
@@ -36,9 +37,13 @@ if [[ -n "${_canfar_lab_cli:-}" ]]; then
     # shellcheck disable=SC1090
     # --no-ensure: dirs already created by common-init / prior shells; skip NFS
     # mkdir storms. Ray address is env/persisted only (no canfar ps here).
-    eval "$("${_canfar_lab_cli}" env export --no-ensure)" || {
+    # Capture first: `eval "$(cmd)"` takes the status of eval, never of cmd.
+    if _canfar_lab_env="$("${_canfar_lab_cli}" env export --no-ensure)"; then
+        eval "${_canfar_lab_env}"
+    else
         echo "canfar lab env export failed — session paths may be incomplete" >&2
-    }
+    fi
+    unset _canfar_lab_env
     # --no-ensure names TMPDIR without creating it. Only contributed-session
     # startups create it; headless jobs and a new cache root do not, and a
     # missing TMPDIR breaks mktemp, pip and IRAF (tmp$). One mkdir, no walk.
@@ -76,17 +81,16 @@ _astroai_keys_load() {
 }
 _astroai_keys_load
 if [[ $- == *i* ]]; then
-    # DEBUG fires before every simple command: at most one stat per 2 s.
-    # date +%s, not EPOCHSECONDS: macOS ships bash 3.2, which has no EPOCHSECONDS,
-    # and a missing clock makes the throttle look like "0 seconds elapsed" forever.
-    _astroai_keys_now() { date +%s 2>/dev/null || echo 0; }
-    _astroai_keys_at="$(_astroai_keys_now)"
+    # DEBUG fires before every simple command: at most one stat per 2 s, and
+    # no fork in the trap itself. $SECONDS (bash 3.2 has it; EPOCHSECONDS is
+    # bash 5) counts up from shell start, which is all a throttle needs.
+    _astroai_keys_at=${SECONDS}
     _astroai_keys_preexec() {
-        _astroai_keys_at="$(_astroai_keys_now)"
+        _astroai_keys_at=${SECONDS}
         _astroai_keys_load
     }
     [[ -n "$(trap -p DEBUG)" ]] ||
-        trap '(( $(_astroai_keys_now) - _astroai_keys_at < 2 )) || _astroai_keys_preexec' DEBUG
+        trap '(( SECONDS - _astroai_keys_at < 2 )) || _astroai_keys_preexec' DEBUG
     PROMPT_COMMAND="_astroai_keys_load${PROMPT_COMMAND:+; ${PROMPT_COMMAND}}"
 fi
 
