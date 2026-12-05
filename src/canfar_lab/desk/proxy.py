@@ -199,7 +199,9 @@ class _DeskHandler(BaseHTTPRequestHandler):
 
     def _authorized(self) -> bool:
         token = str(self.headers.get("X-Desk-Token") or "")
-        if not token or not hmac.compare_digest(token, str(self.server.token)):
+        # Compare bytes: str compare_digest raises on non-ASCII input.
+        given = token.encode("utf-8", "replace")
+        if not token or not hmac.compare_digest(given, str(self.server.token).encode("utf-8")):
             self._json({"ok": False, "error": "forbidden"}, status=403)
             return False
         origin = (self.headers.get("Origin") or "").strip()
@@ -322,13 +324,17 @@ class _DeskHandler(BaseHTTPRequestHandler):
         self.close_connection = True
 
 
+#: How often the WebSocket relay wakes up with no traffic.
+SPLICE_POLL_SEC = 120.0
+
+
 def _splice(client: socket.socket, backend: socket.socket) -> None:
     """Blind bidirectional byte relay for upgraded connections."""
     peers = [client, backend]
     while True:
-        readable, _, _ = select.select(peers, [], [], 120)
+        readable, _, _ = select.select(peers, [], [], SPLICE_POLL_SEC)
         if not readable:
-            return
+            continue  # idle, not closed: Chat and Terminal sockets sit quiet for long
         for source in readable:
             target = backend if source is client else client
             data = source.recv(65536)
@@ -371,9 +377,13 @@ def wait_for_port(
     *,
     timeout: float = 90.0,
     interval: float = 0.5,
+    alive: Callable[[], bool] | None = None,
 ) -> bool:
+    """Wait until ``host:port`` accepts; give up early once ``alive()`` is False."""
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
+        if alive is not None and not alive():
+            return False
         try:
             with socket.create_connection((host, port), timeout=0.5):
                 return True

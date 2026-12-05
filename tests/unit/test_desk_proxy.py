@@ -438,3 +438,65 @@ def test_wait_for_port_times_out():
     dead = sock.getsockname()[1]
     sock.close()
     assert proxy.wait_for_port("127.0.0.1", dead, timeout=0.3, interval=0.05) is False
+
+
+def test_idle_websocket_stays_open(monkeypatch):
+    """An idle Chat or Terminal socket is not dropped when select() times out."""
+    import time
+
+    monkeypatch.setattr(proxy, "SPLICE_POLL_SEC", 0.05)
+    client_end, client = socket.socketpair()
+    backend_end, backend = socket.socketpair()
+    thread = threading.Thread(target=proxy._splice, args=(client, backend), daemon=True)
+    thread.start()
+    try:
+        time.sleep(0.3)  # several poll timeouts with no traffic
+        assert thread.is_alive(), "splice gave up on an idle connection"
+        client_end.sendall(b"ping")
+        backend_end.settimeout(2)
+        assert backend_end.recv(4) == b"ping"
+    finally:
+        client_end.close()
+        backend_end.close()
+        thread.join(2)
+        client.close()
+        backend.close()
+
+
+def test_non_ascii_desk_token_is_a_403_not_a_dropped_connection(cockpit):
+    conn = http.client.HTTPConnection("127.0.0.1", cockpit.port, timeout=10)
+    conn.putrequest("GET", "/__desk/state")
+    conn.putheader("X-Desk-Token", "tök".encode("latin-1"))
+    conn.endheaders()
+    resp = conn.getresponse()
+    assert resp.status == 403
+    conn.close()
+
+
+def test_dsh_that_dies_at_start_is_not_waited_on(tmp_path):
+    """serve_with_dock stops waiting for dsh's port once dsh has exited."""
+    import time
+
+    from canfar_lab.desk import serve
+
+    with socket.socket() as probe:
+        probe.bind(("127.0.0.1", 0))
+        public = probe.getsockname()[1]
+    with socket.socket() as probe:
+        probe.bind(("127.0.0.1", 0))
+        backend = probe.getsockname()[1]
+    began = time.monotonic()
+    code = serve.serve_with_dock(
+        cmd=["sh", "-c", "exit 3"],
+        cwd=tmp_path,
+        env={"PATH": "/usr/bin:/bin"},
+        public_port=public,
+        backend_port=backend,
+        root=tmp_path,
+        settings=SimpleNamespace(desk=False),
+        dsh_bin=None,
+        dsh_spec=None,
+        release=None,
+    )
+    assert code == 3
+    assert time.monotonic() - began < 10
