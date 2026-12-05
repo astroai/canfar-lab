@@ -400,3 +400,89 @@ def test_a_session_back_in_the_listing_clears_the_grace(tmp_path: Path) -> None:
     fan.step()
     assert fan.ledger.units["u0"].missing_since is None
     assert len(ops.created) == 1
+
+
+# --- one supervisor per ledger -----------------------------------------------------
+
+
+def _manifest_file(tmp_path: Path) -> Path:
+    path = tmp_path / "job.yaml"
+    path.write_text(
+        "name: job\nimage: images.canfar.net/astroai/improc:26.12\ncmd: bash\n"
+        "args: /arc/x/run.sh {unit}\nunits: [u0, u1]\n",
+        encoding="utf-8",
+    )
+    return path
+
+
+def _cli_ops(monkeypatch: pytest.MonkeyPatch) -> Ops:
+    ops = Ops()
+    monkeypatch.setattr("canfar_workload.canfar_ops.CanfarOps", lambda: ops)
+    return ops
+
+
+def test_second_supervisor_on_a_ledger_is_refused(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Two `fanout run` on one ledger would each launch every queued unit."""
+    from typer.testing import CliRunner
+
+    from canfar_workload.cli import app
+    from canfar_workload.fanout import SupervisorLease
+
+    ops = _cli_ops(monkeypatch)
+    ledger = tmp_path / "ledger"
+    other = SupervisorLease(ledger, stale_after_s=300)
+    other.acquire()  # a supervisor in another session holds it
+    args = ["fanout", "run", str(_manifest_file(tmp_path)), "--ledger", str(ledger), "--once"]
+    result = CliRunner().invoke(app, args)
+    assert result.exit_code == 1, result.output
+    assert "already supervising" in result.output
+    assert ops.created == []
+    other.release()
+    result = CliRunner().invoke(app, args)
+    assert result.exit_code == 0, result.output
+    assert len(ops.created) == 2
+    assert not (ledger / "supervisor.lock").exists()  # released after --once
+
+
+def test_lease_is_taken_over_when_stale_or_its_process_is_gone(tmp_path: Path) -> None:
+    import os
+    import socket
+
+    from canfar_workload.fanout import FanoutBusy, SupervisorLease
+
+    root = tmp_path / "ledger"
+    lease = SupervisorLease(root, stale_after_s=300)
+    lease.path.parent.mkdir(parents=True)
+    # Another pod, last renewed long ago: stale.
+    lease.path.write_text(json.dumps({"host": "pod-b", "pid": 7, "ts": 0, "token": "x"}))
+    lease.acquire()
+    lease.release()
+    # This host, a PID that is gone: stale at once.
+    dead = json.dumps({"host": socket.gethostname(), "pid": 2**22 + 7, "ts": 9e12, "token": "y"})
+    lease.path.write_text(dead)
+    lease.acquire()
+    # Fresh and alive: refused.
+    second = SupervisorLease(root, stale_after_s=300)
+    with pytest.raises(FanoutBusy, match=f"pid {os.getpid()}"):
+        second.acquire()
+    lease.release()
+
+
+def test_a_supervisor_that_lost_its_lease_stops(tmp_path: Path) -> None:
+    from canfar_workload.fanout import FanoutBusy, SupervisorLease
+
+    fan, ops, _ = _fan(tmp_path, n=4, max_active=1)
+    lease = SupervisorLease(fan.ledger.root, stale_after_s=300)
+    lease.acquire()
+    steps: list[int] = []
+
+    def sleep(_s: float) -> None:
+        steps.append(1)
+        if len(steps) == 1:  # someone else took it over while this one slept
+            lease.path.write_text(json.dumps({"host": "pod-b", "pid": 1, "ts": 9e12, "token": "z"}))
+
+    with pytest.raises(FanoutBusy):
+        fan.run(poll_s=0, sleep=sleep, lease=lease)
+    assert len(ops.created) == 1

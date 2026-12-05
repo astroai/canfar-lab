@@ -40,6 +40,11 @@ A unit is saved as ``launching`` (with its session name) before Skaha is
 asked, so a supervisor killed mid-launch is resolved by name on resume instead
 of launching the unit twice.
 
+One supervisor per ledger: ``fanout run`` holds ``<ledger>/supervisor.lock``
+(:class:`SupervisorLease`: host, PID and a timestamp renewed every step) and a
+second ``fanout run`` on the same ledger, from any session, is refused until
+the first one exits or stops renewing it.
+
 ``cancel`` writes ``<ledger>/CANCEL``, deletes every live ``fo-<name>-*``
 session (tracked or not) and requeues the units; a supervisor still running
 sees the flag, deletes what it launched and stops. ``fanout run`` clears it.
@@ -49,8 +54,11 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 import re
+import socket
 import time
+import uuid
 from collections.abc import Callable
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
@@ -250,6 +258,108 @@ class Ledger:
         return out
 
 
+class FanoutBusy(RuntimeError):
+    """Another supervisor holds this ledger."""
+
+
+class SupervisorLease:
+    """``<ledger>/supervisor.lock``: the one supervisor allowed to run a ledger.
+
+    An ``O_EXCL`` file (flock is unreliable on /arc) holding host, PID, a
+    random token and a timestamp the holder renews every step. Another
+    supervisor takes it over only when it is older than *stale_after_s*, or
+    when its holder ran on this host and its PID is gone.
+    """
+
+    def __init__(self, root: Path, *, stale_after_s: float) -> None:
+        self.path = root / "supervisor.lock"
+        self.stale_after_s = stale_after_s
+        self.token = uuid.uuid4().hex
+        self.held = False
+
+    def _body(self) -> str:
+        return json.dumps(
+            {
+                "host": socket.gethostname(),
+                "pid": os.getpid(),
+                "token": self.token,
+                "ts": time.time(),
+            }
+        )
+
+    def _holder(self) -> dict[str, Any] | None:
+        try:
+            data = json.loads(self.path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return None
+        return data if isinstance(data, dict) else None
+
+    def _stale(self, holder: dict[str, Any] | None) -> bool:
+        if holder is None:
+            # Unreadable: a holder between create and write, or garbage.
+            try:
+                return time.time() - self.path.stat().st_mtime > 5
+            except OSError:
+                return True
+        try:
+            age = time.time() - float(holder.get("ts") or 0)
+        except (TypeError, ValueError):
+            return True
+        if age > self.stale_after_s:
+            return True
+        if holder.get("host") == socket.gethostname():
+            from canfar_lab.core.pathlock import _pid_alive
+
+            return not _pid_alive(int(holder.get("pid") or 0))
+        return False
+
+    def acquire(self) -> None:
+        from canfar_lab.core.pathlock import _break_stale, _snapshot
+
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        for _ in range(5):
+            try:
+                fd = os.open(str(self.path), os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o644)
+            except FileExistsError:
+                judged = _snapshot(self.path)
+                holder = self._holder()
+                if not self._stale(holder):
+                    holder = holder or {}
+                    age = int(time.time() - float(holder.get("ts") or time.time()))
+                    raise FanoutBusy(
+                        f"another `fanout run` is already supervising {self.path.parent} "
+                        f"({holder.get('host', '?')} pid {holder.get('pid', '?')}, "
+                        f"seen {age}s ago). Stop it first, or wait {int(self.stale_after_s)}s "
+                        "after it stopped."
+                    ) from None
+                _break_stale(self.path, judged)
+                continue
+            with os.fdopen(fd, "w", encoding="utf-8") as fh:
+                fh.write(self._body())
+            self.held = True
+            return
+        raise FanoutBusy(f"could not take {self.path}")
+
+    def renew(self) -> None:
+        """Refresh the timestamp; raise :class:`FanoutBusy` if the lease was taken."""
+        from canfar_lab.utils.json_utils import atomic_write_text
+
+        holder = self._holder()
+        if not self.held or (holder or {}).get("token") != self.token:
+            self.held = False
+            raise FanoutBusy(
+                f"{self.path} was taken over by another supervisor "
+                f"({(holder or {}).get('host', '?')} pid {(holder or {}).get('pid', '?')}); "
+                "stopping this one"
+            )
+        atomic_write_text(self.path, self._body())
+
+    def release(self) -> None:
+        if self.held and (self._holder() or {}).get("token") == self.token:
+            self.path.unlink(missing_ok=True)
+        self.held = False
+
+
 class Fanout:
     """One supervisor step at a time; :meth:`run` loops until all units finish."""
 
@@ -380,8 +490,11 @@ class Fanout:
         poll_s: float = 30.0,
         sleep: Callable[[float], None] = time.sleep,
         on_step: Callable[[dict[str, int]], None] | None = None,
+        lease: SupervisorLease | None = None,
     ) -> dict[str, int]:
         while True:
+            if lease is not None:
+                lease.renew()
             counts = self.step()
             if on_step:
                 on_step(counts)

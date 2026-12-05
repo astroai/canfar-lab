@@ -1640,10 +1640,10 @@ def fanout_cmd_run(
     """Launch and supervise one headless session per unit until all finish.
 
     Safe to stop and run again: done units are skipped and live sessions are
-    re-attached from the ledger.
+    re-attached from the ledger. One supervisor per ledger: a second
+    `fanout run` on it, from any session, is refused while the first runs.
     """
-    from canfar_workload.canfar_ops import CanfarOps
-    from canfar_workload.fanout import Fanout, session_name
+    from canfar_workload.fanout import FanoutBusy, Ledger, SupervisorLease, session_name
 
     manifest, led = _fanout_setup(manifest_path, ledger)
     if max_active:
@@ -1659,6 +1659,23 @@ def fanout_cmd_run(
                 f"{manifest.cmd or ''} {manifest.unit_args(unit) or ''}".rstrip()
             )
         return
+    # One supervisor per ledger: a second one would launch every queued unit again.
+    lease = SupervisorLease(led.root, stale_after_s=max(300.0, 5 * poll))
+    try:
+        lease.acquire()
+        # Re-read: a supervisor that just stopped may have saved after we loaded.
+        _fanout_supervise(manifest, Ledger(led.root).load(), lease, once=once, poll=poll)
+    except FanoutBusy as exc:
+        print(f"Error: {exc}", file=sys.stderr)
+        raise typer.Exit(1) from exc
+    finally:
+        lease.release()
+
+
+def _fanout_supervise(manifest: Any, led: Any, lease: Any, *, once: bool, poll: float) -> None:
+    from canfar_workload.canfar_ops import CanfarOps
+    from canfar_workload.fanout import Fanout
+
     if led.cancel_requested():
         print(f"clearing the cancel request in {led.root}")
         led.clear_cancel()
@@ -1671,7 +1688,9 @@ def fanout_cmd_run(
     if once:
         print(_fanout_line(fan.step(), total))
         return
-    counts = fan.run(poll_s=poll, on_step=lambda c: print(_fanout_line(c, total), flush=True))
+    counts = fan.run(
+        poll_s=poll, on_step=lambda c: print(_fanout_line(c, total), flush=True), lease=lease
+    )
     if fan.cancelled():
         print("cancelled; run again to resume", file=sys.stderr)
         raise typer.Exit(1)
