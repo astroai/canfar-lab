@@ -49,3 +49,22 @@ def test_run_bounded_kills_the_group_on_ctrl_c(tmp_path) -> None:
         signal.signal(signal.SIGALRM, old)
     time.sleep(1.5)
     assert not marker.exists()
+
+
+@pytest.mark.parametrize(
+    "repo",
+    [
+        {"remote": "--upload-pack=touch {marker}"},
+        {"remote": "-u touch {marker}"},
+    ],
+)
+def test_restore_repo_never_takes_options_from_the_manifest(tmp_path, repo) -> None:
+    """A snapshot in a shared folder can be edited by others: its remote is data."""
+    marker = tmp_path / "PWNED"
+    snap = tmp_path / "snap"
+    snap.mkdir()
+    entry = {"path": "proj", "branch": "main"}
+    entry.update({k: v.format(marker=marker) for k, v in repo.items()})
+    out = snapshot_parts.restore_repo(snap, entry, tmp_path / "code" / "proj")
+    assert out["status"] == "failed"
+    assert not marker.exists()

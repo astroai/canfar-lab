@@ -295,7 +295,10 @@ def restore_repo(snap: Path, repo: dict[str, Any], dest: Path) -> dict[str, Any]
     for source in (remote, str(bundle) if bundle else ""):
         if not source:
             continue
-        proc = git(dest.parent, "clone", "--quiet", source, str(dest), timeout=GIT_TIMEOUT_SEC)
+        # "--": the manifest's remote is data, never an option.
+        proc = git(
+            dest.parent, "clone", "--quiet", "--", source, str(dest), timeout=GIT_TIMEOUT_SEC
+        )
         if proc.returncode == 0:
             cloned = source
             break
