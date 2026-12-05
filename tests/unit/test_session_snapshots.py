@@ -776,3 +776,14 @@ def test_the_space_check_counts_git_history(scratch: Path, monkeypatch: pytest.M
     monkeypatch.setattr(snapshots, "_fits", _fits)
     snapshots.save("big", code="tar", include_dsh=False)
     assert asked and asked[0] >= 2 * 1024 * 1024
+
+
+def test_refs_save_keeps_an_untracked_file_with_a_latin1_name(scratch: Path) -> None:
+    repo = scratch / "src" / "proj"
+    _repo(repo)
+    name = os.fsdecode(b"caf\xe9.dat")
+    (repo / name).write_bytes(b"x")
+    snapshots.save("r", code="refs", include_dsh=False)
+    shutil.rmtree(repo)
+    snapshots.restore("r")
+    assert (repo / name).read_bytes() == b"x"

@@ -120,7 +120,12 @@ def run_bounded(
     under git) still hold. Output goes to temporary files instead of pipes, and
     a timeout raises :class:`subprocess.TimeoutExpired` after the group is gone.
     """
-    with tempfile.TemporaryFile("w+") as out, tempfile.TemporaryFile("w+") as err:
+    # File names in git/tar output are raw bytes: stdout keeps them
+    # (surrogateescape round-trips to the same path); stderr is for people.
+    with (
+        tempfile.TemporaryFile("w+", errors="surrogateescape") as out,
+        tempfile.TemporaryFile("w+", errors="replace") as err,
+    ):
         proc = subprocess.Popen(
             cmd,
             stdout=stdout if stdout is not None else out,
@@ -214,7 +219,9 @@ def save_repo_work(repo: Path, rel: str, dest: Path, *, cap: int | None = None) 
 
 
 def _tar_files(root: Path, files: list[str], archive: Path) -> str:
-    with tempfile.NamedTemporaryFile("w", delete=False, suffix=".lst") as lst:
+    with tempfile.NamedTemporaryFile(
+        "w", delete=False, suffix=".lst", errors="surrogateescape"
+    ) as lst:
         lst.write("\0".join(files))
     try:
         proc = subprocess.run(
@@ -231,6 +238,7 @@ def _tar_files(root: Path, files: list[str], archive: Path) -> str:
             ],
             capture_output=True,
             text=True,
+            errors="replace",
             timeout=GIT_TIMEOUT_SEC,
             check=False,
         )
