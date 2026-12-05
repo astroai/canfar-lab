@@ -92,3 +92,41 @@ def test_gh_release_requires_auth_when_flag_set(monkeypatch: pytest.MonkeyPatch)
             "tool",
             requires_gh_auth=True,
         )
+
+
+def test_gh_release_retry_after_an_interrupted_download(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A leftover archive from a failed run must not block the next install.
+
+    ``gh release download`` refuses to overwrite an existing file.
+    """
+    import tarfile
+
+    from canfar_lab.agent import install_fetch
+
+    tmp = tmp_path / "tmp"
+    tmp.mkdir()
+    monkeypatch.setenv("TMPDIR", str(tmp))
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    asset = "codex-x86_64-unknown-linux-musl.tar.gz"
+    (tmp / asset).write_bytes(b"partial")  # left by an interrupted install
+    monkeypatch.setattr(install_mod, "_gh_auth_ok", lambda: True)
+    monkeypatch.setattr(install_mod, "_bin_dir", lambda: bin_dir)
+    monkeypatch.setattr(install_fetch, "_require", lambda _name: None)
+
+    def fake_gh(cmd: list[str], **_kw: object) -> None:
+        target = Path(cmd[cmd.index("-D") + 1]) / asset
+        if target.exists():
+            raise LabError(f"{target} already exists (use `--clobber` to overwrite)")
+        binary = tmp_path / "codex"
+        binary.write_text("#!/bin/sh\n", encoding="utf-8")
+        with tarfile.open(target, "w:gz") as tf:
+            tf.add(binary, arcname="codex")
+
+    monkeypatch.setattr(install_fetch, "run", fake_gh)
+    install_mod._gh_release_bin("openai/codex", asset, "codex")
+    assert (bin_dir / "codex").is_file()
+    leftovers = [p.name for p in tmp.iterdir() if p.name != asset]
+    assert leftovers == []

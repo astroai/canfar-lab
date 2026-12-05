@@ -8,6 +8,7 @@ import shutil
 import subprocess
 import sys
 import tarfile
+import tempfile
 import zipfile
 from collections.abc import Sequence
 from pathlib import Path
@@ -522,7 +523,9 @@ def _gh_auth_ok() -> bool:
 def _download_public_gh_release(repo: str, asset: str, dest: Path) -> None:
     """Fetch a release asset from a public GitHub repo (no ``gh auth login``)."""
     url = f"https://github.com/{repo}/releases/latest/download/{asset}"
-    run(["curl", "-fsSL", "-o", str(dest), url])
+    from canfar_lab.agent.setup_state import INSTALL_TIMEOUT_SEC
+
+    run(["curl", "-fsSL", "-o", str(dest), url], timeout=INSTALL_TIMEOUT_SEC)
 
 
 def _symlink_into_bin(src: Path, name: str) -> None:
@@ -581,10 +584,28 @@ def _gh_release_bin(repo: str, asset: str, binary: str, *, requires_gh_auth: boo
     _require("curl")
     tmp = Path(os.environ.get("TMPDIR", "").strip() or "/tmp")
     tmp.mkdir(parents=True, exist_ok=True)
-    archive = tmp / asset
+    # A private work dir per install: an archive left by an interrupted run
+    # would make ``gh release download`` refuse ("already exists"), and two
+    # installs at once must not share files.
+    work = Path(tempfile.mkdtemp(prefix="canfar-lab-gh-", dir=tmp))
+    try:
+        _gh_release_bin_in(work, repo, asset, binary, requires_gh_auth=requires_gh_auth)
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
+
+
+def _gh_release_bin_in(
+    work: Path, repo: str, asset: str, binary: str, *, requires_gh_auth: bool
+) -> None:
+    from canfar_lab.agent.setup_state import INSTALL_TIMEOUT_SEC
+
+    archive = work / asset
     if _facade("_gh_auth_ok", _gh_auth_ok)():
         _require("gh")
-        run(["gh", "release", "download", "-R", repo, "-p", asset, "-D", str(tmp)])
+        run(
+            ["gh", "release", "download", "-R", repo, "-p", asset, "-D", str(work)],
+            timeout=INSTALL_TIMEOUT_SEC,
+        )
     elif requires_gh_auth:
         raise LabError(
             f"Installing from {repo} requires GitHub CLI authentication.",
@@ -600,10 +621,8 @@ def _gh_release_bin(repo: str, asset: str, binary: str, *, requires_gh_auth: boo
                 f"Could not download {asset} from {repo}.",
                 hint="Check network access, or run: gh auth login (private releases)",
             ) from exc
-    # Extract into a dedicated dir so rglob does not see sibling downloads.
-    extract_root = tmp / f"extract-{asset}"
-    if extract_root.exists():
-        shutil.rmtree(extract_root)
+    # Extract into a dedicated dir so rglob does not see the archive.
+    extract_root = work / "extract"
     extract_root.mkdir(parents=True, exist_ok=True)
     if asset.endswith(".tar.gz"):
         with tarfile.open(archive, "r:gz") as tf:
@@ -620,8 +639,6 @@ def _gh_release_bin(repo: str, asset: str, binary: str, *, requires_gh_auth: boo
     package_json = next(extract_root.rglob("codex-package.json"), None)
     if package_json is not None:
         _land_codex_package(package_json.parent, binary)
-        archive.unlink(missing_ok=True)
-        shutil.rmtree(extract_root, ignore_errors=True)
         return
 
     found = next(extract_root.rglob(binary), None)
@@ -641,5 +658,3 @@ def _gh_release_bin(repo: str, asset: str, binary: str, *, requires_gh_auth: boo
     shutil.copy2(found, dest)
     with contextlib.suppress(OSError):
         dest.chmod(dest.stat().st_mode | 0o111)
-    archive.unlink(missing_ok=True)
-    shutil.rmtree(extract_root, ignore_errors=True)
