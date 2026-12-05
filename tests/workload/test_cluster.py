@@ -1210,3 +1210,35 @@ def test_start_on_a_running_manager_reports_live_changes(
     out = runner.invoke(app, ["cluster", "start", "--autoscaler-version", "2"])
     assert out.exit_code == 1
     assert "autoscaler_version 1 -> 2" in out.output
+
+
+def test_start_and_stop_say_what_they_did(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from typer.testing import CliRunner
+
+    from canfar_workload.cli import app
+
+    monkeypatch.setenv("HOME", str(tmp_path))
+    ops = _StartOps()
+    _StartOps.manager = None
+    ops.session_failure_detail = lambda sid: None
+    monkeypatch.setattr("canfar_workload.canfar_ops.CanfarOps", lambda: ops)
+    monkeypatch.setattr(
+        "canfar_workload.dashboard.resolve_dashboard_url", lambda: "http://10.0.0.5:8265"
+    )
+    monkeypatch.setattr("canfar_workload.cli._manager_client", lambda b=None: _FakeManagerClient())
+    runner = CliRunner()
+    out = runner.invoke(app, ["cluster", "start"])
+    assert out.exit_code == 0, out.output
+    assert "started a headless ray-manager session (raymgr)" in out.stderr
+    assert "waiting for Ray to start" in out.stderr
+    assert "jobs:        http://10.0.0.5:8265" in out.stdout
+    assert "export CANFAR_RAY_JOBS_ADDRESS=http://10.0.0.5:8265" in out.stdout
+    # Stop: no manager, but a worker left behind by a dead one is still deleted.
+    out = runner.invoke(app, ["cluster", "stop", "-y"])
+    assert out.exit_code == 0, out.output
+    assert "no ray-manager was running" in out.stdout
+    assert "deleted 1 leftover worker session(s)" in out.stdout
+    _StartOps.manager = {"id": "mgr-1", "name": "raymgr", "status": "Running"}
+    out = runner.invoke(app, ["cluster", "stop", "-y"])
+    assert "deleted the ray-manager session" in out.stdout
+    assert "deleted 1 worker session(s)" in out.stdout

@@ -768,6 +768,7 @@ def cluster_start_payload(
     autoscaler_version: int | None = None,
     gcs_reconnect_timeout_s: int | None = None,
     force: bool = False,
+    progress: Any = None,
 ) -> dict[str, Any]:
     """Start (or update) the user's one autoscaling Ray cluster.
 
@@ -807,7 +808,14 @@ def cluster_start_payload(
             gcs_reconnect_timeout_s=gcs_reconnect_timeout_s,
             force=force,
         )
-    return _cluster_start_wait(address=address, timeout=timeout, **started)
+    say = progress or (lambda _line: None)
+    if started["created_manager"]:
+        config = started["config"]
+        say(
+            f"started a {config.mode} ray-manager session ({_MANAGER_SESSION_NAME}); "
+            "a new session usually takes 1-3 minutes"
+        )
+    return _cluster_start_wait(address=address, timeout=timeout, progress=say, **started)
 
 
 def _cluster_start_locked(
@@ -923,8 +931,10 @@ def _cluster_start_wait(
     existing_manager: bool,
     live_changes: list[str],
     manager_changes: list[str],
+    progress: Any = None,
 ) -> dict[str, Any]:
     """Wait for the manager to answer and build the result (no lock held)."""
+    say = progress or (lambda _line: None)
     from .dashboard import persist_connect_url, resolve_dashboard_url
 
     found = address or ""
@@ -949,6 +959,8 @@ def _cluster_start_wait(
     # Headless: http://<head pod IP>:5000 (manager) and :8265 (Jobs/Dashboard).
     base = _manager_base_url(found)
     client = _manager_client(base)
+    if created_manager or replaced_manager:
+        say(f"manager session is up at {base}; waiting for Ray to start")
     if not client.wait_ready(timeout_seconds=min(timeout, 600)):
         raise RuntimeError(
             f"The ray-manager at {base} did not become ready. "
@@ -1138,6 +1150,11 @@ def cluster_cmd_start(
             autoscaler_version=autoscaler_version,
             gcs_reconnect_timeout_s=gcs_reconnect_timeout,
             force=force,
+            progress=None
+            if as_json
+            else lambda line: print(
+                f"{time.strftime('%H:%M:%S')}  {line}", file=sys.stderr, flush=True
+            ),
         )
     except (RuntimeError, ValueError, OSError, httpx.HTTPError) as exc:
         _cli_fail(exc)
@@ -1431,15 +1448,14 @@ def cluster_cmd_stop(
     if as_json:
         _print_json(payload)
         return
+    workers = len(payload.get("destroyed_autoscaler_workers") or [])
     if not payload["manager_found"]:
-        print("no ray-manager found — cluster already down")
+        print("no ray-manager was running")
+        print(f"deleted {workers} leftover worker session(s)" if workers else "nothing to stop")
         raise typer.Exit(0)
-    if payload["stopped_cluster"]:
-        print("workers stopped")
-    elif payload["error"]:
-        print(f"worker stop skipped: {payload['error']}", file=sys.stderr)
     if payload["destroyed_manager"]:
-        print("manager destroyed")
+        print("deleted the ray-manager session")
+        print(f"deleted {workers} worker session(s)")
     else:
         print("could not destroy the manager session", file=sys.stderr)
         if payload.get("detail"):
