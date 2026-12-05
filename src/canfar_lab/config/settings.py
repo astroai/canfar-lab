@@ -5,7 +5,7 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Any, Literal
 
-from pydantic import AliasChoices, Field, ValidationError
+from pydantic import Field, ValidationError
 from pydantic.fields import FieldInfo
 from pydantic_settings import (
     BaseSettings,
@@ -28,17 +28,14 @@ class LabSettings(BaseSettings):
         extra="ignore",
     )
 
-    # SRCDIR is the source directory (clones, init). WORK is the same path,
-    # kept as a synonym. Skaha TMP_SRC_DIR is mapped onto SRCDIR in the image
-    # profile. Overlay /srcdir relocates to $SCRATCH/src unless the user set
-    # something else.
-    work_dir: Path | None = Field(
-        default=None,
-        validation_alias=AliasChoices("SRCDIR", "srcdir", "WORK", "work_dir"),
-    )
-    scratch_dir: Path | None = Field(
-        default=None, validation_alias=AliasChoices("SCRATCH", "scratch_dir")
-    )
+    # Source directory (clones, init) and scratch disk, set only by
+    # CANFAR_LAB_WORK_DIR / CANFAR_LAB_SCRATCH_DIR or config.yaml (work_dir or
+    # srcdir, scratch_dir). The generic $SRCDIR / $WORK / $SCRATCH are image
+    # defaults (ENV in the Dockerfile, the shell profile) and are read in
+    # resolve_*_dir below config.yaml, so a value chosen there wins. Overlay
+    # /srcdir relocates to $SCRATCH/src unless the user set something else.
+    work_dir: Path | None = None
+    scratch_dir: Path | None = None
     save_dir: Path | None = Field(default=None)
     default_pm: Literal["pixi", "uv"] = "pixi"
     clone_from_env: str | None = None
@@ -78,13 +75,14 @@ class LabSettings(BaseSettings):
 
     def resolve_work_dir(self) -> Path:
         scratch = self.resolve_scratch_dir()
-        # Explicit $SRCDIR or $WORK wins (a session or job started with it), then
-        # the code dir chosen in Settings (persisted on /arc). The base image's
-        # ENV WORK=/srcdir is a default, not a choice, so it comes after.
+        # CANFAR_LAB_WORK_DIR or config.yaml wins, then an explicit $SRCDIR or
+        # $WORK (a session or job started with it), then the code dir chosen in
+        # Settings (persisted on /arc). The base image's ENV WORK=/srcdir is a
+        # default, not a choice, so it comes after.
         work = _env_path("WORK")
         explicit_work = work if work is not None and work != PLATFORM_SRC else None
         candidates = [_env_path("SRCDIR"), explicit_work, _saved_code_dir(scratch), work]
-        for raw in (*candidates, self.work_dir):
+        for raw in (self.work_dir, *candidates):
             if raw is None:
                 continue
             raw = raw.expanduser()
@@ -161,17 +159,19 @@ class _YamlSource(PydanticBaseSettingsSource):
         return None, field_name, False
 
     def __call__(self) -> dict[str, Any]:
-        return _yaml_settings_source()
+        data = _yaml_settings_source()
+        if "srcdir" in data:  # documented synonym of work_dir
+            srcdir = data.pop("srcdir")
+            data.setdefault("work_dir", srcdir)
+        return data
 
 
 def _settings_error(exc: ValidationError) -> LabError:
     bits = []
     for err in exc.errors():
         name = str(err["loc"][0]) if err.get("loc") else "?"
-        field = LabSettings.model_fields.get(name)
-        # Aliased fields (SRCDIR, SCRATCH) report the alias, which is the variable.
-        plain = field is not None and field.validation_alias is None
-        env = f"CANFAR_LAB_{name.upper()}" if plain else name
+        known = name in LabSettings.model_fields
+        env = f"CANFAR_LAB_{name.upper()}" if known else name
         bits.append(f"{env} / {name}: {err['msg']}")
     return LabError(
         "Bad setting: " + "; ".join(bits),
