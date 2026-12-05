@@ -372,14 +372,7 @@ class CanfarOps:
         return str(info.get("status") or "Unknown")
 
     def session_failure_detail(self, session_id: str) -> str | None:
-        info = self.session_info(session_id)
-        if not info:
-            return None
-        for key in ("statusMessage", "message", "reason", "statusDetails", "exitCode"):
-            val = info.get(key)
-            if val not in (None, ""):
-                return f"{key}={val}"
-        return None
+        return row_failure_detail(self.session_info(session_id) or {})
 
     def session_logs(self, session_id: str) -> str:
         logs = self._fresh_session().logs(session_id)
@@ -412,6 +405,15 @@ class CanfarOps:
             return bool(result.get(session_id))
         except Exception:  # noqa: BLE001 — missing auth or unknown session
             return False
+
+
+def row_failure_detail(row: dict[str, Any]) -> str | None:
+    """Why Skaha says a session ended (``key=value``), from a listing or info row."""
+    for key in ("statusMessage", "message", "reason", "statusDetails", "exitCode"):
+        val = row.get(key)
+        if val not in (None, ""):
+            return f"{key}={val}"
+    return None
 
 
 _DEFAULT_REGISTRY_HOST = "images.canfar.net"

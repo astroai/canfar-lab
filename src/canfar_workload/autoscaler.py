@@ -43,7 +43,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from canfar_workload.canfar_ops import CanfarOps, LaunchError
+from canfar_workload.canfar_ops import CanfarOps, LaunchError, row_failure_detail
 from canfar_workload.cluster_config import ClusterConfig, expand_image
 from canfar_workload.pools import LaunchShape, NodePool, pool_resource_name, ray_memory_split
 from canfar_workload.ray_cluster import parse_worker_ip_from_logs
@@ -338,7 +338,7 @@ class PoolScaler:
             if status == "Terminating":
                 continue
             if status in FAILED_STATUSES and sid not in self._deleted:
-                detail = _row_failure_detail(row)
+                detail = row_failure_detail(row)
                 if not detail and lookups < 2:
                     lookups += 1
                     detail = self._failure_from_logs(sid)
@@ -710,14 +710,6 @@ class PoolScaler:
 
 def _num(value: float) -> str:
     return str(int(value)) if float(value).is_integer() else str(value)
-
-
-def _row_failure_detail(row: dict[str, Any]) -> str | None:
-    for key in ("statusMessage", "message", "reason", "statusDetails", "exitCode"):
-        val = row.get(key)
-        if val not in (None, ""):
-            return f"{key}={val}"
-    return None
 
 
 def _load_config_from(

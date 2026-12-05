@@ -260,7 +260,9 @@ def _probe_manager_url(connect_url: str) -> bool:
 
 def read_persisted_connect_url() -> str | None:
     """Newest ``connect-url`` file under ~/.canfar/lab/ray/clusters/*/."""
-    clusters = Path.home() / ".canfar" / "lab" / "ray" / "clusters"
+    from canfar_workload.cluster_config import ray_home
+
+    clusters = ray_home() / "clusters"
     if not clusters.is_dir():
         return None
     candidates: list[tuple[float, str]] = []
@@ -298,7 +300,9 @@ def clear_persisted_connect_urls() -> int:
 
     Called on cluster teardown so resolution never points at a dead manager.
     """
-    clusters = Path.home() / ".canfar" / "lab" / "ray" / "clusters"
+    from canfar_workload.cluster_config import ray_home
+
+    clusters = ray_home() / "clusters"
     if not clusters.is_dir():
         return 0
     removed = 0
