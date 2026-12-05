@@ -185,9 +185,14 @@ class CanfarOps:
             first = next(iter(failed.values()))
             refused = all(_is_client_error(e) for e in failed.values())
             verb = "refused" if refused else "did not start"
+            texts = list(dict.fromkeys(_skaha_error_text(e) for e in failed.values()))
+            hint = launch_hint(
+                failed.values(), image=image, kind="headless", logged_in=has_credential
+            )
             raise LaunchError(
                 f"Skaha {verb} {len(failed)} of {replicas} '{name}' session(s): "
-                + "; ".join(dict.fromkeys(_skaha_error_text(e) for e in failed.values())),
+                + "; ".join(texts)
+                + (f". {hint}" if hint else ""),
                 launches=launches,
                 refused=refused,
                 unsure=[n for n, e in failed.items() if not _is_client_error(e)],
@@ -273,8 +278,10 @@ class CanfarOps:
             ids = []
         if create_error is not None and _is_client_error(create_error):
             # Skaha refused (session limit, image not allowed): say why, no probe.
+            hint = launch_hint([create_error], image=image, kind="contributed")
             raise RuntimeError(
                 f"Skaha refused the '{name}' session: {_skaha_error_text(create_error)}"
+                + (f". {hint}" if hint else "")
             ) from create_error
         if not ids:
             ids = self._resolve_ids_by_name(name=name, replicas=1)
@@ -451,6 +458,47 @@ def _http_errors(exc: BaseException) -> list[BaseException]:
     if isinstance(errors, dict) and errors:
         return list(errors.values())
     return [exc]
+
+
+def launch_hint(errors: Any, *, image: str, kind: str, logged_in: bool = False) -> str:
+    """What to do about a launch Skaha refused (4xx), or ``""``.
+
+    Skaha refuses a Harbor image that does not carry the label of the session
+    type (``headless``, ``contributed``) or that it cannot pull without a
+    registry credential; 401 is the CANFAR login itself.
+    """
+    statuses: set[int] = set()
+    texts: list[str] = []
+    for exc in errors:
+        for err in _http_errors(exc):
+            status = getattr(getattr(err, "response", None), "status_code", None)
+            if status is not None and 400 <= int(status) < 500:
+                statuses.add(int(status))
+                texts.append(_skaha_error_text(err).lower())
+    if not statuses:
+        return ""
+    text = " ".join(texts)
+    host = registry_host(image)
+    if statuses == {401}:
+        return "CANFAR did not accept your login: run `canfar login`, then retry."
+    if "illegal group reference" in text:
+        return "Skaha rejects '$' in session args and env; put the logic in a script on /arc."
+    if re.search(r"limit|quota|exceed|maximum|too many|insufficient", text):
+        return ""
+    login = (
+        f"run `canfar registry login {host}` again (your saved credential was refused)"
+        if logged_in
+        else f"run `canfar registry login {host}` (a Harbor CLI secret)"
+    )
+    if re.search(r"unauthori[sz]ed|denied|forbidden|credential|pull|private", text):
+        return (
+            f"Skaha could not pull {image}: {login}, or give the tag the Harbor "
+            f"`{kind}` label so it is public."
+        )
+    return (
+        f"If {image} is not labelled for {kind} sessions: in Harbor ({host}) add the "
+        f"`{kind}` label to that tag; if it is private, {login}."
+    )
 
 
 def _skaha_error_text(exc: BaseException, *, limit: int = 400) -> str:

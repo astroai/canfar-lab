@@ -337,3 +337,46 @@ def test_create_contributed_timeout_that_created_is_found(monkeypatch) -> None:
     sk.plan = [TIMEOUT_CREATED]
     launch = ops.create_contributed(name="raymgr", image="i/x:1")
     assert launch.session_id in sk.sessions
+
+
+@pytest.mark.parametrize(
+    ("status", "text", "has", "lacks"),
+    [
+        # Skaha refuses an image that is not labelled for the session type.
+        (400, "image not found or not labelled: astroai/ray-worker:26.12-ray3", "label", None),
+        (
+            403,
+            "unauthorized to pull images.canfar.net/astroai/ray-worker",
+            "canfar registry login images.canfar.net",
+            None,
+        ),
+        (401, "Unauthorized", "canfar login", "Harbor"),
+        (400, "Illegal group reference", "'$'", "Harbor"),
+        (400, "session limit exceeded: 3", None, "Harbor"),
+    ],
+)
+def test_refused_headless_launch_says_what_to_do(
+    status: int, text: str, has: str | None, lacks: str | None
+) -> None:
+    from canfar_workload.canfar_ops import LaunchError
+
+    sess = _cred_session(None)
+    sess.create.side_effect = _ReqErr({1: _HTTPErr(status, text)})
+    with pytest.raises(LaunchError) as info:
+        _ops_with(sess).create_headless(name="w", image="images.canfar.net/astroai/ray:1")
+    message = str(info.value)
+    assert f"HTTP {status}" in message  # Skaha's own text stays
+    if has:
+        assert has in message
+    if lacks:
+        assert lacks not in message
+    if "label" in text:
+        assert "`headless` label" in message
+        assert "canfar registry login images.canfar.net" in message
+
+
+def test_refused_contributed_launch_names_the_contributed_label() -> None:
+    sess = _cred_session(None)
+    sess.create.side_effect = _ReqErr({1: _HTTPErr(400, "image not labelled contributed")})
+    with pytest.raises(RuntimeError, match="`contributed` label"):
+        _ops_with(sess).create_contributed(name="raymgr", image="images.canfar.net/astroai/m:1")
