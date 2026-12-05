@@ -27,3 +27,11 @@ def test_run_and_run_capture() -> None:
         assert run_capture(["echo"]) == "hi"
         run(["echo"])
         assert mock_cmd.call_count == 2
+
+
+def test_child_output_goes_to_stderr(capfd) -> None:
+    """stdout carries only the command's own result (one JSON document under --json)."""
+    run_cmd(["sh", "-c", "echo added 1 package"])
+    out, err = capfd.readouterr()
+    assert out == ""
+    assert "added 1 package" in err

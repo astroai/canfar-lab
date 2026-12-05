@@ -1,9 +1,19 @@
 from __future__ import annotations
 
 import subprocess
+import sys
 from pathlib import Path
+from typing import Any
 
 from canfar_lab.errors import LabError
+
+
+def _has_fileno(stream: Any) -> bool:
+    try:
+        stream.fileno()
+    except (AttributeError, OSError, ValueError):
+        return False
+    return True
 
 
 def run_cmd(
@@ -23,6 +33,10 @@ def run_cmd(
     if quiet or capture:
         kwargs["stdout"] = subprocess.PIPE
         kwargs["stderr"] = subprocess.PIPE
+    else:
+        # Child progress (npm, pixi, git) is for the user, like our own
+        # messages: stdout stays for the command's result, e.g. --json.
+        kwargs["stdout"] = sys.stderr.fileno() if _has_fileno(sys.stderr) else None
     try:
         return subprocess.run(cmd, **kwargs)
     except FileNotFoundError as exc:
