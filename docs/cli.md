@@ -79,7 +79,9 @@ The script's folder (or `--cwd`) is uploaded as the job's working directory.
 head and only its tasks need workers). Tasks' own `num_cpus`, `memory` and
 pool resources are what make the autoscaler add workers. Progress (submitted,
 pending, running, finished) goes to stderr, the job's log to stdout; the exit
-status is the job's. Ctrl-C stops waiting, not the job.
+status is the job's. Ctrl-C and `--timeout` stop the wait, not the job: the
+status line then shows the job still running (exit 1), and `canfar lab jobs
+wait <id>` waits again.
 
 ### `canfar lab cluster`
 
@@ -90,7 +92,7 @@ One Ray cluster per user. Workloads share it through typed node pools.
 | `cluster start` | Write the cluster config (`~/.canfar/lab/ray/clusters/<name>/`), start the manager if needed and wait until it is ready. Ray adds `ray-as-*` workers per pool when jobs need them |
 | `cluster status` | Cluster, manager and dashboard URLs, Ray nodes (or why they are unknown), the manager's CANFAR login, and per pool: running/starting/pending (oldest Pending age), launches, failures, refusals, OOM kills, backoff and the last error with its age |
 | `cluster pools` | Pools, launch shapes and the Ray resource each pool advertises |
-| `cluster stop` | Delete the workers **and** the manager (the config stays) |
+| `cluster stop` | Delete the workers **and** the manager (the config stays). It deletes only the session running a `ray-manager` image and sessions named like autoscaler workers (`ray-as-<cluster>-<pool>-s<n>-<ms>…`); your other sessions are never touched |
 | `cluster dashboard` | Print the Ray Dashboard URL. `proxy` / `iframe` for notebooks |
 
 `start` options:
@@ -120,8 +122,13 @@ running manager (Ray autoscaler v1 and v2 both re-read the config every
 update); `start` lists each change it applied, or says there were none.
 Changing the manager itself (mode, image, size, autoscaler version, GCS
 timeout) replaces it and names the setting, but never while jobs are RUNNING
-or PENDING unless `--force`. If the manager session fails to start, `start`
-stops waiting and shows Skaha's reason.
+or PENDING unless `--force`; if Skaha does not delete the old manager, `start`
+changes nothing and says so. If the manager session fails to start, `start`
+stops waiting and shows Skaha's reason. `--timeout` (default 1800 s) bounds
+the whole wait. Another session's `start` or `stop` holds
+`~/.canfar/lab/ray/control.lock`; a second one waits up to 120 s
+(`CANFAR_LAB_CLUSTER_LOCK_TIMEOUT`), then stops with the lock's path. A lock
+left by a session that died is taken over after 10 minutes.
 `--json` returns `cluster`, `mode`, `manager_url`, `jobs_address`,
 `dashboard_url`, `dashboard_hint`, `cluster_phase`, `joined_workers`,
 `autoscaling`, `pools`, and `created_manager`, `replaced_manager` (with
@@ -150,7 +157,7 @@ flexible first, retries, and a resumable ledger.
 
 | Command | What it does |
 |---------|----------------|
-| `fanout run MANIFEST` | Launch and supervise until every unit is done or failed (`--once` for one step, `--dry-run`, `--max-active`, `--ledger DIR`, `--poll S`) |
+| `fanout run MANIFEST` | Launch and supervise until every unit is done or failed (`--once` for one step, `--dry-run` (or `canfar lab --dry-run`), `--max-active`, `--ledger DIR`, `--poll S`) |
 | `fanout status MANIFEST` | Counts per state; failed units with Skaha's or the log's last error (`--json`) |
 | `fanout cancel MANIFEST` | Stop a fanout: delete its live sessions (tracked or not) and stop a running supervisor; units go back to queued |
 
@@ -180,6 +187,8 @@ not run twice.
 ### `canfar lab jobs`
 
 `list` / `status` / `logs` / `wait` / `cancel` / `submit`. Same Jobs API as `run`.
+The MCP server (`canfar-lab mcp serve`) has a tool for each (`job_wait`
+included) and for `cluster start/status/pools/stop`, with the same options.
 
 ```bash
 canfar lab jobs list
