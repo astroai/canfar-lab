@@ -342,3 +342,33 @@ def test_wait_timeout_reports_the_jobs_real_status(monkeypatch: pytest.MonkeyPat
     assert result.exit_code == 1
     assert "status: running" in result.output
     assert "r1 keeps running" in result.output
+
+
+def test_start_wait_timeout_is_seconds_not_polls(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Each poll asks Skaha (seconds each): `--timeout 60` must mean about 60 s."""
+    from canfar_workload import cli
+    from canfar_workload.cluster_config import ClusterConfig
+
+    now = [1000.0]
+
+    def slow_resolve(*_a: object, **_k: object) -> str:
+        now[0] += 5.0  # canfar ps + auth check on a busy Skaha
+        return ""
+
+    monkeypatch.setattr(cli.time, "monotonic", lambda: now[0])
+    monkeypatch.setattr(cli.time, "sleep", lambda s: now.__setitem__(0, now[0] + s))
+    monkeypatch.setattr("canfar_workload.dashboard.resolve_dashboard_url", slow_resolve)
+    monkeypatch.setattr(cli, "_manager_gone", lambda: False)
+    start = now[0]
+    with pytest.raises(RuntimeError, match="did not get an address within 60s"):
+        cli._cluster_start_wait(
+            address=None,
+            timeout=60,
+            config=ClusterConfig(),
+            created_manager=True,
+            replaced_manager=False,
+            existing_manager=False,
+            live_changes=[],
+            manager_changes=[],
+        )
+    assert now[0] - start <= 65, now[0] - start

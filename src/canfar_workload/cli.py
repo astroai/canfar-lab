@@ -987,23 +987,25 @@ def _cluster_start_wait(
     from .dashboard import persist_connect_url, resolve_dashboard_url
 
     found = address or ""
+    # *timeout* is wall-clock seconds for the whole wait: each poll below asks
+    # Skaha (seconds on a busy day), so counting polls would overrun it.
+    deadline = time.monotonic() + (timeout or 60)
     if not found:
         # A fresh manager is Pending until its image is pulled, and a headless
         # one has no address until it writes head.json. Poll for the caller's
         # whole timeout.
         poll_s = 5
-        max_polls = max(1, timeout // poll_s) if timeout else 12
         missing = 0
-        for _ in range(max_polls):
+        while True:
             found = resolve_dashboard_url() or ""
-            if found:
+            if found or time.monotonic() >= deadline:
                 break
             # A manager that failed (bad image, no resources) is not Running or
             # Pending any more: say why instead of polling until the timeout.
             missing = missing + 1 if _manager_gone() else 0
             if missing >= 4:
                 raise RuntimeError(_manager_failed_message())
-            time.sleep(poll_s)
+            time.sleep(max(0.0, min(poll_s, deadline - time.monotonic())))
     if not found:
         raise RuntimeError(
             f"The ray-manager did not get an address within {timeout}s. "
@@ -1016,7 +1018,9 @@ def _cluster_start_wait(
     client = _manager_client(base)
     if created_manager or replaced_manager:
         say(f"manager session is up at {base}; waiting for Ray to start")
-    if not client.wait_ready(timeout_seconds=min(timeout, 600)):
+    # What is left of the timeout, but at least a short look at a live manager.
+    ready_s = int(min(600, max(30, deadline - time.monotonic())))
+    if not client.wait_ready(timeout_seconds=ready_s):
         raise RuntimeError(
             f"The ray-manager at {base} did not become ready. "
             "Its session log (`canfar logs <id>`) says why."
