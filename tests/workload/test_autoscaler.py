@@ -556,3 +556,25 @@ def test_write_and_read_manager_autoscaling_env(tmp_path: Path, monkeypatch) -> 
     }
     write_manager_autoscaling_env(enabled=False)
     assert read_manager_autoscaling_env() is None
+
+
+def test_a_throttled_pool_logs_once_per_situation(autoscaler, home: Path) -> None:
+    """Ray asks again every update (~5 s); the event ring (60) must not fill with it."""
+    ops, clock = FakeOps(), Clock()
+    scaler = _scaler(autoscaler, _config(), ops, clock)
+    scaler.refresh()
+    scaler.launch("cpu-io", 1)
+    scaler.state.events.append({"kind": "launch_failed", "pool": "mem-xl"})
+    for _ in range(100):  # 1 Pending of max_pending 2: launches one more, then waits
+        clock.t += 5
+        scaler.refresh()
+        scaler.reconcile({"cpu-io": 4}, set())
+    kinds = [e["kind"] for e in scaler.state.events]
+    assert kinds.count("throttled") == 1, kinds[-5:]
+    assert "launch_failed" in kinds
+    for row in ops.sessions.values():
+        row["status"] = "Running"
+    scaler.refresh()
+    assert len(scaler.launch("cpu-io", 5)) == 2  # room again: no throttle
+    assert scaler.launch("cpu-io", 1) == []  # now at max_workers: a new situation
+    assert [e["kind"] for e in scaler.state.events].count("throttled") == 2

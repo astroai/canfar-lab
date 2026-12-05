@@ -213,6 +213,8 @@ class PoolScaler:
         self._last_written: tuple[float, str] = (0.0, "")
         # backoff_until already reported per pool (one event per backoff window).
         self._backoff_logged: dict[str, float] = {}
+        # (reason, workers, pending) already reported per throttled pool.
+        self._throttle_logged: dict[str, tuple[str, int, int]] = {}
         # First time each worker was seen Running with an IP.
         self._up_since: dict[str, float] = {}
         # Session name -> (pool, time) of creates Skaha may or may not have done.
@@ -524,8 +526,14 @@ class PoolScaler:
             room = min(pool.max_workers - len(mine) - unsure, pool.max_pending - pending)
             if room <= 0:
                 reason = "max_workers" if len(mine) >= pool.max_workers else "max_pending"
-                self.event(pool_name, "throttled", f"{count} wanted; at {reason}")
+                # Ray asks again every update: one event per situation, so the
+                # event ring keeps the launches and failures that matter.
+                situation = (reason, len(mine), pending)
+                if self._throttle_logged.get(pool_name) != situation:
+                    self._throttle_logged[pool_name] = situation
+                    self.event(pool_name, "throttled", f"{count} wanted; at {reason}")
                 return []
+            self._throttle_logged.pop(pool_name, None)
             count = min(count, room)
             shapes = pool.shapes()
             level = min(st.level, len(shapes) - 1)
