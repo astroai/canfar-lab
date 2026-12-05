@@ -334,3 +334,55 @@ def test_autoscaler_manager_env_converts_legacy(monkeypatch, tmp_path) -> None:
     result = runner.invoke(app, ["autoscaler", "manager-env", "--legacy-env", str(legacy)])
     assert result.exit_code == 0, result.output
     assert "RAY_CLUSTER_ID=default" in result.stdout
+
+
+def test_cluster_status_happy_path_output(monkeypatch, tmp_path) -> None:
+    import time as _time
+
+    from canfar_workload.cluster_config import ClusterConfig, save_cluster_config
+
+    monkeypatch.setenv("HOME", str(tmp_path))
+    save_cluster_config(ClusterConfig())
+    payload = {
+        "cluster": {"phase": "Idle"},
+        "ray_nodes_alive": 3,
+        "auth": {"authenticated": True},
+        "manager_url": "http://10.0.0.5:5000",
+        "dashboard_url": "http://10.0.0.5:8265",
+        "autoscaler": {
+            "pools": {
+                "cpu": {
+                    "shape": "flexible 2c/8G",
+                    "running": 2,
+                    "starting": 1,
+                    "pending": 1,
+                    "unconfirmed": 1,
+                    "pending_ages_s": [120],
+                    "max_workers": 8,
+                    "launched_total": 4,
+                    "last_error": "Skaha did not start 1 of 1: timed out",
+                    "last_error_at": _time.time() - 300,
+                }
+            }
+        },
+    }
+    monkeypatch.setattr("canfar_workload.cli._cluster_payload_from", lambda address: payload)
+    out = runner.invoke(app, ["cluster", "status"]).stdout
+    assert "cluster:      default (headless manager)" in out
+    assert "dashboard:    http://10.0.0.5:8265" in out and "CANFAR sessions" in out
+    assert "ray nodes:    3 alive" in out
+    assert "running 2  starting 1  pending 2 (oldest 2m, 1 unconfirmed)" in out
+    assert "last error (5m ago): Skaha did not start" in out
+    assert "phase" not in out  # Idle: the fixed-worker phase means nothing here
+
+
+def test_cluster_status_says_why_nodes_are_unknown(monkeypatch) -> None:
+    payload = {
+        "ray_nodes_alive": 0,
+        "ray_nodes_error": "The Ray cluster at http://127.0.0.1:8265 refused your Ray token",
+        "auth": {"authenticated": False, "message": "No CANFAR authentication configured."},
+    }
+    monkeypatch.setattr("canfar_workload.cli._cluster_payload_from", lambda address: payload)
+    out = runner.invoke(app, ["cluster", "status"]).stdout
+    assert "ray nodes:    unknown: The Ray cluster" in out and "0 alive" not in out
+    assert "canfar login: MISSING on the manager" in out

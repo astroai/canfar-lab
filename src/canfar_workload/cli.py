@@ -129,8 +129,8 @@ def _manager_base_url(address: str | None) -> str:
             from .manager_client import NoManagerError
 
             raise NoManagerError(
-                "No Ray manager address. Run `canfar lab cluster start` first, "
-                "or set CANFAR_RAY_JOBS_ADDRESS / pass --address."
+                "No running Ray cluster found (a manager that is still starting has no "
+                "address yet). Start one with `canfar lab cluster start`, or pass --address."
             )
     if resolved.endswith("/dashboard"):
         return resolved[: -len("/dashboard")]
@@ -147,8 +147,11 @@ def _manager_client(address: str | None) -> Any:
 
 
 def _cluster_payload_from(address: str | None) -> dict[str, Any]:
-    client = _manager_client(address)
-    return client.status()
+    base = _manager_base_url(address)
+    payload = _manager_client(base).status()
+    payload.setdefault("manager_url", base)
+    payload.setdefault("dashboard_url", _jobs_url_from_base(base))
+    return payload
 
 
 def _parse_env(items: list[str] | None) -> dict[str, str]:
@@ -1172,14 +1175,32 @@ def cluster_status_payload(address: str | None = None) -> dict[str, Any]:
     Adds the provider's ``autoscaler-status.json`` from /arc when the manager
     payload lacks it, so launch errors show even from an older manager.
     """
+    from .cluster_config import load_cluster_config
+
     payload = _cluster_payload_from(address)
-    if not payload.get("autoscaler"):
+    config = None
+    try:
+        config = load_cluster_config()
+    except ValueError:
+        config = None
+    if config is not None:
+        payload.setdefault("cluster_name", config.name)
+        payload.setdefault("mode", config.mode)
+    if not (payload.get("autoscaler") or {}).get("pools"):
         from .autoscaler import read_autoscaler_status
 
-        local = read_autoscaler_status()
+        local = read_autoscaler_status(config) if config is not None else None
         if local:
             payload["autoscaler"] = local
     return payload
+
+
+def _ago(ts: Any) -> str:
+    try:
+        seconds = max(0, int(time.time() - float(ts)))
+    except (TypeError, ValueError):
+        return ""
+    return f"{seconds}s" if seconds < 120 else f"{seconds // 60}m"
 
 
 def _print_autoscaler(auto: dict[str, Any]) -> None:
@@ -1188,14 +1209,25 @@ def _print_autoscaler(auto: dict[str, Any]) -> None:
         print(f"autoscaler:   {auto['list_error']}")
     for name, pool in pools.items():
         ages = pool.get("pending_ages_s") or []
-        oldest = f" oldest {max(ages) // 60}m" if ages else ""
+        unsure = int(pool.get("unconfirmed") or 0)
+        notes = [f"oldest {max(ages) // 60}m"] if ages else []
+        if unsure:
+            notes.append(f"{unsure} unconfirmed")
+        pending = int(pool.get("pending") or 0) + unsure
         print(
             f"  pool {name:<8} {pool.get('shape', ''):<18} running {pool.get('running', 0)}"
-            f"  starting {pool.get('starting', 0)}  pending {pool.get('pending', 0)}{oldest}"
-            f"  max {pool.get('max_workers', '?')}  launched {pool.get('launched_total', 0)}"
-            f"  failed {pool.get('failed_total', 0)}  refused {pool.get('launch_errors_total', 0)}"
-            f"  oom {pool.get('oom_kills', 0)}"
+            f"  starting {pool.get('starting', 0)}  pending {pending}"
+            + (f" ({', '.join(notes)})" if notes else "")
+            + f"  max {pool.get('max_workers', '?')}"
         )
+        counters = {
+            "launched": pool.get("launched_total", 0),
+            "failed": pool.get("failed_total", 0),
+            "refused": pool.get("launch_errors_total", 0),
+            "oom": pool.get("oom_kills", 0),
+        }
+        if any(counters.values()):
+            print("       " + "  ".join(f"{k} {v}" for k, v in counters.items()))
         if pool.get("backoff_s"):
             print(
                 f"       backing off {pool['backoff_s']}s after "
@@ -1203,7 +1235,8 @@ def _print_autoscaler(auto: dict[str, Any]) -> None:
                 f"{pool.get('failed_streak', 0)} failed worker(s)"
             )
         if pool.get("last_error"):
-            print(f"       last error: {pool['last_error']}")
+            when = _ago(pool.get("last_error_at"))
+            print(f"       last error{f' ({when} ago)' if when else ''}: {pool['last_error']}")
     for err in (auto.get("errors") or [])[-3:]:
         if err.get("pool") not in pools:
             print(f"  error: {err.get('error')}")
@@ -1227,14 +1260,31 @@ def cluster_cmd_status(
     if as_json:
         _print_json(payload)
         return
-    cluster = payload.get("cluster") or {}
-    print(f"phase:        {cluster.get('phase', 'Idle')}")
-    print(f"ray address:  {payload.get('ray_address')}")
-    print(f"ray nodes:    {payload.get('ray_nodes_alive')}")
+    name = payload.get("cluster_name") or payload.get("cluster_id") or "?"
+    mode = payload.get("mode")
+    print(f"cluster:      {name}" + (f" ({mode} manager)" if mode else ""))
+    if payload.get("manager_url"):
+        print(f"manager:      {payload['manager_url']}")
+    if payload.get("dashboard_url"):
+        print(f"dashboard:    {payload['dashboard_url']}")
+        print(f"              {dashboard_hint(str(payload['dashboard_url']))}")
+    if payload.get("ray_address"):
+        print(f"ray address:  {payload['ray_address']}")
+    if payload.get("ray_nodes_error"):
+        print(f"ray nodes:    unknown: {payload['ray_nodes_error']}")
+    else:
+        print(f"ray nodes:    {payload.get('ray_nodes_alive', '?')} alive (head included)")
     auth = payload.get("auth") or {}
-    print(f"auth:         {'ok' if auth.get('authenticated') else 'missing'}")
-    print(f"dashboard:    {payload.get('dashboard_path')}")
-    if payload.get("autoscaler"):
+    if auth.get("authenticated"):
+        print("canfar login: ok (the manager can start workers)")
+    else:
+        why = auth.get("message") or "run `canfar login`"
+        print(f"canfar login: MISSING on the manager, so it cannot start workers: {why}")
+    phase = (payload.get("cluster") or {}).get("phase")
+    if phase and phase != "Idle":
+        print(f"phase:        {phase}")
+    if (payload.get("autoscaler") or {}).get("pools"):
+        print("pools:")
         _print_autoscaler(payload["autoscaler"])
     for w in payload.get("workers") or []:
         print(
