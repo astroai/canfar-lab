@@ -260,3 +260,38 @@ def test_unwritable_scratch_bin_falls_back_off_home(
     bin_dir = user_bin_dir()
     assert bin_dir == tmp_path / "work" / ".runtime-test" / "bin"
     assert not str(bin_dir).startswith(str(home))
+
+
+def test_scratch_root_never_moves_the_users_own_local_bin(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """~/.local/bin holds the user's own scripts: they must not move onto scratch,
+    which is wiped when the session ends."""
+    home, scratch = _session(tmp_path, monkeypatch, scratch=True)
+    assert scratch is not None
+    drop = home / ".local" / "bin"
+    drop.mkdir(parents=True)
+    (drop / "reduce_night.sh").write_text("#!/bin/sh\n", encoding="utf-8")
+    managed = scratch / ".local" / "bin"
+    managed.mkdir(parents=True)
+    (managed / "notes").write_text("agent copy", encoding="utf-8")
+    (drop / "notes").write_text("mine", encoding="utf-8")
+    actions = align_home_bin_drops(home, scratch=scratch, root=ROOT_SCRATCH)
+    assert "kept:.local/bin" in actions
+    assert drop.is_dir() and not drop.is_symlink()
+    assert (drop / "reduce_night.sh").is_file()
+    assert (drop / "notes").read_text(encoding="utf-8") == "mine"
+
+
+def test_scratch_root_moves_agent_binaries_out_of_local_bin(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    home, scratch = _session(tmp_path, monkeypatch, scratch=True)
+    assert scratch is not None
+    drop = home / ".local" / "bin"
+    drop.mkdir(parents=True)
+    (drop / "claude").write_text("bin", encoding="utf-8")
+    actions = align_home_bin_drops(home, scratch=scratch, root=ROOT_SCRATCH)
+    assert "link:.local/bin" in actions
+    assert drop.is_symlink()
+    assert (scratch / ".local" / "bin" / "claude").is_file()
