@@ -242,7 +242,7 @@ def run_panel(
             )
         raise LabError(
             "OpenCode Go rejected headless (missing session). "
-            "astroai does not change your Settings provider/model.",
+            "canfar lab does not change your Settings provider/model.",
             hint=hint,
         ) from exc
     return {

@@ -175,7 +175,7 @@ def load_support() -> SupportCatalog:
         if "panel_default" in entry or "panel_models" in entry:
             raise LabError(
                 f"Router {entry.get('id')} uses removed panel_default/panel_models "
-                "(support schema v2: astroai does not preset models).",
+                "(support schema v2: canfar lab does not preset models).",
                 hint="Remove panel_default/panel_models/panel_roles from support.yaml",
             )
         routers.append(
@@ -205,7 +205,7 @@ def load_support() -> SupportCatalog:
     if "panel_roles" in raw:
         raise LabError(
             "support.yaml uses removed panel_roles (support schema v2).",
-            hint="Delete panel_roles: astroai does not preset per-role models",
+            hint="Delete panel_roles: canfar lab does not preset per-role models",
         )
     agents = raw.get("agents") or {}
     recommended = tuple(str(a) for a in (agents.get("recommended") or []))

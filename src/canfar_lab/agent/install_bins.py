@@ -274,7 +274,7 @@ def refuse_if_home_owned(name: str, *, home: Path | None = None) -> None:
     where = info.get("home_path") or info.get("path") or f"~/.local/bin/{binary}"
     raise LabError(
         f"{name} is already installed under your home ({where}). "
-        "astroai manages CLIs on $SCRATCH ($CANFAR_LAB_BIN_DIR), not /arc/home.",
+        "canfar lab manages CLIs on $SCRATCH ($CANFAR_LAB_BIN_DIR), not /arc/home.",
         hint=f"canfar lab agent remove {name} --clean-home   # then: agent install {name}",
     )
 
