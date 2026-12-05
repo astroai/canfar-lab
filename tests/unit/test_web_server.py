@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import http.client
 import json
+import os
 import threading
 from collections.abc import Iterator
 from pathlib import Path
@@ -458,3 +459,83 @@ def test_unreadable_project_does_not_break_state(
     monkeypatch.setattr(snapshots, "repo_summary", _denied)
     status, body, _ = _req(lab, "GET", "/api/state")
     assert status == 200 and body["code"]["repos"] == []
+
+
+def _raw_exchange(srv: server_mod.LabServer, *requests: bytes) -> bytes:
+    """Send requests on one keep-alive connection; return everything read back."""
+    import socket
+    import time
+
+    conn = socket.create_connection(("127.0.0.1", srv.server_address[1]), timeout=2)
+    out = b""
+    try:
+        for request in requests:
+            conn.sendall(request)
+            time.sleep(0.2)
+        while True:
+            try:
+                chunk = conn.recv(65536)
+            except TimeoutError:
+                break
+            if not chunk:
+                break
+            out += chunk
+    finally:
+        conn.close()
+    return out
+
+
+def test_refused_write_does_not_leave_its_body_on_the_connection(
+    lab: server_mod.LabServer, tmp_path: Path
+) -> None:
+    """A 403 before the body is read must not parse the body as the next request.
+
+    The leftover bytes broke the client's next request on a keep-alive
+    connection and were written to the log (for /api/keys, the key itself).
+    """
+    log = tmp_path / "web.log"
+    fd = os.open(log, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
+    lab.runner.log_fd = fd
+    secret = b'{"value": "sk-not-a-real-key"}'
+    refused = (
+        b"POST /api/keys/OPENAI_API_KEY HTTP/1.1\r\nHost: x\r\n"
+        + f"Authorization: Bearer {TOKEN}\r\n".encode()
+        + b"Content-Type: application/json\r\n"
+        + f"Content-Length: {len(secret)}\r\n\r\n".encode()
+        + secret
+    )
+    follow = b"GET /api/health HTTP/1.1\r\nHost: x\r\n\r\n"
+    try:
+        out = _raw_exchange(lab, refused, follow)
+    finally:
+        os.close(fd)
+    statuses = [line for line in out.split(b"\r\n") if line.startswith(b"HTTP/1.1 ")]
+    assert statuses[0].startswith(b"HTTP/1.1 403")
+    assert not any(s.startswith(b"HTTP/1.1 400") for s in statuses), statuses
+    assert b"sk-not-a-real-key" not in log.read_bytes()
+
+
+def test_oversized_body_is_not_parsed_as_requests(lab: server_mod.LabServer) -> None:
+    big = b"{" + b" " * (server_mod.MAX_BODY + 10) + b"}"
+    request = (
+        b"POST /api/session/tabs HTTP/1.1\r\nHost: x\r\n"
+        + f"Authorization: Bearer {TOKEN}\r\nX-Canfar-Lab: 1\r\n".encode()
+        + f"Content-Length: {len(big)}\r\n\r\n".encode()
+        + big
+    )
+    out = _raw_exchange(lab, request)
+    statuses = [line for line in out.split(b"\r\n") if line.startswith(b"HTTP/1.1 ")]
+    assert len(statuses) == 1 and statuses[0].startswith(b"HTTP/1.1 400"), statuses
+
+
+def test_head_on_events_sends_no_body(lab: server_mod.LabServer) -> None:
+    job = lab.runner.start("x", "x", lambda _job: {"ok": True})
+    lab.runner.wait(job, 5)
+    request = (
+        f"HEAD /api/jobs/{job.id}/events HTTP/1.1\r\nHost: x\r\n"
+        f"Authorization: Bearer {TOKEN}\r\n\r\n"
+    ).encode()
+    out = _raw_exchange(lab, request)
+    head, _, body = out.partition(b"\r\n\r\n")
+    assert head.startswith(b"HTTP/1.1 200")
+    assert body == b""
