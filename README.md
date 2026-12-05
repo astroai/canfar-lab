@@ -89,7 +89,8 @@ Data movement is not this CLI. Use **`canfar data`** and `vcp` / `vls`.
 ```bash
 ./scripts/ci.sh
 pixi run test
-CI_RAY=1 ./scripts/ci.sh   # also the Ray tests, in a uv venv with ray[default]==2.60.1
+CI_RAY=1 ./scripts/ci.sh   # also the Ray tests, in a uv venv with ray[default] at the version
+                           # the ray-manager/ray-worker images pin (scripts/ci-ray.sh)
 ```
 
 [MIT](LICENSE). `canfar` keeps its own license.

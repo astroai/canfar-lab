@@ -286,6 +286,7 @@ CLI:
 | `cluster_start` / `cluster_status` / `cluster_stop` / `dashboard_url` | the autoscaling Ray cluster |
 | `job_submit` / `job_run` | start a command or script, waiting or not |
 | `job_status` / `job_logs` / `job_cancel` / `job_list` | per-run lifecycle |
+| `job_wait` | wait for a job to finish, like `canfar lab jobs wait` |
 | `session_resources` | this session's CPU / RAM / GPU / scratch / home headroom |
 | `jobs_report` | a markdown report over every job, ready to paste into a reply |
 
