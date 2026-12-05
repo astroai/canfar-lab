@@ -827,6 +827,13 @@ def _cluster_start_locked(
 
         save_cluster_config(config)
         if not existing_manager:
+            from .dashboard import forget_head_record
+
+            # The last manager's head.json would point clients at a dead pod
+            # IP until the new manager writes its own.
+            forget_head_record(config.name)
+            if previous is not None and previous.name != config.name:
+                forget_head_record(previous.name)
             _launch_manager(ops, config)
             created_manager = True
     else:
@@ -853,31 +860,33 @@ def _cluster_start_wait(
     """Wait for the manager to answer and build the result (no lock held)."""
     from .dashboard import persist_connect_url, resolve_dashboard_url
 
-    if address:
-        base = address.rstrip("/")
-    else:
-        # A fresh manager is often Pending without a connect URL until the
-        # image pull finishes. Poll for the caller's whole timeout.
+    found = address or ""
+    if not found:
+        # A fresh manager is Pending until its image is pulled, and a headless
+        # one has no address until it writes head.json. Poll for the caller's
+        # whole timeout.
         poll_s = 5
         max_polls = max(1, timeout // poll_s) if timeout else 12
-        base = ""
         for _ in range(max_polls):
-            jobs = resolve_dashboard_url()
-            base = (
-                jobs[: -len("/dashboard")] if jobs and jobs.endswith("/dashboard") else jobs or ""
-            )
-            if base:
+            found = resolve_dashboard_url() or ""
+            if found:
                 break
             time.sleep(poll_s)
-    if not base:
+    if not found:
         raise RuntimeError(
-            "No ray-manager found. Run `canfar lab cluster start` "
-            "or start one from the AstroAI hub (Start batch compute)."
+            f"The ray-manager did not get an address within {timeout}s. "
+            "`canfar ps` shows whether the raymgr session is still Pending; "
+            "`canfar logs <id>` shows why it is not starting."
         )
-
+    # Contributed: https://<skaha>/session/contrib/<id> (+ /dashboard for Jobs).
+    # Headless: http://<head pod IP>:5000 (manager) and :8265 (Jobs/Dashboard).
+    base = _manager_base_url(found)
     client = _manager_client(base)
     if not client.wait_ready(timeout_seconds=min(timeout, 600)):
-        raise RuntimeError(f"Manager not ready at {base} (check auth / preflight).")
+        raise RuntimeError(
+            f"The ray-manager at {base} did not become ready. "
+            "Its session log (`canfar logs <id>`) says why."
+        )
 
     if base.startswith("https://"):
         manager_name = base.rstrip("/").rsplit("/", 1)[-1]
@@ -888,9 +897,10 @@ def _cluster_start_wait(
     result: dict[str, Any] = {
         "cluster": config.name,
         "mode": config.mode,
-        "manager_url": _manager_base_url(jobs_url),
+        "manager_url": base,
         "jobs_address": jobs_url,
         "dashboard_url": jobs_url,
+        "dashboard_hint": dashboard_hint(jobs_url),
         "cluster_phase": (status.get("cluster") or {}).get("phase"),
         "joined_workers": status.get("joined_workers", 0),
         "autoscaling": True,
@@ -913,6 +923,16 @@ def _cluster_start_wait(
         result["reused_manager"] = True
         result["pools_updated_live"] = pools_updated_live
     return result
+
+
+def dashboard_hint(url: str) -> str:
+    """Where a person can open the dashboard at *url*."""
+    if url.startswith("http://") and not url.startswith(("http://127.", "http://localhost")):
+        return (
+            "head pod address: open it from one of your CANFAR sessions "
+            "(token: ~/.ray/auth_token), or through AstroAI Studio"
+        )
+    return "open in a browser (log in with the token in ~/.ray/auth_token)"
 
 
 def _jobs_url_from_base(base: str) -> str:
@@ -967,8 +987,8 @@ def cluster_cmd_start(
         str | None,
         typer.Option(
             "--mode",
-            help="contributed (web UI, uses an interactive slot) or headless "
-            "(no slot; reach it from your sessions by pod IP).",
+            help="headless (default: no interactive-session slot; your sessions "
+            "reach it by pod IP) or contributed (a Skaha URL and web UI, uses a slot).",
         ),
     ] = None,
     force: Annotated[
@@ -1018,7 +1038,7 @@ def cluster_cmd_start(
     Examples:
       canfar lab cluster start
       canfar lab cluster start --pool cpu-io:image=ray-worker-improc,max=16 --pool mem-xl
-      canfar lab cluster start --pools-file pools.yaml --mode headless
+      canfar lab cluster start --pools-file pools.yaml --mode contributed
     """
     import httpx
 
@@ -1048,10 +1068,11 @@ def cluster_cmd_start(
     if as_json:
         _print_json(result)
     else:
-        print(f"cluster:     {result['cluster']} ({result['mode']})")
+        print(f"cluster:     {result['cluster']} ({result['mode']} manager)")
         print(f"manager:     {result['manager_url']}")
-        print(f"jobs/dash:   {result['jobs_address']}")
-        print(f"phase:       {result['cluster_phase']}  joined: {result['joined_workers']}")
+        print(f"jobs:        {result['jobs_address']}")
+        print(f"dashboard:   {result['dashboard_url']}")
+        print(f"             {result['dashboard_hint']}")
         for pool_name, pool in result["pools"].items():
             print(
                 f"pool {pool_name:<8} {pool['shape']:<18} "
@@ -1244,6 +1265,9 @@ def _cluster_stop_locked(*, address: str | None) -> dict[str, Any]:
             detail = ops.session_failure_detail(str(manager["id"]))
     destroyed_autoscaler = destroy_autoscaler_workers(ops)
     cleared = clear_persisted_connect_urls()
+    from .dashboard import forget_head_record
+
+    forget_head_record()
     return {
         "stopped_cluster": stopped_cluster,
         "manager_found": bool(manager),

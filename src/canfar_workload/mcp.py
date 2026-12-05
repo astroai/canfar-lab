@@ -347,8 +347,11 @@ TOOLS: list[dict[str, Any]] = [
                 "name": {"type": "string", "description": "Cluster name (one per user)."},
                 "mode": {
                     "type": "string",
-                    "enum": ["contributed", "headless"],
-                    "description": "headless saves an interactive slot (no web UI).",
+                    "enum": ["headless", "contributed"],
+                    "description": (
+                        "headless (default): no interactive slot, reached by pod IP. "
+                        "contributed: a Skaha URL and web UI."
+                    ),
                 },
                 "autoscaler_version": {"type": "integer", "enum": [1, 2]},
                 "force": {

@@ -10,9 +10,16 @@ One Ray cluster per user. Its files live in one directory::
     ~/.canfar/lab/ray/clusters/<name>/head.json      head IP + ports (manager)
 
 ``cluster start`` writes ``cluster.json`` and the YAML; the manager reads them
-at boot (Skaha passes no ``-e`` env to contributed sessions). Ray autoscaler v1
-re-reads the YAML every update and the provider re-reads ``cluster.json``, so
-pool changes on a running cluster apply without restarting the manager.
+at boot (Skaha passes no ``-e`` env to contributed sessions). Both Ray
+autoscalers (v1 and v2) re-read the YAML on every update and the provider
+re-reads ``cluster.json``, so pool changes on a running cluster apply without
+restarting the manager. Manager settings (:meth:`ClusterConfig.shape_key`)
+need a new manager.
+
+The manager runs as a headless session by default (no interactive-session
+slot); clients reach it on the head pod IP from ``head.json`` (see
+:func:`canfar_workload.dashboard.read_head_record`). ``mode="contributed"``
+gives it a Skaha URL and web UI instead.
 
 This replaces the single ``~/.config/canfar/lab/ray-manager.env``; the manager
 still sources that file when no cluster config exists (older CLIs).
@@ -34,7 +41,7 @@ from canfar_workload.pools import NodePool, default_pools
 # so a hyphenated cluster ("c1-big") would share a prefix with another ("c1").
 _CLUSTER_NAME_RE = re.compile(r"^[a-z][a-z0-9]{0,19}$")
 DEFAULT_CLUSTER_NAME = "default"
-MANAGER_MODES = ("contributed", "headless")
+MANAGER_MODES = ("headless", "contributed")
 _HEAD_TYPE = "ray.head.default"
 
 
@@ -70,7 +77,8 @@ class ClusterConfig:
     """Everything that defines a user's Ray cluster."""
 
     name: str = DEFAULT_CLUSTER_NAME
-    mode: str = "contributed"
+    # headless: no interactive slot, reached by pod IP; contributed: Skaha URL + UI.
+    mode: str = "headless"
     manager_image: str = ""
     manager_cores: int = 2
     manager_ram_gb: int = 8

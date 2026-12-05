@@ -46,11 +46,21 @@ _ADDRESS_ENV = ("CANFAR_RAY_JOBS_ADDRESS", "ASTROAI_RAY_JOBS_ADDRESS", "RAY_DASH
 
 
 def _live_manager() -> tuple[str | None, bool, str | None]:
-    """(jobs address, manager session visible, manager session id) from CANFAR."""
-    from canfar_workload.dashboard import _live_manager_connect, jobs_url_from_connect
+    """(jobs address, manager session visible, manager session id) from CANFAR.
+
+    A contributed manager has a connect URL; a headless one is reached on the
+    pod IP its ``head.json`` records.
+    """
+    from canfar_workload.dashboard import (
+        _live_manager_connect,
+        headless_jobs_url,
+        jobs_url_from_connect,
+    )
 
     connect, visible, manager_id = _live_manager_connect()
-    return (jobs_url_from_connect(connect) if connect else None), visible, manager_id
+    if connect:
+        return jobs_url_from_connect(connect), visible, manager_id
+    return (headless_jobs_url(manager_id) if visible else None), visible, manager_id
 
 
 def _forget_stale_address() -> None:

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import sys
 import types
 from pathlib import Path
@@ -731,8 +732,8 @@ class TestClusterStart:
         home, ops, _ = env
         result = cluster_start_payload(pools=["cpu-io:max=6", "mem-xl"])
         assert result["created_manager"] is True
-        # Flexible manager by default: a fixed request can Pend for hours.
-        assert ops.created[0]["name"] == "raymgr" and ops.created[0]["cores"] is None
+        # Flexible headless manager by default: a fixed request can Pend for hours.
+        assert ops.headless[0]["name"] == "raymgr" and ops.headless[0]["cores"] is None
         config = load_cluster_config()
         assert config is not None and set(config.pools) == {"cpu-io", "mem-xl"}
         assert config.pools["cpu-io"].max_workers == 6
@@ -770,13 +771,12 @@ class TestClusterStart:
         _StartOps.manager = {"id": "mgr-1", "name": "raymgr", "status": "Running"}
         jobs.append("run-1")
         with pytest.raises(RuntimeError, match="1 active job"):
-            cluster_start_payload(mode="headless")
+            cluster_start_payload(mode="contributed")
         assert ops.destroyed == []
-        result = cluster_start_payload(mode="headless", force=True)
+        result = cluster_start_payload(mode="contributed", force=True)
         assert result["replaced_manager"] is True
         assert "mgr-1" in ops.destroyed and "as-1" in ops.destroyed
-        assert ops.headless[0]["cmd"] == "/skaha/startup.sh"
-        assert ops.headless[0]["env"]["RAY_MANAGER_MODE"] == "headless"
+        assert ops.created[-1]["name"] == "raymgr"
 
     def test_unknown_manager_is_replaced_only_when_idle(self, env) -> None:
         from canfar_workload.cli import cluster_start_payload
@@ -978,3 +978,119 @@ def test_cluster_start_waits_for_the_manager_outside_the_control_lock(
     result = cluster_start_payload()
     assert result["created_manager"] is True
     assert seen == [False]
+
+
+class TestHeadlessManager:
+    """A headless manager is the default; clients reach it on the head pod IP."""
+
+    @pytest.fixture()
+    def env(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+        monkeypatch.setenv("HOME", str(tmp_path))
+        for var in ("CANFAR_RAY_JOBS_ADDRESS", "ASTROAI_RAY_JOBS_ADDRESS", "RAY_DASHBOARD_URL"):
+            monkeypatch.delenv(var, raising=False)
+        ops = _StartOps()
+        _StartOps.manager = None
+        monkeypatch.setattr("canfar_workload.canfar_ops.CanfarOps", lambda: ops)
+        monkeypatch.setattr(
+            "canfar_workload.dashboard.resolve_dashboard_url", lambda: "http://10.0.0.5:8265"
+        )
+        persisted: list[str] = []
+        monkeypatch.setattr(
+            "canfar_workload.dashboard.persist_connect_url",
+            lambda _name, url: persisted.append(url),
+        )
+        monkeypatch.setattr("canfar_workload.dashboard.clear_persisted_connect_urls", lambda: 0)
+        bases: list[str] = []
+
+        def client(base: str) -> _FakeManagerClient:
+            bases.append(base)
+            return _FakeManagerClient()
+
+        monkeypatch.setattr("canfar_workload.cli._manager_client", client)
+        monkeypatch.setattr("canfar_workload.cli._running_jobs", lambda address: [])
+        return tmp_path, ops, bases, persisted
+
+    def test_start_launches_a_headless_manager_by_default(self, env) -> None:
+        from canfar_workload.cli import cluster_start_payload
+        from canfar_workload.cluster_config import load_cluster_config
+
+        _home, ops, _bases, _ = env
+        result = cluster_start_payload()
+        assert ops.created == []  # no contributed (interactive) session
+        (launch,) = ops.headless
+        assert launch["name"] == "raymgr" and launch["cmd"] == "/skaha/startup.sh"
+        assert launch["env"]["RAY_MANAGER_MODE"] == "headless"
+        assert launch["cores"] is None and launch["ram"] is None  # flexible
+        assert load_cluster_config().mode == "headless"
+        assert result["mode"] == "headless"
+
+    def test_contributed_stays_opt_in(self, env) -> None:
+        from canfar_workload.cli import cluster_start_payload
+
+        _home, ops, _bases, _ = env
+        cluster_start_payload(mode="contributed")
+        assert ops.headless == [] and ops.created[0]["name"] == "raymgr"
+
+    def test_headless_endpoints_are_the_pod_ip_ports(self, env) -> None:
+        from canfar_workload.cli import cluster_start_payload
+
+        _home, _ops, bases, persisted = env
+        result = cluster_start_payload()
+        assert result["jobs_address"] == "http://10.0.0.5:8265"
+        assert result["dashboard_url"] == "http://10.0.0.5:8265"
+        assert result["manager_url"] == "http://10.0.0.5:5000"
+        assert set(bases) == {"http://10.0.0.5:5000"}
+        assert persisted == []  # pod IPs are not connect URLs
+        assert "CANFAR session" in result["dashboard_hint"]
+
+    def test_a_new_manager_never_uses_the_last_ones_head_record(self, env) -> None:
+        """head.json of a stopped manager must not point the new one at a dead IP."""
+        from canfar_workload.cli import cluster_start_payload
+        from canfar_workload.cluster_config import cluster_dir
+
+        home, _ops, _bases, _ = env
+        head = cluster_dir("default") / "head.json"
+        head.parent.mkdir(parents=True)
+        head.write_text('{"ip": "10.9.9.9", "mode": "headless", "session_id": ""}')
+        cluster_start_payload()
+        assert not head.exists()
+
+    def test_stop_forgets_the_head_record(self, env, monkeypatch: pytest.MonkeyPatch) -> None:
+        from canfar_workload.cli import cluster_stop_payload
+        from canfar_workload.cluster_config import cluster_dir
+
+        _home, ops, _bases, _ = env
+        ops.session_failure_detail = lambda sid: None
+        _StartOps.manager = {"id": "mgr-1", "name": "raymgr", "status": "Running"}
+        head = cluster_dir("default") / "head.json"
+        head.parent.mkdir(parents=True)
+        head.write_text('{"ip": "10.0.0.5", "mode": "headless", "session_id": "mgr-1"}')
+        result = cluster_stop_payload()
+        assert result["destroyed_manager"] is True
+        assert not head.exists()
+
+
+def test_head_record_contract(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The fields the manager writes and Studio's dashboard route reads."""
+    from canfar_workload.cluster_config import cluster_dir
+    from canfar_workload.dashboard import headless_jobs_url, read_head_record
+
+    monkeypatch.setenv("HOME", str(tmp_path))
+    (tmp_path / ".canfar/lab/ray").mkdir(parents=True)
+    (tmp_path / ".canfar/lab/ray/active").write_text("default\n")
+    head = cluster_dir("default") / "head.json"
+    head.parent.mkdir(parents=True)
+    record = {
+        "session_id": "abc123",
+        "ip": "10.0.0.5",
+        "port": 6379,
+        "dashboard_port": 8265,
+        "manager_port": 5000,
+        "mode": "headless",
+        "started": 1764710000,
+    }
+    head.write_text(json.dumps(record))
+    assert read_head_record() == record
+    assert headless_jobs_url("abc123") == "http://10.0.0.5:8265"
+    assert headless_jobs_url("other") is None  # a stale record of another manager
+
