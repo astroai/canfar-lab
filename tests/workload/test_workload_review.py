@@ -82,6 +82,55 @@ def test_legacy_write_config_loads_in_the_provider(
     assert set(scaler.config.pools) == {"cpu"}
 
 
+class _StuckManagerOps:
+    """Skaha that will not delete the running manager (a 5xx, a hiccup)."""
+
+    def __init__(self) -> None:
+        self.created: list[dict] = []
+        self.destroyed: list[str] = []
+
+    def find_manager(self):
+        return {"id": "old", "name": "raymgr", "status": "Running"}
+
+    def destroy(self, session_id: str) -> bool:
+        self.destroyed.append(session_id)
+        return session_id != "old"
+
+    def session_status(self, session_id: str) -> str:
+        return "Running"
+
+    def list_headless_sessions(self, **kwargs):
+        return []
+
+    def create_headless(self, **kwargs):
+        self.created.append(kwargs)
+        return []
+
+    def create_contributed(self, **kwargs):
+        self.created.append(kwargs)
+
+
+def test_start_launches_no_second_manager_when_the_old_one_survives(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Two managers would run two autoscalers over the same ray-as-* workers."""
+    from canfar_workload.cli import cluster_start_payload
+    from canfar_workload.cluster_config import load_cluster_config
+
+    monkeypatch.setenv("HOME", str(tmp_path))
+    ops = _StuckManagerOps()
+    monkeypatch.setattr("canfar_workload.canfar_ops.CanfarOps", lambda: ops)
+    monkeypatch.setattr("canfar_workload.cli._running_jobs", lambda address: [])
+    # If it did go on, the wait for the new manager must not hang the test.
+    monkeypatch.setattr(
+        "canfar_workload.cli._cluster_start_wait", lambda **kw: {"created_manager": True}
+    )
+    with pytest.raises(RuntimeError, match="old"):
+        cluster_start_payload()  # no cluster.json yet: the old manager must go
+    assert ops.created == []
+    assert load_cluster_config() is None  # nothing changed
+
+
 def test_find_manager_needs_the_manager_image() -> None:
     """A session that only shares a manager name is someone else's work."""
     from canfar_workload.canfar_ops import CanfarOps

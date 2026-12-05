@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import shlex
@@ -892,7 +893,7 @@ def _cluster_start_locked(
             # Manager first: while its autoscaler runs it replaces deleted workers.
             mid = str((manager or {}).get("id") or "").strip()
             if mid:
-                ops.destroy(mid)
+                _destroy_manager_or_raise(ops, mid, why)
             destroy_autoscaler_workers(ops, cluster_name=old_name)
             clear_persisted_connect_urls()
             replaced_manager = True
@@ -919,6 +920,26 @@ def _cluster_start_locked(
         "live_changes": live_changes if existing_manager else [],
         "manager_changes": manager_changes if replaced_manager else [],
     }
+
+
+def _destroy_manager_or_raise(ops: Any, session_id: str, why: str) -> None:
+    """Delete the manager being replaced; raise if it is still there.
+
+    A second manager next to the first would run a second autoscaler over the
+    same ``ray-as-*`` workers, so nothing else changes until this one is gone.
+    """
+    if ops.destroy(session_id):
+        return
+    status = "Unknown"
+    with contextlib.suppress(Exception):
+        status = ops.session_status(session_id)
+    if status not in {"Running", "Pending"}:
+        return  # already gone (or going)
+    raise RuntimeError(
+        f"This change needs a new ray-manager ({why}), but Skaha did not delete the "
+        f"running one ({session_id}, {status}). Nothing was changed. Delete it with "
+        f"`canfar delete {session_id}`, then run `canfar lab cluster start` again."
+    )
 
 
 def _cluster_start_wait(
