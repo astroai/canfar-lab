@@ -787,3 +787,37 @@ def test_refs_save_keeps_an_untracked_file_with_a_latin1_name(scratch: Path) -> 
     shutil.rmtree(repo)
     snapshots.restore("r")
     assert (repo / name).read_bytes() == b"x"
+
+
+def _wal_state(scratch: Path) -> tuple[Path, Path]:
+    state = _dsh_state(scratch)
+    (state / "sessions.sqlite").write_text("db", encoding="utf-8")
+    wal = state / "sessions.sqlite-wal"
+    wal.write_text("wal", encoding="utf-8")
+    return state, wal
+
+
+def test_a_wal_that_goes_away_while_saving_does_not_fail_the_save(
+    scratch: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """SQLite drops its -wal when Chat closes the db, e.g. at the shutdown save."""
+    (scratch / "src" / "f.txt").write_text("x", encoding="utf-8")
+    _state, wal = _wal_state(scratch)
+    real = snapshots._dsh_members
+
+    def _members(st: Path | None) -> list[str]:
+        out = real(st)
+        wal.unlink(missing_ok=True)  # gone right after it was listed
+        return out
+
+    monkeypatch.setattr(snapshots, "_dsh_members", _members)
+    out = snapshots.save("w")
+    assert out["dsh"]["conversations"] == 1
+
+
+def test_a_member_missing_when_tar_runs_is_skipped(scratch: Path) -> None:
+    state, wal = _wal_state(scratch)
+    wal.unlink()
+    dest = scratch / "dsh.tar.zst"
+    snapshots._pack(state, dest, (), None, ("sessions", "sessions.sqlite-wal"), optional=True)
+    assert dest.is_file()

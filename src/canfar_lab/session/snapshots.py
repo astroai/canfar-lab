@@ -210,9 +210,17 @@ def _pack(
     excludes: tuple[str, ...],
     timeout: float | None = None,
     members: tuple[str, ...] = (".",),
+    *,
+    optional: bool = False,
 ) -> None:
-    """Pack *members* of *source* (default: all of it) into *dest* (tar + zstd)."""
+    """Pack *members* of *source* (default: all of it) into *dest* (tar + zstd).
+
+    *optional*: a member that is gone by the time tar reads it is skipped
+    (SQLite removes its ``-wal``/``-shm`` when the last connection closes).
+    """
     cmd = ["tar", "--use-compress-program=zstd -T0 -3", "-C", str(source)]
+    if optional:
+        cmd.append("--ignore-failed-read")
     cmd += [f"--exclude={pattern}" for pattern in excludes]
     cmd += ["-cf", str(dest), *members]
     try:
@@ -316,7 +324,10 @@ def _members_fingerprint(root: Path, members: list[str]) -> str:
         if path.is_dir():
             files, size, newest, _ = parts.tree_stats(path)
         else:
-            st = path.stat()
+            try:
+                st = path.stat()
+            except OSError:  # removed since it was listed (a SQLite -wal)
+                continue
             files, size, newest = 1, st.st_size, int(st.st_mtime_ns)
         rows.append(f"{m}={files}:{size}:{newest}")
     return ";".join(rows)
@@ -654,6 +665,8 @@ def save(
 
         dsh: dict[str, Any] = {}
         if state is not None and dsh_members:
+            # Packing the code can take minutes: list again, just before use.
+            dsh_members = _dsh_members(state) or dsh_members
             fp = _members_fingerprint(state, dsh_members)
             fps["dsh"] = fp
             if _put(
@@ -662,7 +675,7 @@ def save(
                 "dsh",
                 fp,
                 base,
-                lambda d: _pack(state, d, (), timeout, tuple(dsh_members)),
+                lambda d: _pack(state, d, (), timeout, tuple(dsh_members), optional=True),
             ):
                 reused.append("Chat history")
             sessions = state / "sessions"
