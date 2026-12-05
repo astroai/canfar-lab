@@ -70,18 +70,6 @@ def _materialize(home: Path, rel: str, content: str) -> None:
 # ---------------------------------------------------------------------------
 
 
-def test_agent_config_path_resolves_tilde(tmp_path: Path) -> None:
-    home = tmp_path / "home"
-    home.mkdir()
-    path = ac.agent_config_path("hermes", home=home)
-    assert path == home / ".hermes" / "config.yaml"
-
-
-def test_agent_config_path_unknown_agent() -> None:
-    with pytest.raises(LabError, match="Unknown agent"):
-        ac.agent_config_path("not-an-agent")
-
-
 def test_config_format_declared(tmp_path: Path) -> None:
     assert ac.config_format("hermes") == "yaml"
     assert ac.config_format("openclaw") == "json5"

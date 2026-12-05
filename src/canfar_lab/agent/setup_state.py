@@ -140,16 +140,6 @@ def record_setup_failed(
     atomic_write_text(failed_path(home), line)
 
 
-def append_setup_log(home: Path | None, text: str) -> None:
-    home = home or Path.home()
-    path = log_path(home)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    with path.open("a", encoding="utf-8") as fh:
-        fh.write(text)
-        if not text.endswith("\n"):
-            fh.write("\n")
-
-
 @contextmanager
 def agent_setup_lock(
     home: Path | None = None,
@@ -259,7 +249,3 @@ def _log_tail(home: Path, *, n: int = 40) -> str:
     except OSError:
         return ""
     return "\n".join(lines[-n:])
-
-
-def dump_json(data: Any) -> str:
-    return json.dumps(data, indent=2) + "\n"

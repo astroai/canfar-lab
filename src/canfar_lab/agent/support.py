@@ -95,8 +95,6 @@ class SupportCatalog:
     panel_agents: tuple[str, ...]
     shared_keys: tuple[SharedKey, ...] = ()
 
-    SUPPORT_SCHEMA_VERSION = 2
-
     @property
     def dsh_keys(self) -> tuple[str, ...]:
         return tuple(dict.fromkeys(r.key for r in self.routers))

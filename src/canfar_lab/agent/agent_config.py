@@ -66,12 +66,6 @@ def _resolve_path(path: str, home: Path) -> Path:
     return home / p if not p.is_absolute() else p
 
 
-def agent_config_path(agent_id: str, *, home: Path | None = None) -> Path:
-    """Resolved config file path for a registered agent."""
-    _, _, path = _agent_and_config(agent_id, home)
-    return path
-
-
 def config_format(agent_id: str, *, home: Path | None = None) -> str:
     """Declared config format for a registered agent (default json)."""
     _, config, _ = _agent_and_config(agent_id, home)

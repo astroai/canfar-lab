@@ -107,21 +107,6 @@ def progress_task(description: str, *, quiet: bool = False) -> Generator[None, N
         yield
 
 
-def env_list_table(rows: list[dict[str, str]]) -> None:
-    if not rows:
-        print_hint("No saved environments.")
-        print_hint("  canfar lab save mylab")
-        return
-    table = Table(title="Saved environments")
-    table.add_column("Name")
-    table.add_column("Kind")
-    table.add_column("Saved")
-    table.add_column("Path")
-    for row in rows:
-        table.add_row(row["name"], row["kind"], row["saved_at"], row["path"])
-    console.print(table)
-
-
 def status_human(
     quotas: list,
     home_rows: list,

@@ -8,26 +8,12 @@ from typer.testing import CliRunner
 
 from canfar_lab.agent.setup import SetupResult, agent_setup
 from canfar_lab.agent.setup_state import (
-    append_setup_log,
-    dump_json,
     read_setup_state,
 )
 from canfar_lab.cli.main import app
 from canfar_lab.core.session_resources import collect_resources
 
 runner = CliRunner()
-
-
-def test_append_setup_log_and_dump_json(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    home = tmp_path / "home"
-    home.mkdir()
-    monkeypatch.setenv("HOME", str(home))
-    append_setup_log(home, "hello")
-    append_setup_log(home, "world\n")
-    state = read_setup_state(home)
-    assert state.log is not None
-    assert "hello" in Path(state.log).read_text()
-    assert dump_json({"a": 1}).startswith("{")
 
 
 def test_agent_setup_records_ok(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

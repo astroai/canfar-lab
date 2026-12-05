@@ -10,16 +10,6 @@ def _combined(capsys) -> str:
     return captured.out + captured.err
 
 
-def test_env_list_table_empty(capsys) -> None:
-    ui.env_list_table([])
-    assert "No saved environments" in _combined(capsys)
-
-
-def test_env_list_table_with_rows(capsys) -> None:
-    ui.env_list_table([{"name": "mylab", "kind": "pixi", "saved_at": "t", "path": "/save/mylab"}])
-    assert "mylab" in _combined(capsys)
-
-
 def test_status_human(capsys) -> None:
     from canfar_lab.core.storage import ArcProjectInfo, QuotaLine
 

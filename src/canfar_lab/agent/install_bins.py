@@ -42,8 +42,6 @@ BINARY_SOURCE_MANAGED = "managed"  # under CANFAR_LAB_BIN_DIR / npm prefix (scra
 BINARY_SOURCE_HOME = "home"  # under $HOME (/arc/home) — user-owned, not managed
 BINARY_SOURCE_OTHER = "other"  # elsewhere on PATH
 BINARY_SOURCE_MISSING = "missing"
-# Kept for call-site compatibility; scratch is managed again, not "legacy".
-BINARY_SOURCE_LEGACY = "legacy"
 
 
 def _bin_dir() -> Path:
@@ -123,14 +121,6 @@ def managed_bin_roots() -> list[Path]:
         seen.add(key)
         out.append(root)
     return out
-
-
-def legacy_scratch_bin_roots() -> list[Path]:
-    """No-op list: scratch ``.local/bin`` is managed again, not legacy.
-
-    Kept so older call sites / tests that import the name keep working.
-    """
-    return []
 
 
 def home_bin_candidates(binary: str, *, home: Path | None = None) -> list[Path]:

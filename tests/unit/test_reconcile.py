@@ -9,8 +9,7 @@ import pytest
 from canfar_lab.agent import reconcile
 from canfar_lab.agent.reconcile import (
     drift_issues,
-    is_managed_skill_dir,
-    packaged_skill_names,
+    is_legacy_managed_skill_dir,
     reconcile_all,
     reconcile_skills,
 )
@@ -33,12 +32,12 @@ def _skill(path: Path, name: str, *, marker: bool = False) -> Path:
 
 def test_managed_detection_only_by_marker(tmp_path: Path) -> None:
     # Prefix alone is no longer enough — npx skills may install canfar-* trees.
-    assert not is_managed_skill_dir(_skill(tmp_path / "astroai-old", "astroai-old"))
-    assert not is_managed_skill_dir(_skill(tmp_path / "canfar-x", "canfar-x"))
-    assert is_managed_skill_dir(_skill(tmp_path / "renamed", "totally-new", marker=True))
+    assert not is_legacy_managed_skill_dir(_skill(tmp_path / "astroai-old", "astroai-old"))
+    assert not is_legacy_managed_skill_dir(_skill(tmp_path / "canfar-x", "canfar-x"))
+    assert is_legacy_managed_skill_dir(_skill(tmp_path / "renamed", "totally-new", marker=True))
     user = _skill(tmp_path / "my-own-skill", "my-own-skill")
-    assert not is_managed_skill_dir(user)
-    assert not is_managed_skill_dir(tmp_path / "does-not-exist")
+    assert not is_legacy_managed_skill_dir(user)
+    assert not is_legacy_managed_skill_dir(tmp_path / "does-not-exist")
 
 
 def test_reconcile_removes_legacy_marker_but_never_user_skills(home: Path) -> None:
@@ -110,7 +109,3 @@ def test_dry_run_changes_nothing(home: Path) -> None:
 
     assert (home / ".cursor" / "skills" / "astroai-ancient").exists()
     assert all(r["status"].startswith("would_") for rows in results.values() for r in rows)
-
-
-def test_packaged_names_empty() -> None:
-    assert packaged_skill_names() == set()

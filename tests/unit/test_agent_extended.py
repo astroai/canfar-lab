@@ -12,7 +12,6 @@ from canfar_lab.agent.setup import (
     merge_claude_json,
     merge_opencode_mcp,
     run_bundle,
-    write_stamp,
 )
 from canfar_lab.cli.main import app
 
@@ -24,12 +23,6 @@ def test_ensure_agent_dirs(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> N
     monkeypatch.setenv("HOME", str(home))
     ensure_agent_dirs(home, dry_run=False)
     assert (home / ".cursor" / "rules").is_dir()
-
-
-def test_write_stamp(tmp_path: Path) -> None:
-    home = tmp_path / "home"
-    write_stamp(home, "install", dry_run=False)
-    assert (home / ".canfar" / "lab" / "agent-setup-stamp").is_file()
 
 
 def test_run_bundle_cli_dry_run(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
