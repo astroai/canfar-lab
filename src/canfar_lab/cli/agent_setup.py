@@ -327,6 +327,14 @@ def _run_agent_sync(ctx: typer.Context) -> None:
             from canfar_lab.agent.setup_state import record_setup_failed
 
             record_setup_failed(exit_code=2, detail=str(exc)[:500])
+    if opts.json:
+        ui.print_json(
+            {
+                "ok": not verify_failed,
+                "dry_run": opts.dry_run,
+                "kept": [str(path) for path in kept],
+            }
+        )
     if kept:
         ui.print_warn("Kept your edits (not refreshed):")
         for path in kept:

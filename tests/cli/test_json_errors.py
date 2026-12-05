@@ -120,3 +120,9 @@ def test_cluster_status_unreachable_manager_is_an_error_not_a_traceback() -> Non
     )
     assert res.exit_code == 1
     assert json.loads(res.stdout)["ok"] is False
+
+
+def test_agent_update_dry_run_prints_json() -> None:
+    code, data = _json(["--json", "--dry-run", "agent", "update"])
+    assert code == 0
+    assert data["ok"] is True and data["dry_run"] is True

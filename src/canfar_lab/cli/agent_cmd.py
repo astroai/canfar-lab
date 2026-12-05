@@ -251,7 +251,7 @@ def agent_config_cmd(
                 agent, set_items=set_items, unsets=unsets, dry_run=opts.dry_run
             )
         elif key:
-            value, found = agent_config_mod.get_config_value(agent, key)
+            value, found = agent_config_mod.get_config_value(agent, key, repair=not opts.dry_run)
             if not found:
                 raise LabError(f"{agent} has no key {key!r}")
             if opts.json:
@@ -260,7 +260,7 @@ def agent_config_cmd(
                 ui.print_ok(f"{key} = {agent_config_mod.fmt_value(value)}")
             return
         else:
-            path, data = agent_config_mod.read_agent_config(agent)
+            path, data = agent_config_mod.read_agent_config(agent, repair=not opts.dry_run)
             if opts.json:
                 ui.print_json(
                     {
