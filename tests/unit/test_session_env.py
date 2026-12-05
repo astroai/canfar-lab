@@ -124,6 +124,26 @@ def test_package_caches_off_home_without_scratch(
     assert not str(env.xdg_cache_home).startswith(str(home))
 
 
+def test_empty_env_values_are_not_exported_as_cwd(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """``TMPDIR=`` (set but empty) is "unset", not Path("") == "."."""
+    work = tmp_path / "work"
+    work.mkdir()
+    home = tmp_path / "home"
+    home.mkdir()
+    monkeypatch.setenv("WORK", str(work))
+    monkeypatch.setenv("HOME", str(home))
+    for var in ("TMPDIR", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "HF_HOME", "PIXI_HOME"):
+        monkeypatch.setenv(var, "")
+    monkeypatch.setattr("canfar_lab.shell.session_env.resolve_scratch_dir", lambda: None)
+
+    exported = resolve_session_env(ensure=False).exports()
+    for var in ("TMPDIR", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "HF_HOME", "PIXI_HOME"):
+        assert exported[var] not in ("", "."), var
+        assert Path(exported[var]).is_absolute(), var
+
+
 def test_cache_root_not_home_when_work_is_on_home(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
