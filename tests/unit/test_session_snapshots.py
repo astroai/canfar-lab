@@ -821,3 +821,34 @@ def test_a_member_missing_when_tar_runs_is_skipped(scratch: Path) -> None:
     dest = scratch / "dsh.tar.zst"
     snapshots._pack(state, dest, (), None, ("sessions", "sessions.sqlite-wal"), optional=True)
     assert dest.is_file()
+
+
+def test_prune_goes_on_past_a_folder_it_cannot_delete_by_name(scratch: Path) -> None:
+    """A copied auto folder ("auto-x copy") fails NAME_RE; prune must not abort on it."""
+    (scratch / "src" / "a").mkdir()
+    first = snapshots.save("auto-old", auto=True, include_dsh=False)
+    _edit_manifest(Path(first["path"]), created_at="2000-01-01T00:00:00+00:00")
+    root = snapshots.snapshot_root()
+    shutil.copytree(first["path"], root / "auto-old copy")
+    snapshots.save("auto-new", auto=True, include_dsh=False)
+    pruned = snapshots.prune_auto(1)
+    assert sorted(pruned) == ["auto-old", "auto-old copy"]
+    assert [r["name"] for r in snapshots.list_snapshots()] == ["auto-new"]
+
+
+def test_prune_tolerates_a_folder_another_session_just_removed(
+    scratch: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    (scratch / "src" / "a").mkdir()
+    old = snapshots.save("auto-old", auto=True, include_dsh=False)
+    _edit_manifest(Path(old["path"]), created_at="2000-01-01T00:00:00+00:00")
+    snapshots.save("auto-new", auto=True, include_dsh=False)
+    real = snapshots.list_snapshots
+
+    def _listed(*a: object, **k: object) -> list[dict[str, object]]:
+        rows = real(*a, **k)
+        shutil.rmtree(old["path"], ignore_errors=True)  # the other session won
+        return rows
+
+    monkeypatch.setattr(snapshots, "list_snapshots", _listed)
+    assert snapshots.prune_auto(1) == ["auto-old"]

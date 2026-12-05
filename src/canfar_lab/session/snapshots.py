@@ -1053,6 +1053,13 @@ def prune_auto(keep: int, root: Path | None = None, session: str | None = None) 
         seen.append(sid)
         if len(seen) > KEEP_OTHER_SESSIONS:
             doomed.append(str(row["name"]))
+    # By folder, not by name: a copied folder ("auto-x copy") is listed but
+    # is not a valid name, and a folder another session pruned first is
+    # already gone. Neither may stop the rest (or fail the automatic save).
+    base = root or snapshot_root()
     for name in doomed:
-        delete(name, root)
+        snap = base / name
+        if snap.parent != base or name in ("", ".", ".."):
+            continue
+        shutil.rmtree(snap, ignore_errors=True)
     return doomed
