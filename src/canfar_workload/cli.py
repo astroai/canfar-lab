@@ -312,6 +312,18 @@ def _dry_run(action: str, as_json: bool) -> NoReturn:
     raise typer.Exit(0)
 
 
+def _note_unfinished(result: dict[str, Any]) -> None:
+    """After a ``--timeout``: the wait ended, the job did not."""
+    status = RunStatus(result.get("status") or RunStatus.UNKNOWN.value)
+    if not status.terminal:
+        rid = result.get("run_id")
+        print(
+            f"stopped waiting (--timeout); {rid} keeps running. "
+            f"`canfar lab jobs wait {rid}` waits again, `canfar lab jobs cancel {rid}` stops it.",
+            file=sys.stderr,
+        )
+
+
 def _cli_fail(exc: BaseException) -> NoReturn:
     from canfar_lab import ui
 
@@ -430,6 +442,7 @@ def cmd_run(
     else:
         print(f"run_id: {result['run_id']}", file=sys.stderr)
         print(f"status: {result['status']}", file=sys.stderr)
+        _note_unfinished(result)
         logs = result.get("logs") or ""
         if logs:
             print(logs, end="" if str(logs).endswith("\n") else "\n")
@@ -518,6 +531,7 @@ def cmd_submit(
     if wait:
         print(result["run_id"])
         print(f"status: {result['status']}", file=sys.stderr)
+        _note_unfinished(result)
         logs = result.get("logs") or ""
         if logs:
             print(logs, end="" if str(logs).endswith("\n") else "\n")
@@ -579,6 +593,7 @@ def cmd_wait(
         _print_json(result)
     else:
         print(f"status: {result['status']}", file=sys.stderr)
+        _note_unfinished(result)
         logs = result.get("logs") or ""
         if logs:
             print(logs, end="" if str(logs).endswith("\n") else "\n")

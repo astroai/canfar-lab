@@ -203,9 +203,9 @@ class RayExecutor:
     ) -> tuple[RunStatus, str]:
         """Block until *run_id* reaches a terminal status.
 
-        Returns ``(status, logs)``.  When *timeout* expires the current
-        status is returned (may be ``UNKNOWN``). *on_status* is called with
-        each new status.
+        Returns ``(status, logs)``.  When *timeout* expires the job's current
+        (not terminal) status is returned: the wait ends, the job does not.
+        *on_status* is called with each new status.
         """
         start = time.monotonic()
         last: RunStatus | None = None
@@ -217,7 +217,7 @@ class RayExecutor:
             if status.terminal:
                 return status, self.logs(run_id)
             if timeout is not None and (time.monotonic() - start) >= timeout:
-                return RunStatus.UNKNOWN, self.logs(run_id)
+                return status, self.logs(run_id)
             time.sleep(poll_interval)
 
     def submit_and_wait(

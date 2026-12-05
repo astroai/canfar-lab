@@ -318,3 +318,27 @@ def test_worker_sweep_deletes_only_autoscaler_worker_names() -> None:
     assert destroy_autoscaler_workers(ops) == ["w1", "w2", "w3"]
     ops.destroy.reset_mock()
     assert destroy_autoscaler_workers(ops, cluster_name="default") == ["w1", "w2"]
+
+
+def test_wait_timeout_reports_the_jobs_real_status(monkeypatch: pytest.MonkeyPatch) -> None:
+    """`run --timeout` ends the wait, not the job: say it is still running."""
+    from canfar_workload import cli
+    from canfar_workload.executor import RayExecutor
+    from canfar_workload.models import RunStatus
+
+    class _Client:
+        def get_job_status(self, run_id: str) -> str:
+            return "RUNNING"
+
+        def get_job_logs(self, run_id: str) -> str:
+            return "half way\n"
+
+    ex = RayExecutor(client=_Client())
+    status, logs = ex.wait("r1", timeout=0, poll_interval=0)
+    assert status is RunStatus.RUNNING and logs == "half way\n"
+
+    monkeypatch.setattr(cli, "RayExecutor", lambda address=None: ex)
+    result = runner.invoke(cli.app, ["wait", "r1", "--timeout", "0"])
+    assert result.exit_code == 1
+    assert "status: running" in result.output
+    assert "r1 keeps running" in result.output
