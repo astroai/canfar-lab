@@ -1756,13 +1756,15 @@ def _fanout_line(counts: dict[str, int], total: int) -> str:
 
 @fanout_app.command("run")
 def fanout_cmd_run(
+    ctx: typer.Context,
     manifest_path: Annotated[Path, typer.Argument(help="Manifest YAML/JSON (units, image, args).")],
     ledger: Annotated[
         Path | None,
         typer.Option("--ledger", help="Ledger dir (default ~/.canfar/lab/fanout/<name>)."),
     ] = None,
     max_active: Annotated[
-        int | None, typer.Option("--max-active", help="Override the manifest's max_active.")
+        int | None,
+        typer.Option("--max-active", min=1, help="Override the manifest's max_active."),
     ] = None,
     once: Annotated[bool, typer.Option("--once", help="One supervisor step, then exit.")] = False,
     poll: Annotated[float, typer.Option("--poll", help="Seconds between steps.")] = 30.0,
@@ -1781,7 +1783,7 @@ def fanout_cmd_run(
     manifest, led = _fanout_setup(manifest_path, ledger)
     if max_active:
         manifest.max_active = max_active
-    if dry_run:
+    if dry_run or _root_opts(ctx).dry_run:
         shape = manifest.shapes()[0].describe()
         for unit in manifest.units:
             st = led.units.get(unit.id)
@@ -1834,24 +1836,22 @@ def _fanout_supervise(manifest: Any, led: Any, lease: Any, *, once: bool, poll: 
 
 @fanout_app.command("status")
 def fanout_cmd_status(
+    ctx: typer.Context,
     manifest_path: Annotated[Path, typer.Argument(help="The manifest the run used.")],
     ledger: Annotated[Path | None, typer.Option("--ledger")] = None,
     as_json: Annotated[bool, typer.Option("--json")] = False,
 ) -> None:
     """Counts per state and the failed units with their last error."""
     manifest, led = _fanout_setup(manifest_path, ledger)
-    if as_json:
+    if as_json or _root_opts(ctx).json:
         from dataclasses import asdict
 
-        print(
-            json.dumps(
-                {
-                    "meta": led.meta,
-                    "counts": led.counts(),
-                    "units": {k: asdict(v) for k, v in led.units.items()},
-                },
-                indent=2,
-            )
+        _print_json(
+            {
+                "meta": led.meta,
+                "counts": led.counts(),
+                "units": {k: asdict(v) for k, v in led.units.items()},
+            }
         )
         return
     print(_fanout_line(led.counts(), len(manifest.units)))
@@ -1862,6 +1862,7 @@ def fanout_cmd_status(
 
 @fanout_app.command("cancel")
 def fanout_cmd_cancel(
+    ctx: typer.Context,
     manifest_path: Annotated[Path, typer.Argument(help="The manifest the run used.")],
     ledger: Annotated[Path | None, typer.Option("--ledger")] = None,
 ) -> None:
@@ -1873,6 +1874,10 @@ def fanout_cmd_cancel(
     from canfar_workload.fanout import Fanout
 
     manifest, led = _fanout_setup(manifest_path, ledger)
+    if _root_opts(ctx).dry_run:
+        _dry_run(
+            f"cancel fanout {manifest.name}: delete its live fo-{manifest.name}-* sessions", False
+        )
     deleted = Fanout(manifest, led, CanfarOps()).cancel()
     print(f"deleted {len(deleted)} session(s)")
 
