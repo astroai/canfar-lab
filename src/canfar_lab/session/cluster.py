@@ -153,14 +153,17 @@ def _running(payload: dict[str, Any], address: str | None) -> dict[str, Any]:
 
 def start(
     *,
-    max_workers: int = 8,
-    cores: int = 1,
-    ram: int = 4,
-    gpus: int = 0,
-    idle_timeout_minutes: int = 5,
+    max_workers: int | None = None,
+    cores: int | None = None,
+    ram: int | None = None,
+    gpus: int | None = None,
+    idle_timeout_minutes: int | None = None,
     timeout: int = 1800,
 ) -> dict[str, Any]:
-    """Start (or reuse) the autoscaling Ray cluster and wait until it is ready."""
+    """Start (or reuse) the autoscaling Ray cluster and wait until it is ready.
+
+    Shape arguments left at None keep the cluster's pools as they are.
+    """
     from canfar_workload.cli import cluster_start_payload
 
     try:

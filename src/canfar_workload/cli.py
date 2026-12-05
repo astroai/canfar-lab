@@ -612,7 +612,6 @@ def _manager_image(config: Any = None) -> str:
     return ray_image("ray-manager")
 
 
-_LEGACY_SHAPE_DEFAULTS = {"min_workers": 0, "max_workers": 8, "cores": 1, "ram": 4, "gpus": 0}
 _MANAGER_SESSION_NAME = "raymgr"
 
 
@@ -623,7 +622,7 @@ def _requested_config(
     mode: str | None,
     pools: list[str] | None,
     pools_file: str | None,
-    legacy: dict[str, int],
+    legacy: dict[str, int | None],
     idle_timeout_minutes: int | None,
     autoscaler_version: int | None,
     gcs_reconnect_timeout_s: int | None,
@@ -645,7 +644,8 @@ def _requested_config(
         config.autoscaler_version = int(autoscaler_version)
     if gcs_reconnect_timeout_s is not None:
         config.gcs_reconnect_timeout_s = int(gcs_reconnect_timeout_s)
-    explicit_legacy = {k: v for k, v in legacy.items() if v != _LEGACY_SHAPE_DEFAULTS[k]}
+    # None = not given; any given value applies, even one equal to a default.
+    explicit_legacy = {k: v for k, v in legacy.items() if v is not None}
     if pools_file or pools:
         new_pools: dict[str, NodePool] = {}
         if pools_file:
@@ -668,7 +668,10 @@ def _requested_config(
         }
         for key, value in explicit_legacy.items():
             data[mapping[key]] = int(value)
-        data["min_workers"] = min(data["min_workers"], data["max_workers"])
+        if "max_workers" in explicit_legacy and "min_workers" not in explicit_legacy:
+            data["min_workers"] = min(data["min_workers"], data["max_workers"])
+        elif "min_workers" in explicit_legacy and "max_workers" not in explicit_legacy:
+            data["max_workers"] = max(data["min_workers"], data["max_workers"])
         config.pools = {"cpu": NodePool.from_dict("cpu", data)}
     config.validate()
     return config
@@ -690,11 +693,11 @@ def _running_jobs(address: str | None) -> list[str]:
 def cluster_start_payload(
     *,
     address: str | None = None,
-    min_workers: int = 0,
-    max_workers: int = 8,
-    cores: int = 1,
-    ram: int = 4,
-    gpus: int = 0,
+    min_workers: int | None = None,
+    max_workers: int | None = None,
+    cores: int | None = None,
+    ram: int | None = None,
+    gpus: int | None = None,
     idle_timeout_minutes: int | None = None,
     timeout: int = 1800,
     pools: list[str] | None = None,
@@ -712,6 +715,9 @@ def cluster_start_payload(
     the ray-manager session when none is running, waits for /readyz, and
     returns the Jobs address + Dashboard URL as a JSON-safe dict.
 
+    ``min_workers``/``max_workers``/``cores``/``ram``/``gpus`` reshape the
+    ``cpu`` pool when given (None = leave the pools alone).
+
     Pool changes on a running cluster apply live (Ray re-reads the config).
     A manager is only replaced when its own settings change (image, mode,
     name, autoscaler version), and never while jobs run unless ``force``.
@@ -724,11 +730,11 @@ def cluster_start_payload(
         started = _cluster_start_locked(
             address=address,
             legacy={
-                "min_workers": int(min_workers),
-                "max_workers": int(max_workers),
-                "cores": int(cores),
-                "ram": int(ram),
-                "gpus": int(gpus),
+                "min_workers": min_workers,
+                "max_workers": max_workers,
+                "cores": cores,
+                "ram": ram,
+                "gpus": gpus,
             },
             idle_timeout_minutes=idle_timeout_minutes,
             timeout=timeout,
@@ -746,7 +752,7 @@ def cluster_start_payload(
 def _cluster_start_locked(
     *,
     address: str | None,
-    legacy: dict[str, int],
+    legacy: dict[str, int | None],
     idle_timeout_minutes: int | None,
     timeout: int,
     pools: list[str] | None,
@@ -1000,14 +1006,21 @@ def cluster_cmd_start(
         typer.Option("--address", help="Manager connect URL or Jobs API URL."),
     ] = None,
     min_workers: Annotated[
-        int, typer.Option("--min-workers", help="Shape the `cpu` pool: idle workers kept.")
-    ] = 0,
+        int | None,
+        typer.Option("--min-workers", help="`cpu` pool: workers kept even when idle (0)."),
+    ] = None,
     max_workers: Annotated[
-        int, typer.Option("--max-workers", help="Shape the `cpu` pool: worker ceiling.")
-    ] = 8,
-    cores: Annotated[int, typer.Option("--cores", help="Shape the `cpu` pool: CPUs.")] = 1,
-    ram: Annotated[int, typer.Option("--ram", help="Shape the `cpu` pool: RAM GiB.")] = 4,
-    gpus: Annotated[int, typer.Option("--gpus", help="Shape the `cpu` pool: GPUs.")] = 0,
+        int | None, typer.Option("--max-workers", help="`cpu` pool: most workers (8).")
+    ] = None,
+    cores: Annotated[
+        int | None, typer.Option("--cores", help="`cpu` pool: CPUs per worker (2).")
+    ] = None,
+    ram: Annotated[
+        int | None, typer.Option("--ram", help="`cpu` pool: RAM GiB per worker (8).")
+    ] = None,
+    gpus: Annotated[
+        int | None, typer.Option("--gpus", help="`cpu` pool: GPUs per worker (0).")
+    ] = None,
     idle_timeout_minutes: Annotated[
         int | None,
         typer.Option(

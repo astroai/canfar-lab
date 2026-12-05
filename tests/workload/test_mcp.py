@@ -209,11 +209,11 @@ def test_tools_call_cluster_start_forwards_autoscaling_options(
     assert captured.get("max_workers") == 4
     assert captured.get("cores") == 2
 
-    # Defaults keep the cluster fully elastic.
+    # Nothing given: the cluster's pools stay as they are.
     captured.clear()
     handle_message(_rpc("tools/call", {"name": "cluster_start", "arguments": {}}))
-    assert captured.get("min_workers") == 0
-    assert captured.get("max_workers") == 8
+    assert captured.get("min_workers") is None
+    assert captured.get("max_workers") is None
 
 
 def test_tools_call_cluster_start_forwards_pools(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -246,8 +246,8 @@ def test_tools_list_cluster_start_schema_is_autoscaling_only() -> None:
     resp = handle_message(_rpc("tools/list"))
     start = next(t for t in resp["result"]["tools"] if t["name"] == "cluster_start")
     props = start["inputSchema"]["properties"]
-    assert props["min_workers"]["default"] == 0
-    assert props["max_workers"]["default"] == 8
+    # No schema defaults: an agent that omits them must not reshape the pool.
+    assert "default" not in props["min_workers"] and "default" not in props["max_workers"]
     assert "idle_timeout_minutes" in props
     assert "require_preflight" not in props
     assert "autoscaling" not in props
@@ -387,3 +387,23 @@ def test_serve_stdio_subprocess_e2e() -> None:
     assert by_id[3]["result"] == {}
     # The malformed line produced a parse-error response with no id.
     assert any(m.get("error", {}).get("code") == -32700 for m in out)
+
+
+def test_tools_call_cluster_start_leaves_unset_shape_alone(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Unset cores/ram/max must not overwrite a pool with the old 1c/4G/8 defaults."""
+    captured: dict = {}
+    monkeypatch.setattr(
+        "canfar_workload.mcp.cluster_start_payload", lambda **kw: captured.update(kw) or {}
+    )
+    handle_message(
+        {
+            "jsonrpc": "2.0",
+            "id": 9,
+            "method": "tools/call",
+            "params": {"name": "cluster_start", "arguments": {"max_workers": 8}},
+        }
+    )
+    assert captured["max_workers"] == 8
+    assert all(captured[k] is None for k in ("min_workers", "cores", "ram", "gpus"))

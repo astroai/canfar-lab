@@ -1094,3 +1094,63 @@ def test_head_record_contract(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -
     assert headless_jobs_url("abc123") == "http://10.0.0.5:8265"
     assert headless_jobs_url("other") is None  # a stale record of another manager
 
+
+class TestLegacyShapeFlags:
+    """--max-workers/--cores/... apply whenever given, even at their old defaults."""
+
+    @pytest.fixture()
+    def start(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+        monkeypatch.setenv("HOME", str(tmp_path))
+        ops = _StartOps()
+        _StartOps.manager = None
+        monkeypatch.setattr("canfar_workload.canfar_ops.CanfarOps", lambda: ops)
+        monkeypatch.setattr(
+            "canfar_workload.dashboard.resolve_dashboard_url", lambda: "https://mgr/dashboard"
+        )
+        monkeypatch.setattr("canfar_workload.dashboard.persist_connect_url", lambda *a, **k: None)
+        monkeypatch.setattr("canfar_workload.cli._manager_client", lambda b: _FakeManagerClient())
+        monkeypatch.setattr("canfar_workload.cli._running_jobs", lambda address: [])
+        from canfar_workload.cli import cluster_start_payload
+        from canfar_workload.cluster_config import load_cluster_config
+
+        def run(**kw):
+            cluster_start_payload(**kw)
+            return load_cluster_config().pools["cpu"]
+
+        return run
+
+    def test_max_workers_can_go_back_to_8(self, start) -> None:
+        assert start(max_workers=4).max_workers == 4
+        assert start(max_workers=8).max_workers == 8
+
+    def test_values_equal_to_the_old_defaults_apply(self, start) -> None:
+        pool = start(cores=1, ram=4, min_workers=0, gpus=0)
+        assert (pool.cores, pool.ram_gb) == (1, 4)  # the built-in cpu pool is 2c/8G
+        pool = start(min_workers=2, max_workers=3)
+        assert (pool.min_workers, pool.max_workers) == (2, 3)
+        assert start(min_workers=0).min_workers == 0
+
+    def test_no_flags_keep_the_pools(self, start) -> None:
+        start(max_workers=3, cores=4)
+        pool = start()
+        assert (pool.max_workers, pool.cores) == (3, 4)
+
+
+def test_cli_passes_no_legacy_shape_unless_given(monkeypatch: pytest.MonkeyPatch) -> None:
+    from typer.testing import CliRunner
+
+    from canfar_workload.cli import app
+
+    seen: list[dict] = []
+
+    def fake(**kw):
+        seen.append(kw)
+        return {"autoscaling": True}
+
+    monkeypatch.setattr("canfar_workload.cli.cluster_start_payload", fake)
+    runner = CliRunner()
+    assert runner.invoke(app, ["cluster", "start", "--json"]).exit_code == 0
+    assert runner.invoke(app, ["cluster", "start", "--json", "--max-workers", "8"]).exit_code == 0
+    keys = ("min_workers", "max_workers", "cores", "ram", "gpus")
+    assert all(seen[0][k] is None for k in keys)
+    assert seen[1]["max_workers"] == 8
