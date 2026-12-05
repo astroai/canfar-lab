@@ -206,6 +206,8 @@ class PoolScaler:
         self._up_since: dict[str, float] = {}
         # Session name -> (pool, time) of creates Skaha may or may not have done.
         self._unconfirmed: dict[str, tuple[str, float]] = {}
+        # Sessions we deleted but Skaha did not confirm: deleted again each refresh.
+        self._undeleted: set[str] = set()
         self._lock = threading.RLock()
 
     # -- state persistence -------------------------------------------------
@@ -269,6 +271,9 @@ class PoolScaler:
                 return dict(self.workers)
             live: dict[str, WorkerSession] = {}
             terminal: list[tuple[dict[str, Any], tuple[str, int] | None]] = []
+            listed_ids = {str(row.get("id") or "").strip() for row in rows}
+            self._undeleted &= listed_ids  # gone from Skaha: the delete took
+            retries = 0
             for row in rows:
                 sid = str(row.get("id") or "").strip()
                 name = str(row.get("name") or "")
@@ -280,6 +285,9 @@ class PoolScaler:
                     terminal.append((row, parsed))
                     continue
                 if sid in self._deleted:
+                    if sid in self._undeleted and retries < _LOG_LOOKUPS_PER_REFRESH:
+                        retries += 1
+                        self._retry_delete(sid, parsed[0] if parsed else "?")
                     continue
                 if parsed is None:
                     continue  # another naming scheme (older provider); leave it alone
@@ -442,8 +450,16 @@ class PoolScaler:
 
     def _forget_deleted(self, now: float) -> None:
         for sid, ts in list(self._deleted.items()):
-            if now - ts > 600:
+            if now - ts > 600 and sid not in self._undeleted:
                 self._deleted.pop(sid, None)
+
+    def _retry_delete(self, sid: str, pool: str) -> None:
+        ok = False
+        with contextlib.suppress(Exception):
+            ok = bool(self.ops.destroy(sid))
+        if ok:
+            self._undeleted.discard(sid)
+            self.event(pool, "deleted", f"{sid}: delete confirmed on retry", session=sid)
 
     # -- changing Skaha ------------------------------------------------------
 
@@ -452,6 +468,8 @@ class PoolScaler:
         with contextlib.suppress(Exception):
             ok = bool(self.ops.destroy(sid))
         self._deleted[sid] = self.clock()
+        if not ok:
+            self._undeleted.add(sid)  # retried on every refresh while Skaha lists it
         self._ips.pop(sid, None)
         self.launch_requests.pop(sid, None)
         self.event(

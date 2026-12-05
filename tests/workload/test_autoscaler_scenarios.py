@@ -439,6 +439,24 @@ def test_vanished_worker_is_dropped_and_replaced(h: Harness) -> None:
     assert len(h.live("cpu")) == 1
 
 
+def test_a_delete_skaha_did_not_confirm_is_retried(h: Harness) -> None:
+    """An idle worker whose delete got a 5xx must not keep running unseen for 10 min."""
+    h.ask("cpu", 1)
+    h.update()
+    (row,) = h.live("cpu")
+    h.join(row["id"])
+    h.update()
+    h.demand = []
+    h.idle[row["id"]] = 10 * 60
+    h.sk.destroy_fails = 1
+    h.update()
+    assert row["id"] in h.sk.sessions  # the first delete failed
+    h.update()
+    assert row["id"] not in h.sk.sessions
+    assert row["id"] in h.sk.destroyed
+    assert len(h.sk.creates) == 1
+
+
 # --- scale down -------------------------------------------------------------------------
 
 

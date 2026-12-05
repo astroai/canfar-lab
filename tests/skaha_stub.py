@@ -38,6 +38,8 @@ class FakeSkaha:
         self.destroyed: list[str] = []
         self.logs: dict[str, str] = {}
         self.list_fails = False
+        # Next N destroy calls fail (Skaha 5xx): the session stays.
+        self.destroy_fails = 0
         self._n = 0
 
     # -- test helpers ---------------------------------------------------------------
@@ -113,6 +115,9 @@ class FakeSession:
         return [r for r in rows if kind is None or r.get("type") == kind]
 
     def destroy(self, sid: str) -> dict[str, bool]:
+        if self.sk.destroy_fails:
+            self.sk.destroy_fails -= 1
+            raise http_error(503, "skaha unavailable")
         self.sk.destroyed.append(sid)
         found = self.sk.sessions.pop(sid, None) is not None
         return {sid: found}
