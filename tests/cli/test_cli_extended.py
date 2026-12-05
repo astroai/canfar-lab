@@ -632,3 +632,43 @@ def test_banner_with_project(lab_env: Path, monkeypatch: pytest.MonkeyPatch) -> 
         result = runner.invoke(app, [])
     assert result.exit_code == 0
     assert "uncommitted" in result.output.lower() or "save" in result.output.lower()
+
+
+def test_init_dry_run_creates_nothing(lab_env: Path, tmp_path: Path) -> None:
+    parent = tmp_path / "elsewhere"
+    with (
+        patch("canfar_lab.core.project.init_project") as init,
+        patch("canfar_lab.cli.init_clone_env.git_init_and_commit") as git,
+    ):
+        result = runner.invoke(app, ["--json", "--dry-run", "init", "newlab", "--dir", str(parent)])
+    assert result.exit_code == 0, result.output
+    init.assert_not_called()
+    git.assert_not_called()
+    assert not (lab_env / "newlab").exists()
+    assert not parent.exists()
+    doc = json.loads(result.stdout)
+    assert doc["dry_run"] is True and doc["path"].endswith("newlab")
+
+
+def test_init_json_reports_the_project(lab_env: Path) -> None:
+    from canfar_lab.models.manifest import ProjectKind
+
+    with (
+        patch("canfar_lab.core.project.init_project", return_value=ProjectKind.PIXI),
+        patch("canfar_lab.cli.init_clone_env.git_init_and_commit"),
+    ):
+        result = runner.invoke(app, ["--json", "init", "newlab", "--no-gh"])
+    assert result.exit_code == 0, result.output
+    doc = json.loads(result.stdout)
+    assert doc == {"ok": True, "path": str(lab_env / "newlab"), "kind": "pixi"}
+
+
+def test_clone_dry_run_json(lab_env: Path) -> None:
+    with patch("canfar_lab.cli.init_clone_env.shutil.which", return_value="/usr/bin/gh"):
+        result = runner.invoke(app, ["--json", "--dry-run", "clone", "org/repo"])
+    assert result.exit_code == 0, result.output
+    doc = json.loads(result.stdout)
+    assert doc["ok"] is True
+    assert doc["repos"] == [
+        {"repo": "org/repo", "path": str(lab_env / "repo"), "action": "would-clone"}
+    ]

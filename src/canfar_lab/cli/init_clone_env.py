@@ -84,15 +84,26 @@ def _init_impl(
     if not uv_project and settings.default_pm == "uv":
         uv_project = True
     paths = resolve_paths()
-    try:
-        parent = _src_dir(src_dir) if src_dir is not None else paths.work_dir
-    except LabError as exc:
-        ui.print_error(str(exc))
-        raise typer.Exit(1) from exc
+    if opts.dry_run:
+        # Nothing is created, not even the parent folder.
+        parent = src_dir.expanduser().resolve() if src_dir is not None else paths.work_dir
+    else:
+        try:
+            parent = _src_dir(src_dir) if src_dir is not None else paths.work_dir
+        except LabError as exc:
+            ui.print_error(str(exc))
+            raise typer.Exit(1) from exc
     target = parent / name
     if target.exists() and any(target.iterdir()):
         ui.print_error(f"Directory exists and is not empty: {target}")
         raise typer.Exit(1)
+    if opts.dry_run:
+        planned = "uv" if uv_project else "pixi"
+        if opts.json:
+            ui.print_json({"ok": True, "dry_run": True, "path": str(target), "kind": planned})
+        else:
+            ui.print_ok(f"dry-run: would create a {planned} project at {target}")
+        return
     try:
         with ui.progress_task("Initializing project...", quiet=opts.quiet):
             kind = init_project(target, use_uv=uv_project)
@@ -107,6 +118,9 @@ def _init_impl(
 
         for path in scaffold_repo_dsh(target):
             ui.print_ok(f"dsh scaffold: {path}")
+    if opts.json:
+        ui.print_json({"ok": True, "path": str(target), "kind": kind.value})
+        return
         ui.print_hint('  `canfar lab studio review run . "C1: ...; C2: ..." my-slug`')
     ui.print_hint(f"  `cd {target}`")
     ui.print_hint("  `pixi add python numpy`" if kind.value == "pixi" else "  `uv add numpy`")
@@ -302,16 +316,23 @@ def register(app: typer.Typer) -> None:
                 ui.print_error(str(exc))
                 raise typer.Exit(1) from exc
 
+        results: list[dict[str, str]] = []
+
+        def note(repo: str, dest: Path, action: str, **extra: str) -> None:
+            results.append({"repo": repo, "path": str(dest), "action": action, **extra})
+
         for repo, dest in jobs:
             if dest.exists():
                 if not update:
                     ui.print_error(f"Target already exists: {dest}")
                     ui.print_hint("  canfar lab clone … --update   # fetch+ff latest from origin")
                     failed += 1
+                    note(repo, dest, "failed", error="target already exists")
                     continue
                 if opts.dry_run:
                     extra = f" ref={ref}" if ref else ""
                     ui.print_ok(f"dry-run: would update {repo} @ {dest}{extra}")
+                    note(repo, dest, "would-update")
                     continue
                 try:
                     with ui.progress_task(f"Updating {repo}...", quiet=opts.quiet):
@@ -320,13 +341,16 @@ def register(app: typer.Typer) -> None:
                         if parent_repo:
                             git_ensure_upstream(dest, parent_repo)
                     ui.print_ok(f"Updated: `cd {dest}` @ {sha} ({repo})")
+                    note(repo, dest, "updated", sha=sha)
                 except LabError as exc:
                     ui.print_error(str(exc))
                     failed += 1
+                    note(repo, dest, "failed", error=exc.message)
                 continue
             if opts.dry_run:
                 extra = f" ref={ref}" if ref else ""
                 ui.print_ok(f"dry-run: would clone {repo} -> {dest}{extra}")
+                note(repo, dest, "would-clone")
                 continue
             try:
                 with ui.progress_task(f"Cloning {repo}...", quiet=opts.quiet):
@@ -340,8 +364,12 @@ def register(app: typer.Typer) -> None:
             except LabError as exc:
                 ui.print_error(str(exc))
                 failed += 1
+                note(repo, dest, "failed", error=exc.message)
                 continue
             sha = sha or git_head_sha(dest)
             ui.print_ok(f"Ready: `cd {dest}` @ {sha} ({repo})")
+            note(repo, dest, "cloned", sha=sha)
+        if opts.json:
+            ui.print_json({"ok": not failed, "repos": results})
         if failed:
             raise typer.Exit(1)
