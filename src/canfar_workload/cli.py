@@ -677,6 +677,47 @@ def _requested_config(
     return config
 
 
+def config_changes(previous: Any, config: Any) -> tuple[list[str], list[str]]:
+    """``(live, restart)``: what changed between two cluster configs.
+
+    *live* changes (pools, idle timeout) reach a running manager: Ray's
+    autoscaler, v1 and v2, re-reads the YAML every update and the provider
+    re-reads ``cluster.json``. *restart* changes (``shape_key``) need a new
+    manager.
+    """
+
+    def show(value: Any) -> str:
+        return json.dumps(value, sort_keys=True) if isinstance(value, (dict, list)) else str(value)
+
+    live: list[str] = []
+    old_pools = previous.to_dict()["pools"]
+    new_pools = config.to_dict()["pools"]
+    for name in sorted(set(old_pools) | set(new_pools)):
+        if name not in old_pools:
+            live.append(f"pool {name} added")
+        elif name not in new_pools:
+            live.append(f"pool {name} removed (its workers are deleted)")
+        else:
+            diffs = [
+                f"{key} {show(old_pools[name][key])} -> {show(value)}"
+                for key, value in new_pools[name].items()
+                if old_pools[name].get(key) != value
+            ]
+            if diffs:
+                live.append(f"pool {name}: " + ", ".join(diffs))
+    if previous.idle_timeout_minutes != config.idle_timeout_minutes:
+        live.append(
+            f"idle_timeout_minutes {previous.idle_timeout_minutes} -> {config.idle_timeout_minutes}"
+        )
+    old_key, new_key = previous.shape_key(), config.shape_key()
+    restart = [
+        f"{key} {show(old_key[key]) or '(default)'} -> {show(value) or '(default)'}"
+        for key, value in new_key.items()
+        if old_key.get(key) != value
+    ]
+    return live, restart
+
+
 def _running_jobs(address: str | None) -> list[str]:
     """Submission IDs of jobs still RUNNING/PENDING on the live cluster.
 
@@ -782,7 +823,10 @@ def _cluster_start_locked(
     created_manager = False
     replaced_manager = False
     existing_manager = False
-    pools_updated_live = False
+    if previous is not None:
+        live_changes, manager_changes = config_changes(previous, config)
+    else:
+        live_changes, manager_changes = [], ["no cluster config yet (an older manager)"]
     if not address:
         try:
             from .canfar_ops import CanfarOps
@@ -794,25 +838,24 @@ def _cluster_start_locked(
         existing_manager = manager is not None
         # A manager that booted from an older CLI (no cluster.json) cannot
         # read pools; one whose own settings changed must be replaced.
-        needs_new_manager = bool(
-            existing_manager and (previous is None or previous.shape_key() != config.shape_key())
-        )
+        needs_new_manager = bool(existing_manager and manager_changes)
         if needs_new_manager:
+            why = "; ".join(manager_changes)
             if not force:
                 try:
                     busy = _running_jobs(None)
                 except Exception as exc:  # noqa: BLE001 — unknown means "maybe busy"
                     raise RuntimeError(
-                        "A ray-manager is running with different settings and its jobs "
-                        f"cannot be listed ({exc}). Stop it first (`canfar lab cluster "
-                        "stop`) or pass --force to replace it."
+                        f"This change needs a new ray-manager ({why}), and the running "
+                        f"one's jobs cannot be listed ({exc}). Stop it first (`canfar lab "
+                        "cluster stop`) or pass --force to replace it."
                     ) from exc
                 if busy:
                     raise RuntimeError(
-                        f"The running cluster has {len(busy)} active job(s) "
-                        f"({', '.join(busy[:5])}). Replacing the manager would kill them. "
-                        "Wait for them, or pass --force. Pool changes alone do not need a "
-                        "new manager."
+                        f"This change needs a new ray-manager ({why}), and the running "
+                        f"cluster has {len(busy)} active job(s) ({', '.join(busy[:5])}) "
+                        "that replacing it would kill. Wait for them, or pass --force. "
+                        "Pool and idle-timeout changes alone apply to the running cluster."
                     )
             from .autoscaler import destroy_autoscaler_workers
             from .dashboard import clear_persisted_connect_urls
@@ -826,10 +869,6 @@ def _cluster_start_locked(
             clear_persisted_connect_urls()
             replaced_manager = True
             existing_manager = False
-        elif existing_manager:
-            pools_updated_live = (
-                previous is not None and previous.to_dict()["pools"] != (config.to_dict()["pools"])
-            )
 
         save_cluster_config(config)
         if not existing_manager:
@@ -849,7 +888,8 @@ def _cluster_start_locked(
         "created_manager": created_manager,
         "replaced_manager": replaced_manager,
         "existing_manager": existing_manager,
-        "pools_updated_live": pools_updated_live,
+        "live_changes": live_changes if existing_manager else [],
+        "manager_changes": manager_changes if replaced_manager else [],
     }
 
 
@@ -861,7 +901,8 @@ def _cluster_start_wait(
     created_manager: bool,
     replaced_manager: bool,
     existing_manager: bool,
-    pools_updated_live: bool,
+    live_changes: list[str],
+    manager_changes: list[str],
 ) -> dict[str, Any]:
     """Wait for the manager to answer and build the result (no lock held)."""
     from .dashboard import persist_connect_url, resolve_dashboard_url
@@ -923,11 +964,13 @@ def _cluster_start_wait(
     }
     if replaced_manager:
         result["replaced_manager"] = True
+        result["manager_changes"] = manager_changes
     elif created_manager:
         result["created_manager"] = True
     elif existing_manager:
         result["reused_manager"] = True
-        result["pools_updated_live"] = pools_updated_live
+        result["live_changes"] = live_changes
+        result["pools_updated_live"] = any(c.startswith("pool ") for c in live_changes)
     return result
 
 
@@ -1092,9 +1135,15 @@ def cluster_cmd_start(
                 f"{pool['min_workers']}-{pool['max_workers']} workers  {pool['image']}"
             )
         if result.get("replaced_manager"):
-            print("manager replaced (its settings changed)")
-        elif result.get("pools_updated_live"):
-            print("pools updated on the running cluster")
+            print("manager replaced: " + "; ".join(result.get("manager_changes") or []))
+        elif result.get("reused_manager"):
+            changes = result.get("live_changes") or []
+            if changes:
+                print("applied to the running cluster (Ray picks it up within ~10 s):")
+                for change in changes:
+                    print(f"  {change}")
+            else:
+                print("no changes: the cluster is already running with these settings")
         # Hint for the caller's shell (a CLI cannot export into its parent).
         print(f"export CANFAR_RAY_JOBS_ADDRESS={shlex.quote(str(result['jobs_address']))}")
     raise typer.Exit(0)

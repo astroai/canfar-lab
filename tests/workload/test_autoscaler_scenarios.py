@@ -508,3 +508,77 @@ def test_v2_adapter_launch_and_terminate(home: Path, monkeypatch: pytest.MonkeyP
         time.sleep(0.05)
     assert victim in h.sk.destroyed
     assert victim not in adapter.get_non_terminated()
+
+
+# --- pool edits on a running manager (`cluster start --pool ...` again) -------------
+
+
+def _edit_pools(h: Harness, pools: dict[str, NodePool]) -> None:
+    """What `cluster start` does to a running cluster: rewrite cluster.json + YAML."""
+    h.config = ClusterConfig.from_dict({**h.config.to_dict(), "pools": {}})
+    h.config.pools = pools
+    save_cluster_config(h.config)
+
+
+def test_v1_pool_edits_apply_without_a_restart(h: Harness) -> None:
+    h.ask("cpu", 1)
+    h.update()
+    (old,) = h.live("cpu")
+    h.join(old["id"])
+    h.update()
+    # A new pool, a lower cpu ceiling, and mem-xl removed.
+    _edit_pools(
+        h,
+        {
+            "cpu": NodePool("cpu", cores=2, ram_gb=8, max_workers=1, max_pending=2),
+            "big": NodePool("big", cores=16, ram_gb=32, max_workers=2, max_pending=2),
+        },
+    )
+    h.demand = [{"CPU": 2, "pool_cpu": 1}] * 3 + [{"CPU": 16, "pool_big": 1}]
+    h.update(2)
+    assert len(h.live("cpu")) == 1  # new max_workers=1
+    (big,) = h.live("big")
+    create = h.sk.creates[-1]
+    assert create["name"].startswith("ray-as-c1-big-s0-") and create["replicas"] == 1
+    assert create["env"]["RAY_WORKER_CPUS"] == "16"
+    assert "big" in h.auto.available_node_types
+
+
+def test_v1_removed_pool_workers_are_deleted(h: Harness) -> None:
+    h.ask("mem-xl", 1)
+    h.update()
+    (row,) = h.live("mem-xl")
+    _edit_pools(h, {"cpu": _pools()["cpu"]})
+    h.demand = []
+    h.update()
+    assert row["id"] in h.sk.destroyed
+    assert h.live("mem-xl") == []
+
+
+def test_v2_pool_edits_apply_without_a_restart(home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Autoscaler v2 refreshes its config reader every reconcile; launches use it."""
+    from ray.autoscaler.v2.instance_manager.config import FileConfigReader
+    from ray.autoscaler.v2.instance_manager.node_provider import NodeProviderAdapter
+
+    h = Harness(monkeypatch, home, autoscaler_version=2)
+    reader = FileConfigReader(str(h.config.yaml_path), skip_content_hash=True)
+    adapter = NodeProviderAdapter(h.provider, reader)
+    _edit_pools(
+        h,
+        {
+            "cpu": NodePool("cpu", max_workers=4),
+            "big": NodePool("big", cores=16, ram_gb=32, max_workers=2),
+        },
+    )
+    reader.refresh_cached_autoscaling_config()  # v2 Autoscaler.update_autoscaling_state
+    config = reader.get_cached_autoscaling_config()
+    assert "big" in config.get_node_type_configs()
+    assert config.get_node_type_configs()["big"].max_worker_nodes == 2
+    adapter.launch({"big": 1}, request_id="req-big")
+    deadline = time.time() + 10
+    while time.time() < deadline and not h.live("big"):
+        time.sleep(0.05)
+    time.sleep(0.2)
+    assert adapter.poll_errors() == []
+    (row,) = h.live("big")
+    assert h.sk.creates[-1]["env"]["RAY_WORKER_CPUS"] == "16"

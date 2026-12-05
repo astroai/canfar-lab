@@ -1154,3 +1154,59 @@ def test_cli_passes_no_legacy_shape_unless_given(monkeypatch: pytest.MonkeyPatch
     keys = ("min_workers", "max_workers", "cores", "ram", "gpus")
     assert all(seen[0][k] is None for k in keys)
     assert seen[1]["max_workers"] == 8
+
+
+def test_config_changes_say_what_applies_live_and_what_replaces_the_manager() -> None:
+    from canfar_workload.cli import config_changes
+    from canfar_workload.cluster_config import ClusterConfig
+    from canfar_workload.pools import NodePool
+
+    old = ClusterConfig(pools={"cpu": NodePool("cpu", max_workers=4), "mem-xl": NodePool("mem-xl")})
+    new = ClusterConfig.from_dict(old.to_dict())
+    new.pools = {"cpu": NodePool("cpu", max_workers=1), "big": NodePool("big")}
+    new.idle_timeout_minutes = 10
+    live, restart = config_changes(old, new)
+    assert live == [
+        "pool big added",
+        "pool cpu: max_workers 4 -> 1",
+        "pool mem-xl removed (its workers are deleted)",
+        "idle_timeout_minutes 5 -> 10",
+    ]
+    assert restart == []
+    new.mode = "contributed"
+    new.autoscaler_version = 2
+    _live, restart = config_changes(old, new)
+    assert restart == ["mode headless -> contributed", "autoscaler_version 1 -> 2"]
+    assert config_changes(old, ClusterConfig.from_dict(old.to_dict())) == ([], [])
+
+
+def test_start_on_a_running_manager_reports_live_changes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from typer.testing import CliRunner
+
+    from canfar_workload.cli import app
+
+    monkeypatch.setenv("HOME", str(tmp_path))
+    ops = _StartOps()
+    _StartOps.manager = None
+    monkeypatch.setattr("canfar_workload.canfar_ops.CanfarOps", lambda: ops)
+    monkeypatch.setattr(
+        "canfar_workload.dashboard.resolve_dashboard_url", lambda: "http://10.0.0.5:8265"
+    )
+    monkeypatch.setattr("canfar_workload.cli._manager_client", lambda b: _FakeManagerClient())
+    monkeypatch.setattr("canfar_workload.cli._running_jobs", lambda address: ["run-1"])
+    runner = CliRunner()
+    assert runner.invoke(app, ["cluster", "start", "--pool", "cpu"]).exit_code == 0
+    _StartOps.manager = {"id": "mgr-1", "name": "raymgr", "status": "Running"}
+    out = runner.invoke(app, ["cluster", "start", "--pool", "cpu:max=2", "--pool", "mem-xl"])
+    assert out.exit_code == 0, out.output
+    assert "applied to the running cluster" in out.output
+    assert "pool mem-xl added" in out.output and "pool cpu: max_workers 8 -> 2" in out.output
+    assert ops.destroyed == []
+    out = runner.invoke(app, ["cluster", "start", "--pool", "cpu:max=2", "--pool", "mem-xl"])
+    assert "no changes" in out.output
+    # A manager setting needs a new manager: refused while jobs run, and says why.
+    out = runner.invoke(app, ["cluster", "start", "--autoscaler-version", "2"])
+    assert out.exit_code == 1
+    assert "autoscaler_version 1 -> 2" in out.output
