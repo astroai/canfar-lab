@@ -185,6 +185,7 @@ def job_run_payload(
     run_id: str | None = None,
     inputs: list[str] | None = None,
     outputs: list[str] | None = None,
+    progress: Any = None,
 ) -> dict[str, Any]:
     """Run a Python script on the cluster and wait. Shared by CLI and MCP."""
     rid = run_id or f"run-{uuid.uuid4().hex[:8]}"
@@ -201,6 +202,7 @@ def job_run_payload(
         run_id=rid,
         inputs=inputs,
         expected_outputs=outputs,
+        progress=progress,
     )
     return {"run_id": rid, "status": status.value, "logs": logs}
 
@@ -374,6 +376,12 @@ def cmd_run(
     as_json = as_json or _root_opts(ctx).json
     if _root_opts(ctx).dry_run:
         _dry_run("run", as_json)
+    run_id = run_id or f"run-{uuid.uuid4().hex[:8]}"
+
+    def progress(line: str) -> None:
+        if not as_json:
+            print(f"{time.strftime('%H:%M:%S')}  {line}", file=sys.stderr, flush=True)
+
     try:
         result = job_run_payload(
             str(script),
@@ -388,7 +396,16 @@ def cmd_run(
             run_id=run_id,
             inputs=inputs,
             outputs=outputs,
+            progress=progress,
         )
+    except KeyboardInterrupt:
+        print(
+            f"\nstopped waiting; {run_id} keeps running. "
+            f"`canfar lab jobs logs {run_id}` shows its output, "
+            f"`canfar lab jobs cancel {run_id}` stops it.",
+            file=sys.stderr,
+        )
+        raise typer.Exit(130) from None
     except (ValueError, FileNotFoundError, RuntimeError, ConnectionError, OSError) as exc:
         _cli_fail(exc)
     if as_json:

@@ -6,6 +6,7 @@ import json
 import shlex
 import time
 import uuid
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -197,15 +198,21 @@ class RayExecutor:
         *,
         poll_interval: float = 2.0,
         timeout: float | None = None,
+        on_status: Callable[[RunStatus], None] | None = None,
     ) -> tuple[RunStatus, str]:
         """Block until *run_id* reaches a terminal status.
 
         Returns ``(status, logs)``.  When *timeout* expires the current
-        status is returned (may be ``UNKNOWN``).
+        status is returned (may be ``UNKNOWN``). *on_status* is called with
+        each new status.
         """
         start = time.monotonic()
+        last: RunStatus | None = None
         while True:
             status = self.status(run_id)
+            if on_status is not None and status is not last:
+                on_status(status)
+            last = status
             if status.terminal:
                 return status, self.logs(run_id)
             if timeout is not None and (time.monotonic() - start) >= timeout:
@@ -238,6 +245,7 @@ def run_script(
     run_id: str | None = None,
     inputs: list[str] | None = None,
     expected_outputs: list[str] | None = None,
+    progress: Callable[[str], None] | None = None,
 ) -> tuple[RunStatus, str]:
     """Run a Python script on the Ray cluster and wait until it finishes.
 
@@ -252,13 +260,28 @@ def run_script(
     ``inputs`` / ``expected_outputs`` are URIs recorded on the Ray job
     (same fields as ``RunSpec``). They are not copied for you.
 
+    Ray uploads the working directory (the script's folder unless
+    *working_directory* is given) and runs the job inside it, so the script
+    is named relative to it; a script outside it keeps its absolute path.
+
+    *progress* gets one line when the job is submitted and one per status
+    change.
+
     Returns ``(status, logs)``.
     """
     script_path = Path(script)
     if not script_path.exists():
         raise FileNotFoundError(f"Script not found: {script_path}")
 
-    command = ["python", str(script_path)]
+    workdir = Path(working_directory).resolve() if working_directory else None
+    resolved = script_path.resolve()
+    if workdir is None:
+        workdir = resolved.parent
+    try:
+        script_arg = resolved.relative_to(workdir).as_posix()
+    except ValueError:
+        script_arg = str(resolved)
+    command = ["python", script_arg]
     if args:
         command.extend(args)
 
@@ -271,10 +294,34 @@ def run_script(
         command=tuple(command),
         resources=resources,
         environment=env or {},
-        working_directory=working_directory or str(script_path.parent.resolve()),
+        working_directory=str(workdir),
         inputs=tuple(DataProductRef(uri) for uri in inputs or ()),
         expected_outputs=tuple(DataProductRef(uri) for uri in expected_outputs or ()),
     )
 
     ex = RayExecutor(address=address)
-    return ex.submit_and_wait(spec, timeout=timeout)
+    if progress is None:
+        return ex.submit_and_wait(spec, timeout=timeout)
+    ex.submit(spec)
+    progress(f"submitted {spec.run_id} (driver: {_driver_where(cpus, gpus)})")
+    return ex.wait(
+        spec.run_id,
+        timeout=timeout,
+        on_status=lambda status: progress(_status_line(status)),
+    )
+
+
+def _driver_where(cpus: float, gpus: float) -> str:
+    if not cpus and not gpus:
+        return "on the head"
+    return "on a worker; the cluster adds one if none is free"
+
+
+def _status_line(status: RunStatus) -> str:
+    notes = {
+        RunStatus.PENDING: "waiting for the driver to start "
+        "(new workers take a minute or more; `canfar lab cluster status`)",
+        RunStatus.RUNNING: "",
+    }
+    note = notes.get(status, "")
+    return f"{status.value}" + (f": {note}" if note else "")
