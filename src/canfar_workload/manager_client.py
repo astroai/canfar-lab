@@ -71,6 +71,33 @@ class ManagerClient:
         with httpx.Client(timeout=self.timeout, cert=cert, headers=headers) as client:
             return client.request(method, f"{self.base_url}{path}", **kwargs)
 
+    def _ok(self, resp: httpx.Response) -> httpx.Response:
+        """``raise_for_status``, with refused credentials as :class:`RayAuthError`.
+
+        The manager answers 401 with a JSON ``detail`` naming the Ray token;
+        anything else refusing us (the Skaha ingress) is the CANFAR login.
+        """
+        if resp.status_code in (401, 403):
+            from canfar_workload.ray_auth import (
+                RayAuthError,
+                platform_refused_message,
+                token_refused_message,
+            )
+
+            try:
+                detail = str((resp.json() or {}).get("detail") or "")
+            except ValueError:
+                detail = ""
+            if "token" in detail.lower() or not self.base_url.startswith("https://"):
+                raise RayAuthError(
+                    token_refused_message(
+                        self.base_url, f"HTTP {resp.status_code}", what="ray-manager"
+                    )
+                )
+            raise RayAuthError(platform_refused_message(self.base_url, resp.status_code))
+        resp.raise_for_status()
+        return resp
+
     def readyz(self) -> bool:
         try:
             resp = self._request("GET", "/readyz")
@@ -87,19 +114,16 @@ class ManagerClient:
 
     def status(self) -> dict[str, Any]:
         resp = self._request("GET", "/api/v1/status")
-        resp.raise_for_status()
-        return resp.json()
+        return self._ok(resp).json()
 
     def auth_status(self) -> dict[str, Any]:
         resp = self._request("GET", "/api/v1/auth/status")
-        resp.raise_for_status()
-        return resp.json()
+        return self._ok(resp).json()
 
     def preflight(self, *, async_mode: bool = True) -> dict[str, Any]:
         query = "?async=1" if async_mode else ""
         resp = self._request("POST", f"/api/v1/preflight/run{query}")
-        resp.raise_for_status()
-        return resp.json()
+        return self._ok(resp).json()
 
     def create_cluster(
         self,
@@ -126,23 +150,19 @@ class ManagerClient:
         }
         query = "?async=1" if async_mode else ""
         resp = self._request("POST", f"/api/v1/cluster/create{query}", json=body)
-        resp.raise_for_status()
-        return resp.json()
+        return self._ok(resp).json()
 
     def stop_cluster(self) -> dict[str, Any]:
         resp = self._request("POST", "/api/v1/cluster/stop")
-        resp.raise_for_status()
-        return resp.json()
+        return self._ok(resp).json()
 
     def reconcile(self) -> dict[str, Any]:
         resp = self._request("POST", "/api/v1/cluster/reconcile")
-        resp.raise_for_status()
-        return resp.json()
+        return self._ok(resp).json()
 
     def clean_orphans(self) -> dict[str, Any]:
         resp = self._request("POST", "/api/v1/cluster/clean-orphans")
-        resp.raise_for_status()
-        return resp.json()
+        return self._ok(resp).json()
 
     def launch_worker(
         self, *, cores: int = 1, ram_gb: int = 4, gpus: int = 0, require_preflight: bool = True
@@ -154,18 +174,15 @@ class ManagerClient:
             "require_preflight": require_preflight,
         }
         resp = self._request("POST", "/api/v1/workers/launch", json=body)
-        resp.raise_for_status()
-        return resp.json()
+        return self._ok(resp).json()
 
     def destroy_worker(self, session_id: str) -> dict[str, Any]:
         resp = self._request("DELETE", f"/api/v1/workers/{session_id}")
-        resp.raise_for_status()
-        return resp.json()
+        return self._ok(resp).json()
 
     def destroy_all_workers(self) -> dict[str, Any]:
         resp = self._request("POST", "/api/v1/workers/destroy-all")
-        resp.raise_for_status()
-        return resp.json()
+        return self._ok(resp).json()
 
     def wait_ready(self, *, timeout_seconds: int = 600, poll_seconds: int = 5) -> bool:
         deadline = time.monotonic() + timeout_seconds

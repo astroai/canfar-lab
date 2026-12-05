@@ -147,3 +147,34 @@ def test_wrong_or_missing_token_is_refused(
     with pytest.raises(Exception, match="(?i)auth"):
         _jobs(url)
     assert ray_cluster.list_ray_nodes() == []
+
+
+@pytest.mark.parametrize("token", ["wrong", None])
+def test_wrong_token_is_an_auth_error_not_an_unreachable_cluster(
+    client_env: tuple[str, Path], monkeypatch: pytest.MonkeyPatch, token: str | None
+) -> None:
+    """`canfar lab run`/`jobs` and the node count must say "token", not "cannot reach"."""
+    from canfar_workload import ray_cluster
+    from canfar_workload.executor import RayExecutor
+    from canfar_workload.ray_auth import RayAuthError
+
+    url, _ = client_env
+    if token:
+        monkeypatch.setenv("RAY_AUTH_TOKEN", token)
+    else:
+        monkeypatch.setenv("RAY_AUTH_TOKEN_PATH", "/nonexistent/auth_token")
+    with pytest.raises(RayAuthError, match="Ray token") as info:
+        RayExecutor(address=url)
+    assert "Cannot reach" not in str(info.value)
+    # The manager's node count: no silent "0 nodes" for a token mismatch.
+    assert ray_cluster.list_ray_nodes() == []
+    assert "token" in (ray_cluster.nodes_error() or "")
+    with pytest.raises(RayAuthError):
+        ray_cluster.list_ray_nodes(strict=True)
+
+
+def test_nodes_error_clears_once_the_token_is_right(client_env: tuple[str, Path]) -> None:
+    from canfar_workload import ray_cluster
+
+    ray_cluster.list_ray_nodes()
+    assert ray_cluster.nodes_error() is None

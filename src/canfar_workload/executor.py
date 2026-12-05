@@ -100,6 +100,11 @@ class RayExecutor:
             try:
                 client = make_jobs_client(resolved, cls=cls)
             except Exception as exc:  # noqa: BLE001 — surface actionable hint
+                from .ray_auth import RayAuthError, is_auth_failure, token_refused_message
+
+                if is_auth_failure(exc):
+                    detail = str(exc).strip().splitlines()[0] if str(exc).strip() else ""
+                    raise RayAuthError(token_refused_message(resolved, detail)) from exc
                 raise ConnectionError(f"{_ADDRESS_HINT} (tried {resolved!r})") from exc
         self._client = client
 

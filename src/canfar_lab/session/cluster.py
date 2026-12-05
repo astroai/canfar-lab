@@ -89,15 +89,24 @@ def status(address: str | None = None) -> dict[str, Any]:
     """Manager phase, workers and dashboard URL; ``running: False`` when none is up.
 
     ``state`` is ``running``, ``none``, ``starting`` (a manager session exists
-    but has no address yet) or ``unreachable`` (it exists but does not answer).
+    but has no address yet), ``unreachable`` (it exists but does not answer)
+    or ``unauthorized`` (it answered and refused the Ray token or CANFAR login).
     A Jobs address exported at session start can name a manager that has
     since gone; then the live CANFAR listing decides, and the stale address
     is forgotten.
     """
     from canfar_workload.cli import cluster_status_payload
+    from canfar_workload.ray_auth import RayAuthError
 
     try:
         payload = cluster_status_payload(address)
+    except RayAuthError as exc:
+        # Something answered and refused us: a running cluster, not "none".
+        return _not_running(
+            "unauthorized",
+            "A cluster is running but refused your credentials (Ray token or CANFAR login).",
+            _message(exc),
+        )
     except _errors() as exc:
         detail = _message(exc)
         exported = address is None and any(os.environ.get(n) for n in _ADDRESS_ENV)

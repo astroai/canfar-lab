@@ -8,6 +8,9 @@ from __future__ import annotations
 import os
 from typing import Any
 
+# Why the last list_ray_nodes() came back empty (None when it worked).
+_nodes_error: str | None = None
+
 
 def ray_address() -> str:
     from canfar_workload.settings import manager_pod_ip
@@ -44,6 +47,10 @@ def dashboard_get(path: str, *, timeout: float = 10.0) -> Any:
     if xray:
         headers = {"Authorization": xray}
     resp = httpx.get(f"{dashboard_url()}{path}", headers=headers, timeout=timeout)
+    if resp.status_code in (401, 403):
+        from canfar_workload.ray_auth import RayAuthError, token_refused_message
+
+        raise RayAuthError(token_refused_message(dashboard_url(), f"HTTP {resp.status_code}"))
     resp.raise_for_status()
     try:
         return resp.json()
@@ -63,18 +70,39 @@ def ray_running() -> bool:
     return str(body).strip().lower().startswith("success") or body is True
 
 
-def list_ray_nodes(*, include_dead: bool = True) -> list[dict[str, Any]]:
+def nodes_error() -> str | None:
+    """Why the last :func:`list_ray_nodes` returned no nodes, or None if it worked.
+
+    Status pages show it next to the node count, so a token mismatch reads as
+    an auth error, not as "0 nodes".
+    """
+    return _nodes_error
+
+
+def list_ray_nodes(*, include_dead: bool = True, strict: bool = False) -> list[dict[str, Any]]:
     """Ray nodes from the dashboard State API, in ``ray.nodes()`` shape.
 
     Rows keep the ``ray.nodes()`` keys callers already use (``Alive``,
     ``NodeID``, ``NodeManagerAddress``, ``Resources``) plus ``Labels``,
-    ``StateMessage`` and ``IsHead``. Never raises: an unreachable or
-    token-less dashboard returns ``[]``.
+    ``StateMessage`` and ``IsHead``. An unreachable dashboard, or one that
+    refuses the token, returns ``[]`` and records why (:func:`nodes_error`);
+    with *strict* a refused token raises
+    :class:`~canfar_workload.ray_auth.RayAuthError` instead.
     """
+    global _nodes_error
+    from canfar_workload.ray_auth import RayAuthError
+
     try:
         body = dashboard_get("/api/v0/nodes?detail=true&limit=10000")
-    except Exception:  # noqa: BLE001 — status pages must not 500
+    except RayAuthError as exc:
+        _nodes_error = str(exc)
+        if strict:
+            raise
         return []
+    except Exception as exc:  # noqa: BLE001 — status pages must not 500
+        _nodes_error = f"Ray dashboard unreachable at {dashboard_url()}: {exc}"
+        return []
+    _nodes_error = None
     try:
         rows = body["data"]["result"]["result"]
     except (KeyError, TypeError):

@@ -177,3 +177,18 @@ def test_stale_export_falls_back_to_a_live_headless_manager(
     monkeypatch.setattr(dash, "headless_jobs_url", lambda manager_id=None: live)
     result = cluster.status()
     assert result["state"] == "running" and result["address"] == live
+
+
+def test_token_refused_is_not_reported_as_no_cluster(monkeypatch: pytest.MonkeyPatch) -> None:
+    from canfar_workload.ray_auth import RayAuthError
+
+    def _refused(address: str | None = None) -> dict[str, Any]:
+        raise RayAuthError("The ray-manager refused your Ray token (HTTP 401).")
+
+    monkeypatch.setattr(wl, "cluster_status_payload", _refused)
+    monkeypatch.setattr(cluster, "_live_manager", lambda: (None, True, "mgr1"))
+    for name in ("CANFAR_RAY_JOBS_ADDRESS", "RAY_DASHBOARD_URL"):
+        monkeypatch.delenv(name, raising=False)
+    result = cluster.status()
+    assert result["state"] == "unauthorized" and result["running"] is False
+    assert "token" in result["message"] and "HTTP 401" in result["detail"]

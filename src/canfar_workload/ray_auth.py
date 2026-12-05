@@ -27,6 +27,48 @@ TOKEN_PATH_ENV = "RAY_AUTH_TOKEN_PATH"
 RAY_AUTH_HEADER = "X-Ray-Authorization"
 
 
+class RayAuthError(PermissionError):
+    """The cluster (or the platform in front of it) refused our credentials.
+
+    A ``PermissionError`` (so an ``OSError``): callers that already handle
+    "unreachable" still catch it, but the message says what to fix.
+    """
+
+
+def token_refused_message(url: str, detail: str = "", *, what: str = "Ray cluster") -> str:
+    """What to say when the Ray head or the manager rejects the Ray token."""
+    where = os.environ.get(TOKEN_ENV, "").strip() and f"${TOKEN_ENV}" or str(default_token_path())
+    extra = f" ({detail.strip()[:200]})" if detail.strip() else ""
+    return (
+        f"The {what} at {url} refused your Ray token{extra}. This client sent the "
+        f"token from {where}; it must be the one the cluster started with "
+        "(~/.ray/auth_token on /arc). If the token was changed after the cluster "
+        "started, restart it: `canfar lab cluster stop -y && canfar lab cluster start`."
+    )
+
+
+def platform_refused_message(url: str, status: int) -> str:
+    return (
+        f"CANFAR refused the request to {url} (HTTP {status}): your CANFAR login is "
+        "missing or expired. Run `canfar login`, then retry."
+    )
+
+
+def is_auth_failure(exc: BaseException) -> bool:
+    """True when *exc* (or what caused it) is an authentication refusal."""
+    seen: set[int] = set()
+    current: BaseException | None = exc
+    while current is not None and id(current) not in seen:
+        seen.add(id(current))
+        if isinstance(current, RayAuthError) or type(current).__name__ == "AuthenticationError":
+            return True
+        response = getattr(current, "response", None)
+        if getattr(response, "status_code", None) in (401, 403):
+            return True
+        current = current.__cause__ or current.__context__
+    return False
+
+
 def default_token_path() -> Path:
     """The token file every node and client reads (``RAY_AUTH_TOKEN_PATH`` wins)."""
     explicit = os.environ.get(TOKEN_PATH_ENV, "").strip()
