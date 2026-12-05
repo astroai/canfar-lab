@@ -136,7 +136,7 @@ class DeskProxyServer(ThreadingHTTPServer):
 
 class _DeskHandler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
-    server: DeskProxyServer  # ty: ignore[invalid-mutable-override]
+    server: DeskProxyServer  # ty: ignore[incompatible-mutable-override]
 
     def log_message(self, format: str, *args: Any) -> None:  # noqa: A002 — stdlib signature
         self.server.say("proxy: " + (format % args))
