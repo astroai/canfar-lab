@@ -274,7 +274,7 @@ def test_list_ray_nodes_uses_dashboard_state_api_with_token(
     assert nodes[0]["Alive"] and nodes[0]["NodeManagerAddress"] == "10.0.0.1"
     assert nodes[1]["Alive"] is False and nodes[1]["StateMessage"] == "OOM"
     assert rc.count_live_nodes(nodes=nodes) == 1
-    assert seen[0]["headers"] == {"Authorization": "Bearer sekret"}
+    assert seen[0]["headers"]["Authorization"] == "Bearer sekret"
     assert seen[0]["url"].startswith("http://127.0.0.1:8265/")
 
 

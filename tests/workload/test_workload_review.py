@@ -218,3 +218,33 @@ def test_executor_says_there_is_no_token_when_there_is_none(
     text = str(info.value)
     assert "no Ray token" in text and "refused" not in text
     assert str(tmp_path / ".ray" / "auth_token") in text
+
+
+@pytest.mark.parametrize("ray_token", [None, "ray-secret"])
+def test_head_dashboard_never_gets_the_canfar_token(
+    ray_token: str | None, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The head's dashboard is plain HTTP: only the Ray token may go there."""
+    import httpx
+
+    from canfar_workload import ray_cluster
+
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("CANFAR_TOKEN", "platform-secret")
+    monkeypatch.delenv("RAY_AUTH_TOKEN_PATH", raising=False)
+    if ray_token:
+        monkeypatch.setenv("RAY_AUTH_TOKEN", ray_token)
+    else:
+        monkeypatch.delenv("RAY_AUTH_TOKEN", raising=False)
+    monkeypatch.setenv("RAY_DASHBOARD_LOCAL_URL", "http://10.0.0.5:8265")
+    sent: list[dict[str, str]] = []
+
+    def fake_get(url: str, *, headers: dict[str, str], timeout: float) -> httpx.Response:
+        sent.append(dict(headers))
+        return httpx.Response(200, json={"ok": 1}, request=httpx.Request("GET", url))
+
+    monkeypatch.setattr(httpx, "get", fake_get)
+    ray_cluster.dashboard_get("/api/version")
+    assert "platform-secret" not in json.dumps(sent)
+    if ray_token:
+        assert sent[0]["Authorization"] == f"Bearer {ray_token}"
