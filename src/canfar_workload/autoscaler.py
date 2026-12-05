@@ -127,6 +127,17 @@ def parse_worker_name(cluster: str, name: str) -> tuple[str, int] | None:
     return match.group("pool"), int(match.group("lvl"))
 
 
+# Any cluster's worker (older clusters may have "-" in their name).
+_ANY_WORKER_RE = re.compile(rf"^{WORKER_PREFIX}[a-z][a-z0-9-]*?-s\d+-\d{{12,}}(?:-r\d+)?(?:-\d+)?$")
+
+
+def is_worker_name(name: str, cluster: str | None = None) -> bool:
+    """True for a session name this provider makes (of *cluster*, when given)."""
+    if cluster:
+        return parse_worker_name(cluster, name) is not None
+    return bool(_ANY_WORKER_RE.match(name))
+
+
 @dataclass
 class WorkerSession:
     session_id: str
@@ -831,7 +842,8 @@ def gc_autoscaler_sessions(
     The manager runs this at start and on each status poll (review item F9/F14
     cleanup: when a manager dies its workers exit as Failed). With
     ``include_live`` it deletes every worker of the cluster (``cluster stop``).
-    Returns the deleted session IDs.
+    Only names the provider makes (:func:`is_worker_name`) are touched, never a
+    session that merely starts with ``ray-as-``. Returns the deleted session IDs.
     """
     prefix = autoscaler_worker_prefix(cluster_name) if cluster_name else WORKER_PREFIX
     try:
@@ -844,6 +856,8 @@ def gc_autoscaler_sessions(
         status = str(row.get("status") or "Unknown")
         sid = str(row.get("id") or "").strip()
         if not sid or status == "Terminating":
+            continue
+        if not is_worker_name(str(row.get("name") or ""), cluster_name):
             continue
         if status in TERMINAL_STATUSES or include_live:
             try:

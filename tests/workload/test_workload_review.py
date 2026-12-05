@@ -297,3 +297,24 @@ def test_busy_control_lock_is_a_clean_error(
     assert "Another cluster start/stop is in progress" in result.output
     assert str(lock) in result.output
     assert lock.exists()  # someone else's fresh lock is left alone
+
+
+def test_worker_sweep_deletes_only_autoscaler_worker_names() -> None:
+    """`cluster stop` sweeps every ray-as-* session: only the names the provider makes."""
+    from unittest.mock import MagicMock
+
+    from canfar_workload.autoscaler import destroy_autoscaler_workers
+
+    rows = [
+        {"id": "w1", "name": "ray-as-default-cpu-s0-1764710000000", "status": "Running"},
+        {"id": "w2", "name": "ray-as-default-cpu-io-s1-1764710000000-r2-3", "status": "Pending"},
+        {"id": "w3", "name": "ray-as-mgr-u4n3gbxq-cpu-s0-1764710000000-2", "status": "Failed"},
+        {"id": "u1", "name": "ray-as-notes", "status": "Running"},
+        {"id": "u2", "name": "ray-as-default-scratchpad", "status": "Running"},
+    ]
+    ops = MagicMock()
+    ops.list_headless_sessions.return_value = rows
+    ops.destroy.return_value = True
+    assert destroy_autoscaler_workers(ops) == ["w1", "w2", "w3"]
+    ops.destroy.reset_mock()
+    assert destroy_autoscaler_workers(ops, cluster_name="default") == ["w1", "w2"]

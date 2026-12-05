@@ -824,7 +824,9 @@ class TestClusterStopTeardown:
                 return True
 
             def list_headless_sessions(self, **kwargs):
-                return [{"id": "as-9", "status": "Running", "name": "ray-as-x-1"}]
+                return [
+                    {"id": "as-9", "status": "Running", "name": "ray-as-x-cpu-s0-1764710000000"}
+                ]
 
             def session_failure_detail(self, session_id: str):
                 return None
