@@ -169,3 +169,52 @@ def test_find_manager_needs_the_manager_image() -> None:
         return_value=[{"id": "m2", "name": "raymgr", "status": "Running"}],
     ):
         assert ops.find_manager()["id"] == "m2"
+
+
+def _client_raising(exc: BaseException) -> type:
+    class _Client:
+        def __init__(self, *args, **kwargs) -> None:  # noqa: ANN002, ANN003
+            raise exc
+
+    return _Client
+
+
+def test_executor_keeps_why_the_cluster_could_not_be_reached(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from canfar_workload import executor
+
+    monkeypatch.setattr(
+        executor,
+        "_job_submission_client_class",
+        lambda: _client_raising(RuntimeError("HTTP 502 Bad Gateway from the ingress")),
+    )
+    with pytest.raises(ConnectionError) as info:
+        executor.RayExecutor(address="http://10.0.0.5:8265")
+    assert "502 Bad Gateway" in str(info.value)
+
+
+def test_executor_says_there_is_no_token_when_there_is_none(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Ray 2.61 refuses to build a Jobs client without a token: say that, not "refused"."""
+    from canfar_workload import executor
+    from canfar_workload.ray_auth import RayAuthError
+
+    class AuthenticationError(ConnectionError):
+        pass
+
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.delenv("RAY_AUTH_TOKEN", raising=False)
+    monkeypatch.delenv("RAY_AUTH_TOKEN_PATH", raising=False)
+    monkeypatch.delenv("CANFAR_TOKEN", raising=False)
+    monkeypatch.setattr(
+        executor,
+        "_job_submission_client_class",
+        lambda: _client_raising(AuthenticationError("Token authentication is enabled")),
+    )
+    with pytest.raises(RayAuthError) as info:
+        executor.RayExecutor(address="http://10.0.0.5:8265")
+    text = str(info.value)
+    assert "no Ray token" in text and "refused" not in text
+    assert str(tmp_path / ".ray" / "auth_token") in text

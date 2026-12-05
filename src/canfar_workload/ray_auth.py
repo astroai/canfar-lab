@@ -36,9 +36,19 @@ class RayAuthError(PermissionError):
 
 
 def token_refused_message(url: str, detail: str = "", *, what: str = "Ray cluster") -> str:
-    """What to say when the Ray head or the manager rejects the Ray token."""
+    """What to say when the Ray head or the manager rejects the Ray token.
+
+    With no token on this client the cluster refused nothing: say it is missing.
+    """
     where = os.environ.get(TOKEN_ENV, "").strip() and f"${TOKEN_ENV}" or str(default_token_path())
     extra = f" ({detail.strip()[:200]})" if detail.strip() else ""
+    if read_ray_token() is None:
+        return (
+            f"The {what} at {url} needs a Ray token, and this client has no Ray token: "
+            f"{where} is missing or empty and ${TOKEN_ENV} is not set{extra}. The "
+            "manager creates ~/.ray/auth_token on /arc when it starts; from another "
+            f"home, copy it there or set ${TOKEN_PATH_ENV}."
+        )
     return (
         f"The {what} at {url} refused your Ray token{extra}. This client sent the "
         f"token from {where}; it must be the one the cluster started with "

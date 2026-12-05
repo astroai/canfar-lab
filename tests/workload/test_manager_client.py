@@ -184,6 +184,7 @@ def test_manager_refusing_the_ray_token_is_an_auth_error(monkeypatch: pytest.Mon
     from canfar_workload.manager_client import ManagerClient
     from canfar_workload.ray_auth import RayAuthError
 
+    monkeypatch.setenv("RAY_AUTH_TOKEN", "stale-token")
     body = {"detail": "authentication required: send the cluster's Ray token as ..."}
     _respond(monkeypatch, 401, json=body)
     with pytest.raises(RayAuthError, match="refused your Ray token") as info:

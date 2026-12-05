@@ -1,4 +1,4 @@
-"""Submit and watch Ray Jobs (the cluster itself is ``cluster start`` / ``scale``)."""
+"""Submit and watch Ray Jobs (the cluster itself is ``canfar lab cluster start``)."""
 
 from __future__ import annotations
 
@@ -14,9 +14,9 @@ from .models import DataProductRef, ResourceRequest, RunSpec, RunStatus
 
 _DEFAULT_JOBS_ADDRESS = "http://127.0.0.1:8265"
 _ADDRESS_HINT = (
-    "Cannot reach the Ray cluster. Start a ray-manager from the AstroAI hub "
-    "(Start batch compute) or via `canfar lab cluster start`, wait until it is "
-    "Running, then retry. Address discovery is automatic "
+    "Cannot reach the Ray cluster. Start one with `canfar lab cluster start` "
+    "(or Studio Settings > Cluster), wait until it is ready, then retry. "
+    "Address discovery is automatic "
     "(CANFAR_RAY_JOBS_ADDRESS / live manager / persisted connect URL); "
     "inside the manager session localhost:8265 is used. "
     "Do not invent hostnames like ray-manager:8265."
@@ -106,7 +106,8 @@ class RayExecutor:
                 if is_auth_failure(exc):
                     detail = str(exc).strip().splitlines()[0] if str(exc).strip() else ""
                     raise RayAuthError(token_refused_message(resolved, detail)) from exc
-                raise ConnectionError(f"{_ADDRESS_HINT} (tried {resolved!r})") from exc
+                why = (str(exc).strip().splitlines() or [type(exc).__name__])[0][:300]
+                raise ConnectionError(f"{_ADDRESS_HINT} (tried {resolved!r}: {why})") from exc
         self._client = client
 
     def submit(self, spec: RunSpec) -> str:
