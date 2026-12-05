@@ -530,7 +530,12 @@ def studio_env(*, profile: StudioProfile | None = None, home: Path | None = None
         store = state.path / "pnpm-store"
         env.setdefault("npm_config_store_dir", str(store))
         env.setdefault("PNPM_HOME", str(state.path / "pnpm-home"))
-        env.setdefault("TMPDIR", str(state.path / "tmp"))
+        tmp = state.path / "tmp"
+        try:
+            tmp.mkdir(parents=True, exist_ok=True)
+            env.setdefault("TMPDIR", str(tmp))
+        except OSError:
+            pass  # keep the inherited TMPDIR rather than point at a missing dir
     env["ASTROAI_STUDIO_STATE"] = str(state.path)
     return env
 

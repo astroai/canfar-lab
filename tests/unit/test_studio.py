@@ -243,6 +243,8 @@ def test_studio_env_routes_stores_off_home_on_canfar(
     env = studio_mod.studio_env(profile="canfar", home=tmp_path)
     assert env["ASTROAI_STUDIO_STATE"].startswith(str(scratch))
     assert env["npm_config_store_dir"].startswith(str(scratch))
+    # dsh, its bash tool and node's os.tmpdir() fail on a TMPDIR that is missing.
+    assert Path(env["TMPDIR"]).is_dir()
     # Laptop keeps the durable default rather than inventing a scratch.
     laptop = studio_mod.studio_env(profile="laptop", home=tmp_path)
     assert laptop["ASTROAI_STUDIO_STATE"] == str(tmp_path / ".dsh" / "state")
