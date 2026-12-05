@@ -25,10 +25,13 @@ from contextlib import contextmanager
 from pathlib import Path
 
 from canfar_lab.errors import LabError
+from canfar_lab.utils.env import env_int
 
-LOCK_TIMEOUT_SEC = int(os.environ.get("CANFAR_LAB_LOCK_TIMEOUT", "30"))
+LOCK_TIMEOUT_SEC = env_int("CANFAR_LAB_LOCK_TIMEOUT", 30)
 # Cross-host / crashed-holder recovery. Keep well above normal critical sections.
-LOCK_STALE_AGE_SEC = int(os.environ.get("CANFAR_LAB_LOCK_STALE_AGE", "600"))
+LOCK_STALE_AGE_SEC = env_int("CANFAR_LAB_LOCK_STALE_AGE", 600)
+#: How long past the deadline to keep trying a stale lock that will not move.
+_STALE_BREAK_GRACE_SEC = 5.0
 
 _EMPTY_LOCK_GRACE_SEC = 5.0
 
@@ -108,7 +111,7 @@ def _snapshot(path: Path) -> tuple[int, bytes] | None:
         return None
 
 
-def _break_stale(path: Path, judged: tuple[int, bytes] | None) -> None:
+def _break_stale(path: Path, judged: tuple[int, bytes] | None) -> bool:
     """Remove the stale lock *judged* without ever removing a fresh one.
 
     Two waiters can both judge the same lock stale. A plain unlink lets the
@@ -116,21 +119,26 @@ def _break_stale(path: Path, judged: tuple[int, bytes] | None) -> None:
     lock is renamed (atomic: only one waiter moves a given file) to a private
     name and checked: if what moved is not the file that was judged stale, it
     is someone's fresh lock and is put back.
+
+    Returns False only when the stale lock is still there and cannot be
+    moved (no write permission on its directory): retrying would spin.
     """
     if judged is None:
-        return
+        return True
     aside = path.with_name(f"{path.name}.stale.{_hostname()}.{os.getpid()}.{uuid.uuid4().hex}")
     try:
         os.rename(path, aside)
     except OSError:
-        return  # another waiter took it over first
+        # Another waiter took it over first, unless the same file is still there.
+        return _snapshot(path) != judged
     moved = _snapshot(aside)
     if moved == judged:
         aside.unlink(missing_ok=True)
-        return
+        return True
     with contextlib.suppress(OSError):
         os.link(aside, path)  # restore the fresh lock unless a new one exists
     aside.unlink(missing_ok=True)
+    return True
 
 
 def _nest_enter(key: str) -> bool:
@@ -194,7 +202,15 @@ def path_lock(
             if time.monotonic() >= deadline:
                 judged = _snapshot(path)
                 if _lock_is_stale(path):
-                    _break_stale(path, judged)
+                    if _break_stale(path, judged):
+                        continue
+                    if time.monotonic() >= deadline + _STALE_BREAK_GRACE_SEC:
+                        raise LabError(
+                            f"A stale lock cannot be removed: {path}",
+                            hint=f"Check the permissions of {path.parent}, "
+                            "or remove the lock file by hand.",
+                        ) from None
+                    time.sleep(0.25)
                     continue
                 raise LabError(
                     busy_hint,

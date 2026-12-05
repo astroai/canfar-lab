@@ -66,12 +66,6 @@ def _resolve_path(path: str, home: Path) -> Path:
     return home / p if not p.is_absolute() else p
 
 
-def agent_config_path(agent_id: str, *, home: Path | None = None) -> Path:
-    """Resolved config file path for a registered agent."""
-    _, _, path = _agent_and_config(agent_id, home)
-    return path
-
-
 def config_format(agent_id: str, *, home: Path | None = None) -> str:
     """Declared config format for a registered agent (default json)."""
     _, config, _ = _agent_and_config(agent_id, home)
@@ -119,10 +113,12 @@ def validate_config_text(agent_id: str, text: str, *, home: Path | None = None) 
     return _parse_config(text, fmt, agent_id, path)
 
 
-def read_agent_config(agent_id: str, *, home: Path | None = None) -> tuple[Path, dict[str, Any]]:
+def read_agent_config(
+    agent_id: str, *, home: Path | None = None, repair: bool = True
+) -> tuple[Path, dict[str, Any]]:
     """Parse the agent's config file by format; LabError when missing/broken.
 
-    When the file is missing, run a one-shot ``setup_registry_agent`` so
+    When the file is missing (and ``repair``), run a one-shot ``setup_registry_agent`` so
     ``agent install`` leftovers / older images that skipped setup still recover
     on the first ``agent config`` read.
 
@@ -131,7 +127,7 @@ def read_agent_config(agent_id: str, *, home: Path | None = None) -> tuple[Path,
     """
     _, config, path = _agent_and_config(agent_id, home)
     fmt = str(config.get("format", "json"))
-    if not path.is_file():
+    if not path.is_file() and repair:
         from canfar_lab.agent.registry import setup_registry_agent
 
         setup_registry_agent(agent_id, home=home or Path.home(), dry_run=False)
@@ -146,9 +142,11 @@ def read_agent_config(agent_id: str, *, home: Path | None = None) -> tuple[Path,
     return path, data
 
 
-def get_config_value(agent_id: str, key: str, *, home: Path | None = None) -> tuple[Any, bool]:
+def get_config_value(
+    agent_id: str, key: str, *, home: Path | None = None, repair: bool = True
+) -> tuple[Any, bool]:
     """Dotted-path lookup into the parsed config; returns (value, found)."""
-    _, data = read_agent_config(agent_id, home=home)
+    _, data = read_agent_config(agent_id, home=home, repair=repair)
     cur: Any = data
     for part in key.split("."):
         if not isinstance(cur, dict) or part not in cur:

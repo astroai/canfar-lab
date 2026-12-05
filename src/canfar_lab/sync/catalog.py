@@ -9,8 +9,8 @@ ever touches repos in the resolved catalog.
 from __future__ import annotations
 
 import contextlib
-import getpass
 import os
+import re
 import shutil
 import subprocess
 from pathlib import Path
@@ -33,18 +33,15 @@ DEFAULT_SCIENCE_REPOSITORIES: list[str] = [
 
 DEFAULT_REPOSITORIES: list[str] = DEFAULT_SCIENCE_REPOSITORIES + ["astroai/canfar-lab"]
 
-#: Fast-bootstrap tier for a fresh session scratch (workspace-sync.py keeps the
-#: same list for images without this CLI).
-CORE_REPOSITORIES: list[str] = [
-    "astroai/torchsky",
-    "astroai/uspm",
-    "astroai/cosmodist",
-    "astroai/torchfits",
-    "astroai/canfar-lab",
-    "astroai/canfar-skills",
-]
-
 WORKSPACE_TOML = "workspace.toml"
+
+_SLUG_PART = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.-]*")
+
+
+def is_slug(slug: str) -> bool:
+    """True for a plain GitHub ``org/name``: no ``..``, no absolute path, two parts."""
+    parts = str(slug).split("/")
+    return len(parts) == 2 and all(_SLUG_PART.fullmatch(part) for part in parts)
 
 
 def detect_github_user() -> str | None:
@@ -78,8 +75,9 @@ def detect_github_user() -> str | None:
             if res.returncode == 0 and res.stdout.strip():
                 return res.stdout.strip()
 
-    with contextlib.suppress(Exception):
-        return getpass.getuser()
+    # Never fall back to the local login: on CANFAR it is not a GitHub
+    # account, and fork-first cloning from a stranger's repo of that name
+    # would make it `origin`.
     return None
 
 
@@ -102,8 +100,13 @@ def _load_toml(path: Path) -> dict[str, Any]:
     try:
         with path.open("rb") as fh:
             data = tomllib.load(fh)
-    except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError):
-        return _parse_toml_fallback(path)
+    except tomllib.TOMLDecodeError:
+        try:
+            return _parse_toml_fallback(path)
+        except (OSError, UnicodeDecodeError) as exc:
+            raise LabError(f"Cannot read {path}: {exc}") from exc
+    except (OSError, UnicodeDecodeError) as exc:
+        raise LabError(f"Cannot read {path}: {exc}") from exc
     return data if isinstance(data, dict) else {}
 
 
@@ -130,7 +133,7 @@ def _catalog_from_workspace(path: Path) -> list[str]:
     repos: list[str] = []
     for key, info in table.items():
         slug = str(key)
-        if "/" not in slug:
+        if not is_slug(slug):
             continue
         lifecycle = "active"
         if isinstance(info, dict):
@@ -208,12 +211,12 @@ def repo_path(root: Path, slug: str) -> Path:
 
 
 __all__ = [
-    "CORE_REPOSITORIES",
     "DEFAULT_REPOSITORIES",
     "DEFAULT_SCIENCE_REPOSITORIES",
     "WORKSPACE_TOML",
     "detect_github_user",
     "find_workspace_toml",
+    "is_slug",
     "load_catalog",
     "normalize_selection",
     "repo_path",

@@ -159,3 +159,34 @@ def test_live_code_dir_prefers_the_image_file(
     workspace.set_code_dir("home")
     state = workspace.describe()
     assert state["live_code_path"] == str(env["home"] / "src") and not state["restart_needed"]
+
+
+def test_copy_cut_short_by_quota_is_not_reported_as_already_there(
+    env: dict[str, Path], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A copy that fails half-way leaves nothing named like the project behind."""
+    import errno
+    import shutil
+
+    old, new = env["tmp"] / "old", env["tmp"] / "new"
+    (old / "proj").mkdir(parents=True)
+    for i in range(5):
+        (old / "proj" / f"f{i}.py").write_text("x", encoding="utf-8")
+    real = shutil.copyfile
+    calls = {"n": 0}
+
+    def _copy(src: str, dst: str, **kw: object) -> object:
+        calls["n"] += 1
+        if calls["n"] == 3:
+            raise OSError(errno.EDQUOT, "Disk quota exceeded")
+        return real(src, dst, **kw)
+
+    monkeypatch.setattr(shutil, "copyfile", _copy)
+    with pytest.raises((OSError, shutil.Error)):
+        workspace.copy_projects(old, new)
+    assert not (new / "proj").exists()
+    assert [p.name for p in new.iterdir()] == []
+    monkeypatch.setattr(shutil, "copyfile", real)
+    result = workspace.copy_projects(old, new)
+    assert result["copied"] == ["proj"] and result["skipped"] == []
+    assert sorted(p.name for p in (new / "proj").iterdir()) == [f"f{i}.py" for i in range(5)]

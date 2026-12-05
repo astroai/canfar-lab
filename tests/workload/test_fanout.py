@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import json
 from pathlib import Path
 from typing import Any
@@ -486,3 +487,159 @@ def test_a_supervisor_that_lost_its_lease_stops(tmp_path: Path) -> None:
     with pytest.raises(FanoutBusy):
         fan.run(poll_s=0, sleep=sleep, lease=lease)
     assert len(ops.created) == 1
+
+
+# --- the lease under contention (NFS: only rename and link are atomic) --------------
+
+_FS_OPS = ("open", "read", "write", "fsync", "close", "rename", "link", "unlink", "stat")
+
+
+class _InjectingOs:
+    """``os`` for the fanout module that runs *hook* just before its *at*-th call."""
+
+    def __init__(self, at: int, hook: Any) -> None:
+        import os
+
+        self._os, self.at, self.hook, self.calls, self.busy = os, at, hook, 0, False
+
+    def __getattr__(self, name: str) -> Any:
+        real = getattr(self._os, name)
+        if name not in _FS_OPS:
+            return real
+
+        def call(*args: Any, **kwargs: Any) -> Any:
+            if not self.busy:
+                self.calls += 1
+                if self.calls == self.at:
+                    self.busy = True
+                    try:
+                        self.hook()
+                    finally:
+                        self.busy = False
+            return real(*args, **kwargs)
+
+        return call
+
+
+def _lease_holder_token(root: Path) -> str | None:
+    try:
+        return json.loads((root / "supervisor.lock").read_text(encoding="utf-8")).get("token")
+    except (OSError, ValueError):
+        return None
+
+
+@pytest.mark.parametrize("forced", [True, False])
+def test_renew_never_overwrites_a_lease_another_supervisor_took(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, forced: bool
+) -> None:
+    """Another supervisor acquires at every filesystem step of a renew. The
+    renew never writes over the other's lease: the file is the new holder's,
+    and a supervisor that lost finds out at its next renew at the latest."""
+    import canfar_workload.fanout as fanout_mod
+    from canfar_workload.fanout import FanoutBusy, SupervisorLease
+
+    monkeypatch.setattr(fanout_mod, "_RENEW_RETRY_S", 0.0, raising=False)
+    counter = _InjectingOs(at=0, hook=lambda: None)
+    root = tmp_path / "probe"
+    probe = SupervisorLease(root, stale_after_s=300)
+    probe.acquire()
+    monkeypatch.setattr(fanout_mod, "os", counter)
+    probe.renew()
+    monkeypatch.setattr(fanout_mod, "os", counter._os)
+    steps = counter.calls
+    assert steps >= 3
+
+    for at in range(1, steps + 1):
+        root = tmp_path / f"ledger-{at}"
+        a = SupervisorLease(root, stale_after_s=300)
+        a.acquire()
+        # forced: A looks stale to B (A was frozen); otherwise B is a second `fanout run`.
+        b = SupervisorLease(root, stale_after_s=-1 if forced else 300)
+
+        def take_over(b: SupervisorLease = b) -> None:
+            with contextlib.suppress(FanoutBusy):
+                b.acquire()
+
+        monkeypatch.setattr(fanout_mod, "os", _InjectingOs(at, take_over))
+        try:
+            a.renew()
+        except FanoutBusy:
+            pass
+        finally:
+            monkeypatch.setattr(fanout_mod, "os", counter._os)
+        assert a.held or b.held, f"step {at}: nobody holds the lease"
+        if b.held:
+            # A never wrote over B's lease; if A has not noticed yet (B broke
+            # in after A's renew had published), its next renew tells it.
+            assert _lease_holder_token(root) == b.token, f"step {at}"
+            if a.held:
+                assert forced, f"step {at}: a live lease was taken"
+                with pytest.raises(FanoutBusy):
+                    a.renew()
+            assert _lease_holder_token(root) == b.token, f"step {at}"
+        holder = b if b.held else a
+        assert not a.held or holder is a
+        assert _lease_holder_token(root) == holder.token, f"step {at}"
+        holder.renew()  # the holder keeps renewing
+        assert _lease_holder_token(root) == holder.token
+        leftovers = sorted(p.name for p in root.iterdir() if p.name != "supervisor.lock")
+        assert leftovers == [], leftovers
+
+
+def test_release_leaves_a_lease_someone_else_took(tmp_path: Path) -> None:
+    from canfar_workload.fanout import SupervisorLease
+
+    root = tmp_path / "ledger"
+    a = SupervisorLease(root, stale_after_s=300)
+    a.acquire()
+    b = SupervisorLease(root, stale_after_s=-1)
+    b.acquire()  # A was judged stale
+    a.release()
+    assert _lease_holder_token(root) == b.token
+
+
+def test_a_long_step_renews_its_lease_between_skaha_calls(tmp_path: Path) -> None:
+    """A step that takes longer than the stale age must not lose the lease to
+    another supervisor: it renews between Skaha calls, not only between steps."""
+    from canfar_workload.fanout import FanoutBusy, SupervisorLease
+
+    fan, ops, clock = _fan(tmp_path, n=6, max_active=6)
+    lease = SupervisorLease(fan.ledger.root, stale_after_s=300, clock=clock)
+    lease.acquire()
+    fan.lease = lease
+    renewed: list[float] = []
+    real_renew = lease.renew
+
+    def renew() -> None:
+        renewed.append(clock.t)
+        real_renew()
+
+    lease.renew = renew  # type: ignore[method-assign]
+    create = ops.create_headless
+
+    def slow_create(**kw: Any) -> list[SessionLaunch]:
+        clock.t += 100  # each create takes 100 s on a busy platform
+        return create(**kw)
+
+    ops.create_headless = slow_create  # type: ignore[method-assign]
+    fan.step()
+    assert len(ops.created) == 6
+    assert len(renewed) >= 3, renewed  # 600 s of creates: renewed inside the step
+    # And a takeover in the middle of a step stops it before the next launch.
+    fan2, ops2, clock2 = _fan(tmp_path / "two", n=6, max_active=6)
+    lease2 = SupervisorLease(fan2.ledger.root, stale_after_s=300, clock=clock2)
+    lease2.acquire()
+    fan2.lease = lease2
+    create2 = ops2.create_headless
+
+    def create_then_lose(**kw: Any) -> list[SessionLaunch]:
+        clock2.t += 100
+        out = create2(**kw)
+        if len(ops2.created) == 2:
+            SupervisorLease(fan2.ledger.root, stale_after_s=-1).acquire()
+        return out
+
+    ops2.create_headless = create_then_lose  # type: ignore[method-assign]
+    with pytest.raises(FanoutBusy):
+        fan2.step()
+    assert len(ops2.created) <= 3

@@ -41,12 +41,11 @@ def dashboard_get(path: str, *, timeout: float = 10.0) -> Any:
 
     from canfar_workload.ray_auth import ray_auth_headers
 
-    headers = ray_auth_headers()
-    # The local dashboard is not behind the CANFAR ingress: send only the Ray token.
-    xray = headers.get("X-Ray-Authorization")
-    if xray:
-        headers = {"Authorization": xray}
-    resp = httpx.get(f"{dashboard_url()}{path}", headers=headers, timeout=timeout)
+    base = dashboard_url()
+    # Not behind the CANFAR ingress: for a plain-HTTP URL ray_auth_headers puts
+    # the Ray token in Authorization and never sends the platform token.
+    headers = ray_auth_headers(url=base)
+    resp = httpx.get(f"{base}{path}", headers=headers, timeout=timeout)
     if resp.status_code in (401, 403):
         from canfar_workload.ray_auth import RayAuthError, token_refused_message
 

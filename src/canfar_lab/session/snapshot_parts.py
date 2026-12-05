@@ -32,6 +32,7 @@ from pathlib import Path
 from typing import Any
 
 from canfar_lab.errors import LabError
+from canfar_lab.utils.env import env_int
 
 REPOS_DIR = "repos"
 ENV_DIR = "env"
@@ -52,7 +53,7 @@ ENV_FILES = (
 #: One env file larger than this is not copied (a lockfile is far smaller).
 ENV_FILE_CAP = 20 * 1024 * 1024
 #: Seconds one environment install may take when restore runs it.
-INSTALL_TIMEOUT_SEC = int(os.environ.get("CANFAR_LAB_RESUME_INSTALL_TIMEOUT", "1800"))
+INSTALL_TIMEOUT_SEC = env_int("CANFAR_LAB_RESUME_INSTALL_TIMEOUT", 1800)
 GIT_TIMEOUT_SEC = 600
 
 
@@ -118,9 +119,15 @@ def run_bounded(
     ``subprocess.run(capture_output=True, timeout=...)`` kills only the direct
     child, then waits forever on a pipe its own children (zstd under tar, ssh
     under git) still hold. Output goes to temporary files instead of pipes, and
-    a timeout raises :class:`subprocess.TimeoutExpired` after the group is gone.
+    a timeout raises :class:`subprocess.TimeoutExpired` (and Ctrl-C re-raises) after
+    the group is gone.
     """
-    with tempfile.TemporaryFile("w+") as out, tempfile.TemporaryFile("w+") as err:
+    # File names in git/tar output are raw bytes: stdout keeps them
+    # (surrogateescape round-trips to the same path); stderr is for people.
+    with (
+        tempfile.TemporaryFile("w+", errors="surrogateescape") as out,
+        tempfile.TemporaryFile("w+", errors="replace") as err,
+    ):
         proc = subprocess.Popen(
             cmd,
             stdout=stdout if stdout is not None else out,
@@ -131,7 +138,9 @@ def run_bounded(
         )
         try:
             code = proc.wait(timeout=timeout)
-        except subprocess.TimeoutExpired:
+        except BaseException:
+            # Timeout, or Ctrl-C: the group is in its own session, so the
+            # terminal's SIGINT never reached it. Leave no tar/git behind.
             with contextlib.suppress(OSError):
                 os.killpg(proc.pid, signal.SIGKILL)
             proc.wait()
@@ -214,7 +223,9 @@ def save_repo_work(repo: Path, rel: str, dest: Path, *, cap: int | None = None) 
 
 
 def _tar_files(root: Path, files: list[str], archive: Path) -> str:
-    with tempfile.NamedTemporaryFile("w", delete=False, suffix=".lst") as lst:
+    with tempfile.NamedTemporaryFile(
+        "w", delete=False, suffix=".lst", errors="surrogateescape"
+    ) as lst:
         lst.write("\0".join(files))
     try:
         proc = subprocess.run(
@@ -231,6 +242,7 @@ def _tar_files(root: Path, files: list[str], archive: Path) -> str:
             ],
             capture_output=True,
             text=True,
+            errors="replace",
             timeout=GIT_TIMEOUT_SEC,
             check=False,
         )
@@ -283,7 +295,10 @@ def restore_repo(snap: Path, repo: dict[str, Any], dest: Path) -> dict[str, Any]
     for source in (remote, str(bundle) if bundle else ""):
         if not source:
             continue
-        proc = git(dest.parent, "clone", "--quiet", source, str(dest), timeout=GIT_TIMEOUT_SEC)
+        # "--": the manifest's remote is data, never an option.
+        proc = git(
+            dest.parent, "clone", "--quiet", "--", source, str(dest), timeout=GIT_TIMEOUT_SEC
+        )
         if proc.returncode == 0:
             cloned = source
             break
@@ -415,14 +430,22 @@ def restore_env_files(saved: Path, project: Path) -> list[str]:
     return put
 
 
+#: The only commands a restore runs, by environment kind. A manifest's own
+#: ``command`` text is never executed: a snapshot may come from a shared folder.
+AUTO_ENV_COMMANDS: dict[str, tuple[str, ...]] = {
+    "pixi": ("pixi", "install"),
+    "uv": ("uv", "sync"),
+}
+
+
 def install_env(project: Path, info: dict[str, Any]) -> dict[str, Any]:
     """Run the rebuild command for a pixi / uv project. Never raises."""
-    command = str(info.get("command") or "")
-    out: dict[str, Any] = {"command": command, "ok": False}
-    if not info.get("auto"):
+    argv = list(AUTO_ENV_COMMANDS.get(str(info.get("kind") or ""), ()))
+    out: dict[str, Any] = {"command": " ".join(argv), "ok": False}
+    if not argv:
+        out["command"] = str(info.get("command") or "")
         out["error"] = "run it by hand"
         return out
-    argv = command.split()
     if shutil.which(argv[0]) is None:
         out["error"] = f"{argv[0]} not found"
         return out
@@ -529,6 +552,8 @@ def _read_json(path: Path) -> dict[str, Any] | None:
 
 def validate_tabs(body: dict[str, Any]) -> dict[str, Any]:
     """Check a ``POST /api/session/tabs`` body; return the normalised record."""
+    if not isinstance(body, dict):
+        raise LabError("Tabs must be a JSON object with a 'tabs' list.")
     tabs = body.get("tabs")
     if not isinstance(tabs, list) or len(tabs) > MAX_TABS:
         raise LabError(f"'tabs' must be a list of at most {MAX_TABS} tabs.")
@@ -552,7 +577,9 @@ def validate_tabs(body: dict[str, Any]) -> dict[str, Any]:
             raise LabError(f"Tab {tab_id!r}: 'files' must be at most {MAX_FILES} paths.")
         clean.append({"id": tab_id, "files": list(files)})
     active = body.get("active")
-    if active is not None and active not in {t["id"] for t in clean}:
+    if active is not None and (
+        not isinstance(active, str) or active not in {t["id"] for t in clean}
+    ):
         raise LabError("'active' must be the id of one of the tabs.")
     workspace = body.get("jupyter_workspace")
     if workspace is not None and (not isinstance(workspace, str) or len(workspace) > 256):

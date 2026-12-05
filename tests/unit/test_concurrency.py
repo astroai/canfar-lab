@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import threading
 from pathlib import Path
 
@@ -139,3 +140,60 @@ def test_empty_lock_is_not_stale_while_holder_writes(tmp_path: Path) -> None:
     old = time.time() - 60
     os.utime(lock, (old, old))
     assert pathlock._lock_is_stale(lock) is True
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root ignores directory permissions")
+def test_a_stale_lock_that_cannot_be_moved_is_an_error_not_a_spin(tmp_path: Path) -> None:
+    """Past the deadline, a stale lock whose rename fails used to busy-loop forever."""
+    import socket
+    import subprocess
+    import sys
+
+    locked = tmp_path / "locked"
+    locked.mkdir()
+    lock = locked / "x.lock"
+    lock.write_text(f"{socket.gethostname()} 999999 {1.0}\n", encoding="utf-8")
+    locked.chmod(0o555)
+    code = (
+        "import sys\n"
+        "from pathlib import Path\n"
+        "from canfar_lab.core.pathlock import path_lock\n"
+        "from canfar_lab.errors import LabError\n"
+        "try:\n"
+        f"    with path_lock(Path({str(lock)!r}), timeout=0.2):\n"
+        "        sys.exit(3)\n"
+        "except LabError:\n"
+        "    sys.exit(0)\n"
+    )
+    try:
+        proc = subprocess.run(
+            [sys.executable, "-c", code],
+            env={**os.environ, "PYTHONPATH": str(Path(__file__).resolve().parents[2] / "src")},
+            timeout=30,
+            check=False,
+        )
+    finally:
+        locked.chmod(0o755)
+    assert proc.returncode == 0
+
+
+@pytest.mark.parametrize("value", ["", "30m", "abc"])
+def test_bad_lock_timeout_env_does_not_break_import(value: str) -> None:
+    import subprocess
+    import sys
+
+    proc = subprocess.run(
+        [sys.executable, "-c", "import canfar_lab.core.pathlock as p; print(p.LOCK_TIMEOUT_SEC)"],
+        env={
+            **os.environ,
+            "PYTHONPATH": str(Path(__file__).resolve().parents[2] / "src"),
+            "CANFAR_LAB_LOCK_TIMEOUT": value,
+            "CANFAR_LAB_LOCK_STALE_AGE": value,
+        },
+        capture_output=True,
+        text=True,
+        timeout=30,
+        check=False,
+    )
+    assert proc.returncode == 0, proc.stderr
+    assert proc.stdout.strip() == "30"

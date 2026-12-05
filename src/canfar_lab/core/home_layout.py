@@ -414,7 +414,7 @@ def relocate_agent_runtime(
             continue
         dst.parent.mkdir(parents=True, exist_ok=True)
         if dst.exists():
-            # Prior scratch copy from an earlier session — scratch wins.
+            # An older scratch copy: the home folder is the one in use, so it wins.
             shutil.rmtree(dst)
         shutil.move(str(src), str(dst))
         src.symlink_to(dst, target_is_directory=True)

@@ -287,3 +287,26 @@ def test_welcome_notice_version_reads_minified_dsh() -> None:
     rx = studio_mod._WELCOME_NOTICE_RE
     assert rx.search('const WELCOME_NOTICE_VERSION = "2026-08-13.1";').group(1) == "2026-08-13.1"
     assert rx.search("const WELCOME_NOTICE_VERSION=`2026-09-28.1`;").group(1) == "2026-09-28.1"
+
+
+def test_concurrent_key_writes_keep_both(home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Settings handles /api/keys on several threads; no write may drop another's key."""
+    import threading
+
+    original = keys._write_private
+
+    def slow(path: Path, text: str) -> None:
+        time.sleep(0.2)  # widen the read-modify-write window
+        original(path, text)
+
+    monkeypatch.setattr(keys, "_write_private", slow)
+    threads = [
+        threading.Thread(target=keys._write_dotenv, args=(home, name, "abcdefgh123"))
+        for name in ("A_KEY", "B_KEY")
+    ]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+    text = keys.openrouter_dotenv_path(home).read_text(encoding="utf-8")
+    assert "A_KEY=" in text and "B_KEY=" in text

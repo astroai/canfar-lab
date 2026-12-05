@@ -629,7 +629,6 @@ def test_link_into_local_bin_unlinks_symlink_dst(
 
     monkeypatch.setenv("HOME", str(home))
     monkeypatch.setattr(install_mod, "_bin_dir", lambda: home_bin)
-    monkeypatch.setattr(install_mod, "legacy_scratch_bin_roots", list)
 
     install_mod._link_into_local_bin(src, "kilo")
     assert dst.is_file() and not dst.is_symlink()

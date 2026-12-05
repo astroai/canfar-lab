@@ -2,7 +2,7 @@
 
 ![AstroAI](../src/canfar_lab/data/brand/astroai-logo.png)
 
-Headless-first chaired multi-persona **Team** review (preset **AstroAI Studio
+Headless-first chaired multi-persona **Team** review (preset **CANFAR Studio
 Team** + `review-panel` skill): freeze → blind-parallel → audit, writing
 `panel/<date>-<slug>/{00-brief.md,01-findings.json,02-report.md}`.
 

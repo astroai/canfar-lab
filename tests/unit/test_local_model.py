@@ -446,3 +446,45 @@ def test_stop_server_leaves_a_recycled_pid_alone(env: dict[str, Path]) -> None:
     finally:
         other.kill()
         other.wait()
+
+
+def test_ensure_without_network_gives_chat_its_default_back(
+    env: dict[str, Path], hf: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A new session re-downloads the weights; a connect error is a LabError, not a crash."""
+    import shutil
+
+    home = env["home"]
+    (home / ".dsh").mkdir()
+    previous = {"provider": "deepseek", "model": "deepseek-v4-flash"}
+    (home / ".dsh" / "settings.yaml").write_text(yaml.safe_dump({"agent-default-model": previous}))
+    lm.use_local(say=lambda _m: None)
+    lm.stop_server()
+    shutil.rmtree(env["scratch"] / ".canfar-lab")  # $SCRATCH is wiped between sessions
+    monkeypatch.setattr(lm, "MODEL_URL", "http://127.0.0.1:9/m.gguf")  # nothing listens
+    with pytest.raises(LabError, match="previous default"):
+        lm.ensure(say=lambda _m: None)
+    assert _settings(home)["agent-default-model"] == previous
+
+
+def test_loopback_health_probe_ignores_http_proxy(monkeypatch: pytest.MonkeyPatch) -> None:
+    class H(http.server.BaseHTTPRequestHandler):
+        def do_GET(self) -> None:  # noqa: N802
+            self.send_response(200)
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+
+        def log_message(self, *_a: Any) -> None:
+            pass
+
+    srv = http.server.HTTPServer(("127.0.0.1", 0), H)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    try:
+        monkeypatch.setenv("HTTP_PROXY", "http://127.0.0.1:9")
+        monkeypatch.setenv("http_proxy", "http://127.0.0.1:9")
+        monkeypatch.delenv("NO_PROXY", raising=False)
+        monkeypatch.delenv("no_proxy", raising=False)
+        assert lm.healthy(srv.server_address[1])
+    finally:
+        srv.shutdown()
+        srv.server_close()

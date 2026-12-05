@@ -6,8 +6,8 @@ reads the generated cluster YAML, loads ``CanfarNodeProvider`` as an
 stubbed canfar ``Session`` (:mod:`tests.skaha_stub`). Load is injected through
 Ray's ``LoadMetrics`` the way the monitor does it from GCS.
 
-Skipped where Ray is not installed (the default Pixi env); run with a Ray
-2.60 venv: ``python -m pytest tests/workload/test_autoscaler_scenarios.py``.
+Skipped where Ray is not installed (the default Pixi env); run in a Ray venv:
+``bash scripts/ci-ray.sh``, or ``python -m pytest tests/workload/test_autoscaler_scenarios.py``.
 """
 
 from __future__ import annotations

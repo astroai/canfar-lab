@@ -194,7 +194,7 @@ def lab_state(
     return {
         "ok": True,
         "version": display_version(),
-        "user": os.environ.get("USER", ""),
+        "user": snap_mod._current_user(),
         "session": session_info(),
         "snapshot_root": str(snap_mod.snapshot_root()),
         "agents": agent_state["agents"],
@@ -528,9 +528,22 @@ class LabHandler(BaseHTTPRequestHandler):
         with contextlib.suppress(OSError):
             os.write(self.lab.runner.log_fd, line.encode("utf-8", "replace"))
 
+    def _unread_body(self) -> bool:
+        """True when the request carried a body this handler never read."""
+        if getattr(self, "_body_read", False):
+            return False
+        try:
+            return int(self.headers.get("Content-Length") or 0) != 0
+        except ValueError:
+            return True
+
     def _send(
         self, status: int, body: bytes, ctype: str, headers: dict[str, str] | None = None
     ) -> None:
+        # A reply sent before the body was read (auth refusal, 404, too
+        # large) must close the connection: on keep-alive the leftover
+        # bytes would be parsed, and logged, as the next request.
+        unread = self._unread_body()
         self.send_response(status)
         self.send_header("Content-Type", ctype)
         self.send_header("Content-Length", str(len(body)))
@@ -539,6 +552,9 @@ class LabHandler(BaseHTTPRequestHandler):
         self.send_header("Referrer-Policy", "no-referrer")
         for k, v in (headers or {}).items():
             self.send_header(k, v)
+        if unread:
+            self.send_header("Connection", "close")
+            self.close_connection = True
         self.end_headers()
         if self.command != "HEAD":
             self.wfile.write(body)
@@ -558,8 +574,10 @@ class LabHandler(BaseHTTPRequestHandler):
             raise LabError("Request body too large.")
         if not length:
             return {}
+        raw = self.rfile.read(length)
+        self._body_read = True
         try:
-            data = json.loads(self.rfile.read(length))
+            data = json.loads(raw)
         except ValueError as exc:
             raise LabError("Request body is not JSON.") from exc
         if not isinstance(data, dict):
@@ -608,6 +626,7 @@ class LabHandler(BaseHTTPRequestHandler):
         self._dispatch("DELETE")
 
     def _dispatch(self, method: str) -> None:
+        self._body_read = False
         url = urlsplit(self.path)
         path = url.path.rstrip("/") or "/"
         query = parse_qs(url.query)
@@ -716,6 +735,8 @@ class LabHandler(BaseHTTPRequestHandler):
         self.send_header("Connection", "close")
         self.end_headers()
         self.close_connection = True
+        if self.command == "HEAD":
+            return
         last_beat = time.monotonic()
         while True:
             rows, done = runner.lines_since(found, index, timeout=1.0)

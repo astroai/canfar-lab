@@ -7,6 +7,8 @@ import re
 import subprocess
 import sys
 
+import pytest
+
 _ANSI = re.compile(r"\x1b\[[0-9;]*m")
 
 
@@ -46,3 +48,44 @@ def test_lab_dispatch_usage_names_canfar_lab() -> None:
     )
     assert proc.returncode == 0, proc.stderr
     assert "Usage: canfar lab cluster" in _help_text(proc)
+
+
+_LOCK_ERROR = """
+import sys
+import canfar_lab.cli.status as status
+from canfar_lab.errors import LabError
+
+def held(*_a, **_k):
+    raise LabError("Timed out waiting for /home/u/.canfar/lab/x.lock", hint="retry")
+
+status.collect_resources = held
+via = sys.argv[1]
+if via == "canfar":
+    sys.argv = ["canfar", "lab", "status"]
+    from canfar.cli.main import main
+elif via == "dispatch":
+    sys.argv = ["canfar", "lab", "status"]
+    from canfar_lab.cli.dispatch import main
+else:
+    sys.argv = ["canfar-lab", "status"]
+    from canfar_lab.cli.main import main_entry as main
+raise SystemExit(main())
+"""
+
+
+@pytest.mark.parametrize("via", ["canfar", "dispatch", "canfar-lab"])
+def test_lab_error_is_a_message_on_every_entry_point(via: str, tmp_path) -> None:
+    """A LabError (e.g. a lock timeout) is 'Error: …' and exit 1, never a traceback."""
+    env = os.environ.copy()
+    env["HOME"] = str(tmp_path)
+    proc = subprocess.run(
+        [sys.executable, "-c", _LOCK_ERROR, via],
+        check=False,
+        capture_output=True,
+        text=True,
+        env=env,
+        timeout=120,
+    )
+    assert proc.returncode == 1, proc.stderr
+    assert "Traceback" not in proc.stderr
+    assert "Timed out waiting for" in proc.stderr

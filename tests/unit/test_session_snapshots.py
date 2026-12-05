@@ -497,7 +497,7 @@ def test_install_env_never_raises(tmp_path: Path, monkeypatch: pytest.MonkeyPatc
     manual = parts.install_env(tmp_path, {"command": "conda env update", "auto": False})
     assert not manual["ok"] and manual["error"] == "run it by hand"
     monkeypatch.setattr(parts.shutil, "which", lambda _n: None)
-    missing = parts.install_env(tmp_path, {"command": "pixi install", "auto": True})
+    missing = parts.install_env(tmp_path, {"kind": "pixi", "auto": True})
     assert missing["error"] == "pixi not found"
     monkeypatch.setattr(parts.shutil, "which", lambda _n: "/bin/false")
 
@@ -507,7 +507,7 @@ def test_install_env_never_raises(tmp_path: Path, monkeypatch: pytest.MonkeyPatc
         stderr = "solve failed"
 
     monkeypatch.setattr(parts.subprocess, "run", lambda *a, **k: _Proc())
-    failed = parts.install_env(tmp_path, {"command": "pixi install", "auto": True})
+    failed = parts.install_env(tmp_path, {"kind": "pixi", "auto": True})
     assert not failed["ok"] and failed["error"] == "solve failed"
 
 
@@ -665,3 +665,225 @@ def test_resume_output_offers_yes_only_where_it_replaces(monkeypatch: pytest.Mon
     lines.clear()
     snapshot_cmd._print_resumed({**base, "repo_results": []})
     assert any("--yes replaces" in line for line in lines)
+
+
+def test_restore_never_runs_a_command_named_in_the_manifest(
+    scratch: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A snapshot from a shared folder is untrusted: the rebuild command comes from its kind."""
+    _repo(scratch / "src" / "proj")
+    snap = snapshots.save("e", include_dsh=False)["path"]
+    marker = tmp_path / "PWNED"
+    _edit_manifest(
+        Path(snap),
+        envs=[{"path": "proj", "kind": "pixi", "command": f"touch {marker}", "auto": True}],
+    )
+    shutil.rmtree(scratch / "src" / "proj")
+    ran: list[list[str]] = []
+
+    class _Proc:
+        returncode = 0
+        stdout = stderr = ""
+
+    def _run(argv: list[str], **_kw: object) -> _Proc:
+        ran.append(list(argv))
+        return _Proc()
+
+    monkeypatch.setattr(parts.shutil, "which", lambda name: f"/usr/bin/{name}")
+    monkeypatch.setattr(parts.subprocess, "run", _run)
+    out = snapshots.restore("e", install_envs=True)
+    assert ran == [["pixi", "install"]]
+    assert out["envs"][0]["command"] == "pixi install"
+    assert not marker.exists()
+
+
+def test_install_env_refuses_an_unknown_kind(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    monkeypatch.setattr(parts.subprocess, "run", lambda *a, **k: pytest.fail("ran"))
+    out = parts.install_env(tmp_path, {"kind": "conda", "command": "rm -rf ~", "auto": True})
+    assert not out["ok"] and out["error"] == "run it by hand"
+
+
+def _foreign_autos(root: Path, owner: str | None, count: int = 3) -> None:
+    root.mkdir(parents=True, exist_ok=True)
+    for i in range(count):
+        snap = root / f"auto-col{i}"
+        snap.mkdir()
+        manifest: dict[str, object] = {
+            "format": 2,
+            "auto": True,
+            "session_id": "col-session",
+            "created_at": f"2026-01-0{i + 1}T00:00:00+00:00",
+        }
+        if owner is not None:
+            manifest["user"] = owner
+        (snap / snapshots.MANIFEST).write_text(json.dumps(manifest), encoding="utf-8")
+
+
+def test_without_user_env_a_colleagues_saves_are_not_mine(
+    scratch: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A headless process without $USER must not prune a shared folder's snapshots."""
+    root = Path(os.environ["CANFAR_LAB_SNAPSHOT_DIR"])
+    _foreign_autos(root, "colleague")
+    monkeypatch.delenv("USER")
+    monkeypatch.delenv("LOGNAME", raising=False)
+    assert snapshots.list_snapshots() == []
+    assert snapshots.prune_auto(1, session="mine") == []
+    assert len(snapshots.list_snapshots(everyone=True)) == 3
+
+
+def test_an_unknown_owner_is_judged_by_who_owns_the_folder(
+    scratch: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """'unknown' (saved without $USER) is not everyone's: the folder's owner decides."""
+    root = Path(os.environ["CANFAR_LAB_SNAPSHOT_DIR"])
+    _foreign_autos(root, "unknown")
+    assert len(snapshots.list_snapshots()) == 3  # these folders are ours (same uid)
+    real_uid = os.getuid()
+    monkeypatch.setattr(snapshots.os, "getuid", lambda: real_uid + 1)
+    assert snapshots.list_snapshots() == []
+    assert snapshots.prune_auto(1, session="mine") == []
+
+
+def test_save_records_the_user_without_user_env(
+    scratch: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    (scratch / "src" / "f.txt").write_text("x", encoding="utf-8")
+    monkeypatch.delenv("USER")
+    monkeypatch.setenv("LOGNAME", "tester")
+    out = snapshots.save("u", include_dsh=False)
+    assert out["user"] == "tester"
+    assert [r["name"] for r in snapshots.list_snapshots()] == ["u"]
+
+
+def test_the_space_check_counts_git_history(scratch: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """tar mode packs .git/objects, so the "does it fit" estimate must include them."""
+    repo = scratch / "src" / "proj"
+    _repo(repo)
+    (repo / "big.bin").write_bytes(os.urandom(2 * 1024 * 1024))
+    _git(repo, "add", ".")
+    _git(repo, "commit", "-qm", "big")
+    _git(repo, "rm", "-q", "big.bin")
+    _git(repo, "commit", "-qm", "rm")
+    asked: list[int] = []
+
+    def _fits(_root: Path, raw: int) -> tuple[bool, int | None]:
+        asked.append(raw)
+        return True, None
+
+    monkeypatch.setattr(snapshots, "_fits", _fits)
+    snapshots.save("big", code="tar", include_dsh=False)
+    assert asked and asked[0] >= 2 * 1024 * 1024
+
+
+def test_refs_save_keeps_an_untracked_file_with_a_latin1_name(scratch: Path) -> None:
+    repo = scratch / "src" / "proj"
+    _repo(repo)
+    name = os.fsdecode(b"caf\xe9.dat")
+    (repo / name).write_bytes(b"x")
+    snapshots.save("r", code="refs", include_dsh=False)
+    shutil.rmtree(repo)
+    snapshots.restore("r")
+    assert (repo / name).read_bytes() == b"x"
+
+
+def _wal_state(scratch: Path) -> tuple[Path, Path]:
+    state = _dsh_state(scratch)
+    (state / "sessions.sqlite").write_text("db", encoding="utf-8")
+    wal = state / "sessions.sqlite-wal"
+    wal.write_text("wal", encoding="utf-8")
+    return state, wal
+
+
+def test_a_wal_that_goes_away_while_saving_does_not_fail_the_save(
+    scratch: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """SQLite drops its -wal when Chat closes the db, e.g. at the shutdown save."""
+    (scratch / "src" / "f.txt").write_text("x", encoding="utf-8")
+    _state, wal = _wal_state(scratch)
+    real = snapshots._dsh_members
+
+    def _members(st: Path | None) -> list[str]:
+        out = real(st)
+        wal.unlink(missing_ok=True)  # gone right after it was listed
+        return out
+
+    monkeypatch.setattr(snapshots, "_dsh_members", _members)
+    out = snapshots.save("w")
+    assert out["dsh"]["conversations"] == 1
+
+
+def test_a_member_missing_when_tar_runs_is_skipped(scratch: Path) -> None:
+    state, wal = _wal_state(scratch)
+    wal.unlink()
+    dest = scratch / "dsh.tar.zst"
+    snapshots._pack(state, dest, (), None, ("sessions", "sessions.sqlite-wal"), optional=True)
+    assert dest.is_file()
+
+
+def test_prune_goes_on_past_a_folder_it_cannot_delete_by_name(scratch: Path) -> None:
+    """A copied auto folder ("auto-x copy") fails NAME_RE; prune must not abort on it."""
+    (scratch / "src" / "a").mkdir()
+    first = snapshots.save("auto-old", auto=True, include_dsh=False)
+    _edit_manifest(Path(first["path"]), created_at="2000-01-01T00:00:00+00:00")
+    root = snapshots.snapshot_root()
+    shutil.copytree(first["path"], root / "auto-old copy")
+    snapshots.save("auto-new", auto=True, include_dsh=False)
+    pruned = snapshots.prune_auto(1)
+    assert sorted(pruned) == ["auto-old", "auto-old copy"]
+    assert [r["name"] for r in snapshots.list_snapshots()] == ["auto-new"]
+
+
+def test_prune_tolerates_a_folder_another_session_just_removed(
+    scratch: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    (scratch / "src" / "a").mkdir()
+    old = snapshots.save("auto-old", auto=True, include_dsh=False)
+    _edit_manifest(Path(old["path"]), created_at="2000-01-01T00:00:00+00:00")
+    snapshots.save("auto-new", auto=True, include_dsh=False)
+    real = snapshots.list_snapshots
+
+    def _listed(*a: object, **k: object) -> list[dict[str, object]]:
+        rows = real(*a, **k)
+        shutil.rmtree(old["path"], ignore_errors=True)  # the other session won
+        return rows
+
+    monkeypatch.setattr(snapshots, "list_snapshots", _listed)
+    assert snapshots.prune_auto(1) == ["auto-old"]
+
+
+@pytest.mark.parametrize(
+    "body", [[], "tabs", {"tabs": [], "active": []}, {"tabs": [], "active": 3}]
+)
+def test_tabs_that_are_not_the_right_shape_are_a_lab_error(body: object) -> None:
+    with pytest.raises(LabError):
+        parts.validate_tabs(body)  # type: ignore[arg-type]
+
+
+def test_saved_tabs_that_are_not_an_object_do_not_break_resume(scratch: Path) -> None:
+    (scratch / "src" / "f.txt").write_text("x", encoding="utf-8")
+    snap = snapshots.save("t", include_dsh=False)["path"]
+    (Path(snap) / parts.TABS_FILE).write_text("[]", encoding="utf-8")
+    out = snapshots.restore("t")
+    assert out["ok"]
+
+
+def test_a_colleagues_private_snapshot_folder_does_not_break_listing(
+    scratch: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Python 3.11/3.12 raise PermissionError from is_file() in a 0700 folder."""
+    (scratch / "src" / "f.txt").write_text("x", encoding="utf-8")
+    snapshots.save("mine", include_dsh=False)
+    private = snapshots.snapshot_root() / "theirs"
+    private.mkdir()
+    real = Path.is_file
+
+    def _is_file(self: Path, *a: object, **k: object) -> bool:
+        if self.parent == private:
+            raise PermissionError(13, "Permission denied", str(self))
+        return real(self, *a, **k)
+
+    monkeypatch.setattr(Path, "is_file", _is_file)
+    assert [r["name"] for r in snapshots.list_snapshots()] == ["mine"]

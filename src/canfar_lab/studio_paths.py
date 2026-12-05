@@ -107,6 +107,7 @@ CANFAR_MCP_TOOLS = (
     "job_list",
     "job_logs",
     "job_cancel",
+    "job_wait",
     "cluster_start",
     "cluster_status",
     "cluster_stop",
@@ -120,7 +121,17 @@ CANFAR_MCP_TOOLS = (
 MCP_BIN_ENV = "ASTROAI_STUDIO_MCP_BIN"
 
 #: Banner marking a file as ours, so a hand-written file is never clobbered.
-LAYER_MARK = "# AstroAI Studio"
+LAYER_MARK = "# CANFAR Studio"
+#: Banners earlier releases wrote; files carrying one are still ours.
+LEGACY_LAYER_MARKS = ("# AstroAI Studio",)
+
+
+def is_studio_owned(text: str | None) -> bool:
+    """True when ``text`` carries a Studio banner (current or legacy)."""
+    if not text:
+        return False
+    return any(mark in text for mark in (LAYER_MARK, *LEGACY_LAYER_MARKS))
+
 
 PROFILE_PATCH_FILENAME = "cordis.patch.yml"
 PROFILE_MANIFEST_FILENAME = "package.json"

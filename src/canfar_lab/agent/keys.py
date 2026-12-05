@@ -225,6 +225,13 @@ def _write_credential_ref(home: Path, name: str, value: str | None) -> bool:
 
 def _write_dotenv(home: Path, name: str, value: str | None) -> bool:
     path = openrouter_dotenv_path(home)
+    # Settings serves /api/keys on several threads and the CLI may write at
+    # the same time: an unlocked read-modify-write drops the other key.
+    with _file_lock(path):
+        return _write_dotenv_locked(path, name, value)
+
+
+def _write_dotenv_locked(path: Path, name: str, value: str | None) -> bool:
     lines = path.read_text(encoding="utf-8").splitlines() if path.is_file() else []
     out: list[str] = []
     found = False
@@ -340,15 +347,16 @@ def _save_sync_record(home: Path, record: dict[str, str]) -> None:
 
 
 def _remember_synced(home: Path, name: str, value: str | None) -> None:
-    record = _load_sync_record(home)
-    digest = _digest(value)
-    if record.get(name) == digest:
-        return
-    if digest:
-        record[name] = digest
-    else:
-        record.pop(name, None)
-    _save_sync_record(home, record)
+    with _file_lock(_sync_record_path(home)):
+        record = _load_sync_record(home)
+        digest = _digest(value)
+        if record.get(name) == digest:
+            return
+        if digest:
+            record[name] = digest
+        else:
+            record.pop(name, None)
+        _save_sync_record(home, record)
 
 
 def sync_keys(home: Path | None = None) -> list[str]:

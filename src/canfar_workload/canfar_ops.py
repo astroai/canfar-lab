@@ -295,14 +295,20 @@ class CanfarOps:
     _MANAGER_NAMES = frozenset({"raymgr", "orx-ray-stg", "ray-manager", "astroai-compute"})
 
     def find_manager(self) -> dict[str, Any] | None:
-        """Running or Pending ray-manager session, if any."""
+        """Running or Pending ray-manager session, if any.
+
+        Callers delete what this returns (``cluster stop``, a manager
+        replacement), so a row must run a ray-manager image; a session that
+        only shares one of the names is someone else's work. The names alone
+        decide only for a row that carries no image.
+        """
         for row in self.list_sessions():
             status = str(row.get("status") or "")
             if status not in {"Running", "Pending"}:
                 continue
             image = str(row.get("image") or row.get("imageName") or "").lower()
             name = str(row.get("name") or "").lower()
-            if "ray-manager" in image or name in self._MANAGER_NAMES:
+            if "ray-manager" in image or (not image and name in self._MANAGER_NAMES):
                 return row
         return None
 
@@ -366,14 +372,7 @@ class CanfarOps:
         return str(info.get("status") or "Unknown")
 
     def session_failure_detail(self, session_id: str) -> str | None:
-        info = self.session_info(session_id)
-        if not info:
-            return None
-        for key in ("statusMessage", "message", "reason", "statusDetails", "exitCode"):
-            val = info.get(key)
-            if val not in (None, ""):
-                return f"{key}={val}"
-        return None
+        return row_failure_detail(self.session_info(session_id) or {})
 
     def session_logs(self, session_id: str) -> str:
         logs = self._fresh_session().logs(session_id)
@@ -406,6 +405,15 @@ class CanfarOps:
             return bool(result.get(session_id))
         except Exception:  # noqa: BLE001 — missing auth or unknown session
             return False
+
+
+def row_failure_detail(row: dict[str, Any]) -> str | None:
+    """Why Skaha says a session ended (``key=value``), from a listing or info row."""
+    for key in ("statusMessage", "message", "reason", "statusDetails", "exitCode"):
+        val = row.get(key)
+        if val not in (None, ""):
+            return f"{key}={val}"
+    return None
 
 
 _DEFAULT_REGISTRY_HOST = "images.canfar.net"

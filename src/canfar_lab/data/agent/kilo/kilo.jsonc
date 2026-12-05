@@ -7,6 +7,6 @@
     "webfetch": "ask"
   },
   "instructions": [
-    "${HOME}/.cursor/skills/astroai-lab-workflow/SKILL.md"
+    "${HOME}/.cursor/skills/canfar-lab-workflow/SKILL.md"
   ]
 }

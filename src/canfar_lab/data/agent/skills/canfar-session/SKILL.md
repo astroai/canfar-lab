@@ -1,7 +1,7 @@
 ---
 name: canfar-session
 description: >-
-  CANFAR session layout for AstroAI Studio. Use before launching a headless
+  CANFAR session layout for CANFAR Studio. Use before launching a headless
   job, writing files, or moving data: /scratch, /arc/home, /arc/projects,
   AstroAI images, and where code must live.
 ---

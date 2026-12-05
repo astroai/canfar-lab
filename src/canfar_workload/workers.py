@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import time
 from dataclasses import dataclass
 from typing import Any
@@ -43,7 +44,7 @@ def build_worker_env(settings: ManagerSettings, heartbeat_path: str) -> dict[str
         "RAY_MIN_WORKER_PORT",
         "RAY_MAX_WORKER_PORT",
     ):
-        val = __import__("os").environ.get(key)
+        val = os.environ.get(key)
         if val:
             env[key] = val
     return env

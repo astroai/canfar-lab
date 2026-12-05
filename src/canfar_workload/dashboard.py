@@ -67,6 +67,9 @@ def resolve_dashboard_url(
          — skipped when ``live=False`` (shell ``env export`` / profile).
       3. Live manager still Pending (no connect URL yet) → ``None`` so callers
          poll instead of using a stale persisted URL from a previous manager.
+         When the listing itself failed (unknown, not "no manager"): the
+         active cluster's ``head.json``, else the persisted connect URL,
+         neither probed nor cleared.
       4. Persisted connect URL under ``~/.canfar/lab/ray/clusters/*/connect-url``,
          but only when a quick probe succeeds (or the URL session id matches
          the live manager id). Dead persists are cleared.
@@ -83,12 +86,17 @@ def resolve_dashboard_url(
 
     manager_id: str | None = None
     if live:
-        live_url, manager_visible, manager_id = _live_manager_connect()
+        live_url, manager_visible, manager_id = _live_manager_lookup()
         if live_url:
             return jobs_url_from_connect(live_url)
         if manager_visible:
             # A headless manager has no ingress: use the pod IP it recorded.
             return headless_jobs_url(manager_id)
+        if manager_visible is None:
+            # The listing failed: unknown is not "no manager". Keep what was
+            # persisted and use it; never clear it on one failed `canfar ps`.
+            persisted = read_persisted_connect_url()
+            return headless_jobs_url() or (jobs_url_from_connect(persisted) if persisted else None)
 
     persisted = read_persisted_connect_url()
     if not persisted:
@@ -193,8 +201,19 @@ def headless_jobs_url(manager_id: str | None = None) -> str | None:
 
 
 def _live_manager_connect() -> tuple[str | None, bool, str | None]:
+    """:func:`_live_manager_lookup` with "unknown" read as "not visible".
+
+    For callers that only act on a manager they can see.
+    """
+    connect, visible, manager_id = _live_manager_lookup()
+    return connect, bool(visible), manager_id
+
+
+def _live_manager_lookup() -> tuple[str | None, bool | None, str | None]:
     """Return ``(connect_url, manager_visible, manager_id)`` from CANFAR listing.
 
+    ``manager_visible`` is ``None`` when the listing could not be made (not
+    logged in, a Skaha error): unknown, which is not the same as "no manager".
     When a Running manager has a connect URL, best-effort persist it so
     ``env export`` and later resolution work without another ``canfar ps``.
     """
@@ -203,19 +222,18 @@ def _live_manager_connect() -> tuple[str | None, bool, str | None]:
 
         ops = CanfarOps()
         if not ops.auth_status().authenticated:
-            return None, False, None
+            return None, None, None
         row = ops.find_manager()
-        if not row:
-            return None, False, None
-        connect = str(row.get("connectURL") or row.get("connectUrl") or "").strip()
-        mid = str(row.get("id") or row.get("sessionId") or "").strip() or None
-        if connect:
-            sid = mid or "discovered"
-            with contextlib.suppress(Exception):
-                persist_connect_url(f"mgr-{sid}", connect)
-        return (connect or None), True, mid
     except Exception:  # noqa: BLE001 — discovery must never raise to callers
+        return None, None, None
+    if not row:
         return None, False, None
+    connect = str(row.get("connectURL") or row.get("connectUrl") or "").strip()
+    mid = str(row.get("id") or row.get("sessionId") or "").strip() or None
+    if connect:
+        with contextlib.suppress(Exception):
+            persist_connect_url(f"mgr-{mid or 'discovered'}", connect)
+    return (connect or None), True, mid
 
 
 def _persisted_connect_is_usable(connect_url: str, *, manager_id: str | None) -> bool:
@@ -260,7 +278,9 @@ def _probe_manager_url(connect_url: str) -> bool:
 
 def read_persisted_connect_url() -> str | None:
     """Newest ``connect-url`` file under ~/.canfar/lab/ray/clusters/*/."""
-    clusters = Path.home() / ".canfar" / "lab" / "ray" / "clusters"
+    from canfar_workload.cluster_config import ray_home
+
+    clusters = ray_home() / "clusters"
     if not clusters.is_dir():
         return None
     candidates: list[tuple[float, str]] = []
@@ -298,7 +318,9 @@ def clear_persisted_connect_urls() -> int:
 
     Called on cluster teardown so resolution never points at a dead manager.
     """
-    clusters = Path.home() / ".canfar" / "lab" / "ray" / "clusters"
+    from canfar_workload.cluster_config import ray_home
+
+    clusters = ray_home() / "clusters"
     if not clusters.is_dir():
         return 0
     removed = 0

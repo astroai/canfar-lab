@@ -1,4 +1,4 @@
-"""Submit and watch Ray Jobs (the cluster itself is ``cluster start`` / ``scale``)."""
+"""Submit and watch Ray Jobs (the cluster itself is ``canfar lab cluster start``)."""
 
 from __future__ import annotations
 
@@ -14,9 +14,9 @@ from .models import DataProductRef, ResourceRequest, RunSpec, RunStatus
 
 _DEFAULT_JOBS_ADDRESS = "http://127.0.0.1:8265"
 _ADDRESS_HINT = (
-    "Cannot reach the Ray cluster. Start a ray-manager from the AstroAI hub "
-    "(Start batch compute) or via `canfar lab cluster start`, wait until it is "
-    "Running, then retry. Address discovery is automatic "
+    "Cannot reach the Ray cluster. Start one with `canfar lab cluster start` "
+    "(or Studio Settings > Cluster), wait until it is ready, then retry. "
+    "Address discovery is automatic "
     "(CANFAR_RAY_JOBS_ADDRESS / live manager / persisted connect URL); "
     "inside the manager session localhost:8265 is used. "
     "Do not invent hostnames like ray-manager:8265."
@@ -37,12 +37,6 @@ def _job_submission_client_class() -> type[Any]:
     return JobSubmissionClient
 
 
-def _client_cert() -> tuple[str, str] | str | None:
-    from .manager_client import _client_cert as cert
-
-    return cert()
-
-
 def make_jobs_client(address: str, *, cls: type[Any] | None = None) -> Any:
     """A Ray ``JobSubmissionClient`` that authenticates on CANFAR.
 
@@ -53,6 +47,7 @@ def make_jobs_client(address: str, *, cls: type[Any] | None = None) -> Any:
     addresses (the head itself, or a headless manager's pod IP) get the token
     only.
     """
+    from .manager_client import _client_cert
     from .ray_auth import ray_auth_headers
 
     base = cls or _job_submission_client_class()
@@ -106,7 +101,8 @@ class RayExecutor:
                 if is_auth_failure(exc):
                     detail = str(exc).strip().splitlines()[0] if str(exc).strip() else ""
                     raise RayAuthError(token_refused_message(resolved, detail)) from exc
-                raise ConnectionError(f"{_ADDRESS_HINT} (tried {resolved!r})") from exc
+                why = (str(exc).strip().splitlines() or [type(exc).__name__])[0][:300]
+                raise ConnectionError(f"{_ADDRESS_HINT} (tried {resolved!r}: {why})") from exc
         self._client = client
 
     def submit(self, spec: RunSpec) -> str:
@@ -202,9 +198,9 @@ class RayExecutor:
     ) -> tuple[RunStatus, str]:
         """Block until *run_id* reaches a terminal status.
 
-        Returns ``(status, logs)``.  When *timeout* expires the current
-        status is returned (may be ``UNKNOWN``). *on_status* is called with
-        each new status.
+        Returns ``(status, logs)``.  When *timeout* expires the job's current
+        (not terminal) status is returned: the wait ends, the job does not.
+        *on_status* is called with each new status.
         """
         start = time.monotonic()
         last: RunStatus | None = None
@@ -216,7 +212,7 @@ class RayExecutor:
             if status.terminal:
                 return status, self.logs(run_id)
             if timeout is not None and (time.monotonic() - start) >= timeout:
-                return RunStatus.UNKNOWN, self.logs(run_id)
+                return status, self.logs(run_id)
             time.sleep(poll_interval)
 
     def submit_and_wait(

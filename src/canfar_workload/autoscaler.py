@@ -43,7 +43,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from canfar_workload.canfar_ops import CanfarOps, LaunchError
+from canfar_workload.canfar_ops import CanfarOps, LaunchError, row_failure_detail
 from canfar_workload.cluster_config import ClusterConfig, expand_image
 from canfar_workload.pools import LaunchShape, NodePool, pool_resource_name, ray_memory_split
 from canfar_workload.ray_cluster import parse_worker_ip_from_logs
@@ -127,6 +127,17 @@ def parse_worker_name(cluster: str, name: str) -> tuple[str, int] | None:
     return match.group("pool"), int(match.group("lvl"))
 
 
+# Any cluster's worker (older clusters may have "-" in their name).
+_ANY_WORKER_RE = re.compile(rf"^{WORKER_PREFIX}[a-z][a-z0-9-]*?-s\d+-\d{{12,}}(?:-r\d+)?(?:-\d+)?$")
+
+
+def is_worker_name(name: str, cluster: str | None = None) -> bool:
+    """True for a session name this provider makes (of *cluster*, when given)."""
+    if cluster:
+        return parse_worker_name(cluster, name) is not None
+    return bool(_ANY_WORKER_RE.match(name))
+
+
 @dataclass
 class WorkerSession:
     session_id: str
@@ -202,6 +213,8 @@ class PoolScaler:
         self._last_written: tuple[float, str] = (0.0, "")
         # backoff_until already reported per pool (one event per backoff window).
         self._backoff_logged: dict[str, float] = {}
+        # (reason, workers, pending) already reported per throttled pool.
+        self._throttle_logged: dict[str, tuple[str, int, int]] = {}
         # First time each worker was seen Running with an IP.
         self._up_since: dict[str, float] = {}
         # Session name -> (pool, time) of creates Skaha may or may not have done.
@@ -327,7 +340,7 @@ class PoolScaler:
             if status == "Terminating":
                 continue
             if status in FAILED_STATUSES and sid not in self._deleted:
-                detail = _row_failure_detail(row)
+                detail = row_failure_detail(row)
                 if not detail and lookups < 2:
                     lookups += 1
                     detail = self._failure_from_logs(sid)
@@ -513,8 +526,14 @@ class PoolScaler:
             room = min(pool.max_workers - len(mine) - unsure, pool.max_pending - pending)
             if room <= 0:
                 reason = "max_workers" if len(mine) >= pool.max_workers else "max_pending"
-                self.event(pool_name, "throttled", f"{count} wanted; at {reason}")
+                # Ray asks again every update: one event per situation, so the
+                # event ring keeps the launches and failures that matter.
+                situation = (reason, len(mine), pending)
+                if self._throttle_logged.get(pool_name) != situation:
+                    self._throttle_logged[pool_name] = situation
+                    self.event(pool_name, "throttled", f"{count} wanted; at {reason}")
                 return []
+            self._throttle_logged.pop(pool_name, None)
             count = min(count, room)
             shapes = pool.shapes()
             level = min(st.level, len(shapes) - 1)
@@ -701,14 +720,6 @@ def _num(value: float) -> str:
     return str(int(value)) if float(value).is_integer() else str(value)
 
 
-def _row_failure_detail(row: dict[str, Any]) -> str | None:
-    for key in ("statusMessage", "message", "reason", "statusDetails", "exitCode"):
-        val = row.get(key)
-        if val not in (None, ""):
-            return f"{key}={val}"
-    return None
-
-
 def _load_config_from(
     provider_config: dict[str, Any], cluster_name: str
 ) -> Callable[[], ClusterConfig]:
@@ -718,9 +729,10 @@ def _load_config_from(
     def load() -> ClusterConfig:
         if path:
             with contextlib.suppress(OSError, ValueError):
-                return ClusterConfig.from_dict(json.loads(Path(path).read_text(encoding="utf-8")))
+                data = json.loads(Path(path).read_text(encoding="utf-8"))
+                return ClusterConfig.from_dict(data, strict=False)
         if isinstance(inline, dict):
-            return ClusterConfig.from_dict(inline)
+            return ClusterConfig.from_dict(inline, strict=False)
         raise RuntimeError(f"no cluster config for {cluster_name} (path={path!r})")
 
     return load
@@ -831,7 +843,8 @@ def gc_autoscaler_sessions(
     The manager runs this at start and on each status poll (review item F9/F14
     cleanup: when a manager dies its workers exit as Failed). With
     ``include_live`` it deletes every worker of the cluster (``cluster stop``).
-    Returns the deleted session IDs.
+    Only names the provider makes (:func:`is_worker_name`) are touched, never a
+    session that merely starts with ``ray-as-``. Returns the deleted session IDs.
     """
     prefix = autoscaler_worker_prefix(cluster_name) if cluster_name else WORKER_PREFIX
     try:
@@ -844,6 +857,8 @@ def gc_autoscaler_sessions(
         status = str(row.get("status") or "Unknown")
         sid = str(row.get("id") or "").strip()
         if not sid or status == "Terminating":
+            continue
+        if not is_worker_name(str(row.get("name") or ""), cluster_name):
             continue
         if status in TERMINAL_STATUSES or include_live:
             try:
@@ -859,6 +874,53 @@ def destroy_autoscaler_workers(
 ) -> list[str]:
     """Delete every ``ray-as-*`` session (of one cluster when named)."""
     return gc_autoscaler_sessions(ops or CanfarOps(), cluster_name, include_live=True)
+
+
+# Teardown after the manager is deleted. A worker create the autoscaler sent
+# just before can still become a session some seconds later, so one sweep is
+# not enough: sweep until no new worker has appeared for SWEEP_QUIET_S.
+SWEEP_QUIET_S = 30.0
+SWEEP_POLL_S = 5.0
+SWEEP_LIMIT_S = 240.0
+MANAGER_GONE_LIMIT_S = 120.0
+_sweep_clock = time.monotonic
+_sweep_sleep = time.sleep
+
+
+def wait_manager_gone(ops: CanfarOps, session_id: str) -> bool:
+    """Poll until the deleted manager is no longer Running/Pending (bounded)."""
+    start = _sweep_clock()
+    while True:
+        try:
+            row = ops.find_manager()
+        except Exception as exc:  # noqa: BLE001 — a failed listing is not "gone"
+            logger.warning("waiting for the manager to go: list failed (%s)", exc)
+        else:
+            if row is None or str(row.get("id") or "") != session_id:
+                return True
+        if _sweep_clock() - start >= MANAGER_GONE_LIMIT_S:
+            return False
+        _sweep_sleep(SWEEP_POLL_S)
+
+
+def sweep_workers_until_quiet(ops: CanfarOps, cluster_name: str | None = None) -> list[str]:
+    """Delete the cluster's workers until none has appeared for ``SWEEP_QUIET_S``.
+
+    Call only once the manager is gone, or its autoscaler replaces what this
+    deletes. Same scope as :func:`destroy_autoscaler_workers`. Bounded by
+    ``SWEEP_LIMIT_S``; returns every deleted session ID.
+    """
+    deleted: list[str] = []
+    start = last_found = _sweep_clock()
+    while True:
+        found = gc_autoscaler_sessions(ops, cluster_name, include_live=True)
+        now = _sweep_clock()
+        if found:
+            deleted.extend(found)
+            last_found = now
+        if now - last_found >= SWEEP_QUIET_S or now - start >= SWEEP_LIMIT_S:
+            return deleted
+        _sweep_sleep(SWEEP_POLL_S)
 
 
 _DESTROY_RETRIES = 3
@@ -964,7 +1026,7 @@ def write_autoscaling_config(
     manager env at launch time and are accepted for compatibility.
     """
     del ray_head_port, heartbeat_path, spill_dir
-    from canfar_workload.cluster_config import autoscaling_yaml_text
+    from canfar_workload.cluster_config import autoscaling_yaml_text, safe_cluster_name
 
     idle = (
         idle_timeout_minutes
@@ -982,9 +1044,11 @@ def write_autoscaling_config(
         max_workers=max_workers,
         pending_minutes=int(os.environ.get("RAY_AUTOSCALING_PENDING_TIMEOUT_MINUTES", "15")),
     )
+    # The provider validates the config; RAY_CLUSTER_ID may be mgr-<session>.
     config = ClusterConfig(
-        name=cluster_name, idle_timeout_minutes=max(1, idle), pools={"cpu": pool}
+        name=safe_cluster_name(cluster_name), idle_timeout_minutes=max(1, idle), pools={"cpu": pool}
     )
+    config.validate()
     text = autoscaling_yaml_text(config, ray_version=ray_version)
     doc = json.loads(text.split("\n", 1)[1])
     doc["provider"]["config"].pop("cluster_config_path", None)

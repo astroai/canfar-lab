@@ -35,7 +35,7 @@ def test_missing_data_command_stays_on_git(tmp_path: Path) -> None:
     )
     assert out["ok"] is False
     assert out["transport"] == "off"
-    assert "v1.5" in out["hint"]
+    assert "pip install -U canfar" in out["hint"]
 
 
 def test_arc_user_env(monkeypatch) -> None:

@@ -675,14 +675,6 @@ def relocate_agent_runtime_state(home: Path, *, dry_run: bool) -> list[str]:
         return []
 
 
-def write_stamp(home: Path, mode: str, *, dry_run: bool) -> None:
-    if dry_run:
-        return
-    from canfar_lab.agent.setup_state import record_setup_ok
-
-    record_setup_ok(home, mode=mode)
-
-
 @dataclass(frozen=True)
 class SetupResult:
     """Structured result for agent setup (wizard / --json)."""

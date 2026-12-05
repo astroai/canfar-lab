@@ -11,7 +11,6 @@ from pathlib import Path
 
 from canfar_lab.agent.install_bins import (
     BINARY_SOURCE_HOME,
-    BINARY_SOURCE_LEGACY,
     BINARY_SOURCE_MANAGED,
     BINARY_SOURCE_MISSING,
     BINARY_SOURCE_OTHER,
@@ -25,7 +24,6 @@ from canfar_lab.agent.install_bins import (
     classify_binary,
     clear_legacy_scratch_binary,
     home_bin_candidates,
-    legacy_scratch_bin_roots,
     list_tools,
     list_tools_status,
     managed_bin_roots,
@@ -354,15 +352,9 @@ def _uninstall_tool_locked(
             result = _remove_file(home_bin, f"home-binary:{binary}", dry_run=dry_run)
             if result:
                 results.append(result)
-    if not dry_run:
+    if not dry_run and clean_home:
         # Install path clears home shadows; remove only touches home with --clean-home.
-        if clean_home:
-            clear_legacy_scratch_binary(binary)
-    else:
-        for root in legacy_scratch_bin_roots():
-            leg = root / binary
-            if leg.is_file() or leg.is_symlink():
-                results.append(RemoveResult(f"legacy-binary:{binary}", "would_remove", str(leg)))
+        clear_legacy_scratch_binary(binary)
 
     # 2. Best-effort npm uninstall for npm-installed tools (binary removal
     #    above is authoritative; this just cleans the node_modules tree).
@@ -429,7 +421,6 @@ def _uninstall_tool_locked(
 
 __all__ = [
     "BINARY_SOURCE_HOME",
-    "BINARY_SOURCE_LEGACY",
     "BINARY_SOURCE_MANAGED",
     "BINARY_SOURCE_MISSING",
     "BINARY_SOURCE_OTHER",
@@ -455,7 +446,6 @@ __all__ = [
     "find_curl_binary",
     "home_bin_candidates",
     "install_tool",
-    "legacy_scratch_bin_roots",
     "list_tools",
     "list_tools_status",
     "managed_bin_roots",

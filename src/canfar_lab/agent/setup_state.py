@@ -13,15 +13,16 @@ from typing import Any
 
 from canfar_lab.agent.bundle_path import bundle_root
 from canfar_lab.core.pathlock import path_lock
+from canfar_lab.utils.env import env_int
 
-GIT_TIMEOUT_SEC = int(os.environ.get("CANFAR_LAB_AGENT_GIT_TIMEOUT", "120"))
+GIT_TIMEOUT_SEC = env_int("CANFAR_LAB_AGENT_GIT_TIMEOUT", 120)
 # Self-bootstrapping installers (hermes bootstraps its own uv/python/node and
 # clones a repo; goose/kilo/opencode curl-installers are similar) routinely take
 # several minutes. 300s was too tight — 1500s is the value verified end-to-end
 # in a container E2E (gives `_curl_pipe_bash` a bash budget of ~1000s vs ~197s
 # at 300) while still failing fast on a hung network.
-INSTALL_TIMEOUT_SEC = int(os.environ.get("CANFAR_LAB_AGENT_INSTALL_TIMEOUT", "1500"))
-LOCK_TIMEOUT_SEC = int(os.environ.get("CANFAR_LAB_AGENT_LOCK_TIMEOUT", "30"))
+INSTALL_TIMEOUT_SEC = env_int("CANFAR_LAB_AGENT_INSTALL_TIMEOUT", 1500)
+LOCK_TIMEOUT_SEC = env_int("CANFAR_LAB_AGENT_LOCK_TIMEOUT", 30)
 
 
 def lab_state_dir(home: Path | None = None) -> Path:
@@ -139,16 +140,6 @@ def record_setup_failed(
     atomic_write_text(failed_path(home), line)
 
 
-def append_setup_log(home: Path | None, text: str) -> None:
-    home = home or Path.home()
-    path = log_path(home)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    with path.open("a", encoding="utf-8") as fh:
-        fh.write(text)
-        if not text.endswith("\n"):
-            fh.write("\n")
-
-
 @contextmanager
 def agent_setup_lock(
     home: Path | None = None,
@@ -258,7 +249,3 @@ def _log_tail(home: Path, *, n: int = 40) -> str:
     except OSError:
         return ""
     return "\n".join(lines[-n:])
-
-
-def dump_json(data: Any) -> str:
-    return json.dumps(data, indent=2) + "\n"

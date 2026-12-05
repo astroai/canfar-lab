@@ -10,16 +10,6 @@ def _combined(capsys) -> str:
     return captured.out + captured.err
 
 
-def test_env_list_table_empty(capsys) -> None:
-    ui.env_list_table([])
-    assert "No saved environments" in _combined(capsys)
-
-
-def test_env_list_table_with_rows(capsys) -> None:
-    ui.env_list_table([{"name": "mylab", "kind": "pixi", "saved_at": "t", "path": "/save/mylab"}])
-    assert "mylab" in _combined(capsys)
-
-
 def test_status_human(capsys) -> None:
     from canfar_lab.core.storage import ArcProjectInfo, QuotaLine
 
@@ -111,3 +101,17 @@ def test_format_text() -> None:
     row = "  kilo         ✓      ✓      home    7.4.11"
     assert "[bold" not in ui._format_text(row)
     assert ui._format_text("  kilo auth") == "  kilo auth"
+
+
+def test_messages_are_text_not_markup(capsys) -> None:
+    """Git's '! [rejected] main -> main' and paths with brackets print as written."""
+    from canfar_lab import ui
+
+    ui.print_error("! [rejected] main -> main (non-fast-forward)")
+    ui.print_hint("  team:    /arc/projects/x [rw]")
+    ui.print_warn("cannot open /proc/a[/b]")  # a stray closing tag must not raise
+    out = capsys.readouterr()
+    text = out.out + out.err
+    assert "[rejected]" in text
+    assert "[rw]" in text
+    assert "/proc/a[/b]" in text

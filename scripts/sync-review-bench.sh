@@ -44,11 +44,11 @@ preset = dst / "presets" / "review-bench" / "preset.yml"
 preset.write_text(
     "name: CANFAR Studio Team\n"
     "description: >-\n"
-    "  AstroAI Studio chaired multi-persona team — science reviewers plus CANFAR\n"
+    "  CANFAR Studio chaired multi-persona team — science reviewers plus CANFAR\n"
     "  expert, devops, plot master, desloper, innovator, and devil's advocate —\n"
     "  blind round, cross-examination, evidence-gated verdicts. Coding agent is the\n"
     "  default Studio New session; pick this preset for Team review. Also:\n"
-    "  `canfar lab panel run` (headless).\n"
+    "  `canfar lab studio review run` (headless).\n"
     "order: 10\n",
     encoding="utf-8",
 )

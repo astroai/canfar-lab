@@ -6,7 +6,7 @@
 # pixi project:  pixi install && pixi run python script.py  (versions in pixi.lock)
 # uv project:    uv sync && uv run python script.py          (versions in uv.lock)
 #
-# Platform CLI upgrade (this session):  upgrade-cadc-tools.sh --upgrade astroai-lab
+# Platform CLI upgrade (this session):  upgrade-cadc-tools.sh --upgrade canfar-lab
 # Agent overview:                       canfar lab agent list
 # Plugins (MCP/rules/tools):            canfar lab agent plugins list
 # Plugins (e.g. ray MCP):               canfar lab agent plugins install ray-manager-mcp

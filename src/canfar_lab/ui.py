@@ -52,9 +52,18 @@ def _format_text(text: str) -> str:
     return re.sub(r"`([^`]+)`", r"[bold #ffaf00]\1[/bold #ffaf00]", text)
 
 
+def _plain(text: str) -> str:
+    """Message text for Rich: brackets print as written (``[rejected]``, ``[rw]``)."""
+    if not isinstance(text, str):
+        return text
+    from rich.markup import escape
+
+    return _format_text(escape(text))
+
+
 def print_error(message: str) -> None:
     note_error(message)
-    formatted = _format_text(message)
+    formatted = _plain(message)
     if "\n  " in formatted:
         msg, hint = formatted.split("\n  ", 1)
         console.print(f"[bold red]Error:[/bold red] {msg}")
@@ -64,11 +73,11 @@ def print_error(message: str) -> None:
 
 
 def print_ok(message: str) -> None:
-    console.print(f"[bold green]✓[/bold green] {_format_text(message)}")
+    console.print(f"[bold green]✓[/bold green] {_plain(message)}")
 
 
 def print_hint(message: str) -> None:
-    console.print(f"[dim]{_format_text(message)}[/dim]")
+    console.print(f"[dim]{_plain(message)}[/dim]")
 
 
 def print_markup(message: str) -> None:
@@ -77,11 +86,11 @@ def print_markup(message: str) -> None:
 
 
 def print_info(message: str) -> None:
-    console.print(f"[bold #00d7ff]{_format_text(message)}[/bold #00d7ff]")
+    console.print(f"[bold #00d7ff]{_plain(message)}[/bold #00d7ff]")
 
 
 def print_warn(message: str) -> None:
-    console.print(f"[bold yellow]Warning:[/bold yellow] {_format_text(message)}")
+    console.print(f"[bold yellow]Warning:[/bold yellow] {_plain(message)}")
 
 
 @contextmanager
@@ -96,21 +105,6 @@ def progress_task(description: str, *, quiet: bool = False) -> Generator[None, N
     ) as progress:
         progress.add_task(description, total=None)
         yield
-
-
-def env_list_table(rows: list[dict[str, str]]) -> None:
-    if not rows:
-        print_hint("No saved environments.")
-        print_hint("  canfar lab save mylab")
-        return
-    table = Table(title="Saved environments")
-    table.add_column("Name")
-    table.add_column("Kind")
-    table.add_column("Saved")
-    table.add_column("Path")
-    for row in rows:
-        table.add_row(row["name"], row["kind"], row["saved_at"], row["path"])
-    console.print(table)
 
 
 def status_human(

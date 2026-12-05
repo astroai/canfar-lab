@@ -93,7 +93,7 @@ canfar-lab --install-completion bash
 | Your project | `$WORK` pixi/uv env | `pixi.lock` / `uv.lock` |
 
 ```bash
-upgrade-cadc-tools.sh --upgrade astroai-lab
+upgrade-cadc-tools.sh --upgrade canfar-lab
 ```
 
 ## More

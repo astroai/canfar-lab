@@ -80,3 +80,41 @@ def test_only_interactive_shells_hook_the_prompt(tmp_path: Path) -> None:
     assert "pc=_astroai_keys_load" in _run(
         tmp_path, 'echo "pc=${PROMPT_COMMAND:-}"', interactive=True
     )
+
+
+def test_key_reload_throttle_forks_nothing_per_command(tmp_path: Path) -> None:
+    """DEBUG runs before every simple command: a $(date) there costs ~20 ms each."""
+    out = _run(tmp_path, "trap -p DEBUG", interactive=True)
+    assert "_astroai_keys" in out
+    assert "$(" not in out and "`" not in out
+
+
+def test_failed_env_export_says_so(tmp_path: Path) -> None:
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    stub = bin_dir / "canfar-lab"
+    stub.write_text("#!/bin/sh\necho 'Traceback: boom' >&2\nexit 3\n", encoding="utf-8")
+    stub.chmod(0o755)
+    proc = subprocess.run(
+        ["bash", "--noprofile", "--norc", "-c", f'source "{_PROFILE}"'],
+        env={"HOME": str(tmp_path), "PATH": f"{bin_dir}:/usr/bin:/bin"},
+        capture_output=True,
+        text=True,
+        timeout=60,
+        check=False,
+    )
+    assert "canfar lab env export failed" in proc.stderr
+
+
+@pytest.mark.skipif(shutil.which("dash") is None, reason="needs dash")
+def test_sourcing_from_sh_is_silent(tmp_path: Path) -> None:
+    proc = subprocess.run(
+        ["dash", "-c", f'. "{_PROFILE}"; echo sourced'],
+        env={"HOME": str(tmp_path), "PATH": "/usr/bin:/bin"},
+        capture_output=True,
+        text=True,
+        timeout=60,
+        check=False,
+    )
+    assert proc.stderr == ""
+    assert "sourced" in proc.stdout

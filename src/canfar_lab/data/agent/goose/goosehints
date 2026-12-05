@@ -2,5 +2,5 @@
 
 Use rg/fd/gh before asking for full file reads. Code lives in $WORK; data + caches live on $SCRATCH.
 Install deps with pixi install or uv sync (lockfiles in this repo). Commit + git push (or canfar lab save) before the session ends.
-Platform CLIs (canfar, cadcget, astroai-lab): /opt/astroai/venv/cadc — upgrade-cadc-tools.sh for in-session bumps.
+Platform CLIs (canfar, cadcget, canfar-lab): /opt/canfar/bin — upgrade-cadc-tools.sh for in-session bumps.
 For Python: pixi run python … or uv run python … from the project root.

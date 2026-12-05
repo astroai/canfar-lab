@@ -264,19 +264,28 @@ def _copy(src: Path, dest: Path, say: Say) -> None:
 def _download(url: str, dest: Path, say: Say) -> None:
     import httpx
 
-    with (
-        httpx.stream("GET", url, follow_redirects=True, timeout=60.0) as reply,
-        dest.open("wb") as fout,
-    ):
-        if reply.status_code != 200:
-            raise LabError(f"Download failed: HTTP {reply.status_code} from {url}")
-        total = int(reply.headers.get("content-length") or MODEL_SIZE)
-        tick = _progress(say, "downloading", total)
-        done = 0
-        for chunk in reply.iter_bytes(16 * 1024 * 1024):
-            fout.write(chunk)
-            done += len(chunk)
-            tick(done)
+    try:
+        with (
+            httpx.stream("GET", url, follow_redirects=True, timeout=60.0) as reply,
+            dest.open("wb") as fout,
+        ):
+            if reply.status_code != 200:
+                raise LabError(f"Download failed: HTTP {reply.status_code} from {url}")
+            total = int(reply.headers.get("content-length") or MODEL_SIZE)
+            tick = _progress(say, "downloading", total)
+            done = 0
+            for chunk in reply.iter_bytes(16 * 1024 * 1024):
+                fout.write(chunk)
+                done += len(chunk)
+                tick(done)
+    except httpx.HTTPError as exc:
+        # Connect errors and timeouts are not OSError: say what failed, so
+        # callers that restore Chat's default on LabError still do.
+        raise LabError(
+            f"Download failed: {type(exc).__name__}: {exc}",
+            hint=f"Check the network, or stage a copy: canfar lab model stage --to DIR "
+            f"(then set ${MODEL_DIR_ENV}).",
+        ) from exc
 
 
 def _fetch_verified(dest: Path, fill: Callable[[Path], None], say: Say) -> None:
@@ -422,7 +431,9 @@ def healthy(port: int, timeout: float = 2.0) -> bool:
     import httpx
 
     try:
-        return httpx.get(f"http://127.0.0.1:{port}/health", timeout=timeout).status_code == 200
+        # trust_env=False: a loopback probe must never go through $HTTP_PROXY.
+        url = f"http://127.0.0.1:{port}/health"
+        return httpx.get(url, timeout=timeout, trust_env=False).status_code == 200
     except httpx.HTTPError:
         return False
 
@@ -641,13 +652,14 @@ class _Store:
     """Where dsh keeps Models: ``settings.yaml`` until imported, then the profile patch."""
 
     def __init__(self, home: Path) -> None:
-        from canfar_lab.studio_layer import LAYER_MARK, dsh_home, studio_patch_path
+        from canfar_lab.studio_layer import dsh_home, studio_patch_path
+        from canfar_lab.studio_paths import is_studio_owned
 
         self.settings = dsh_home(home) / "settings.yaml"
         self.patch = studio_patch_path(home)
         patch_owned = False
         with contextlib.suppress(OSError):
-            patch_owned = LAYER_MARK in self.patch.read_text(encoding="utf-8")
+            patch_owned = is_studio_owned(self.patch.read_text(encoding="utf-8"))
         self.use_patch = patch_owned and not self.settings.is_file()
 
     def _doc(self) -> dict[str, Any]:

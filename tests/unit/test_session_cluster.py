@@ -148,7 +148,7 @@ def test_live_headless_manager_is_found_by_its_head_record(
     """A headless manager has no connect URL: its address is head.json's pod IP."""
     import canfar_workload.dashboard as dash
 
-    monkeypatch.setattr(dash, "_live_manager_connect", lambda: (None, True, "mgr1"))
+    monkeypatch.setattr(cluster, "_list_manager", lambda: (None, True, "mgr1"))
     monkeypatch.setattr(
         dash,
         "headless_jobs_url",
@@ -173,7 +173,7 @@ def test_stale_export_falls_back_to_a_live_headless_manager(
 
     monkeypatch.setattr(wl, "cluster_status_payload", _status)
     monkeypatch.setattr(wl, "dashboard_url_payload", lambda address=None: address)
-    monkeypatch.setattr(dash, "_live_manager_connect", lambda: (None, True, "mgr1"))
+    monkeypatch.setattr(cluster, "_list_manager", lambda: (None, True, "mgr1"))
     monkeypatch.setattr(dash, "headless_jobs_url", lambda manager_id=None: live)
     result = cluster.status()
     assert result["state"] == "running" and result["address"] == live
@@ -192,3 +192,55 @@ def test_token_refused_is_not_reported_as_no_cluster(monkeypatch: pytest.MonkeyP
     result = cluster.status()
     assert result["state"] == "unauthorized" and result["running"] is False
     assert "token" in result["message"] and "HTTP 401" in result["detail"]
+
+
+def test_a_failed_canfar_listing_does_not_forget_the_cluster_address(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Expired login or a listing error is "unknown", not "no manager": keep the address."""
+    import canfar_workload.canfar_ops as ops_mod
+    import canfar_workload.dashboard as dash
+
+    address = "https://x/session/contrib/abc/dashboard"
+    monkeypatch.setenv("CANFAR_RAY_JOBS_ADDRESS", address)
+
+    def _busy(address: str | None = None) -> dict[str, Any]:
+        raise ConnectionError("manager busy")
+
+    class _Ops:
+        def auth_status(self) -> Any:
+            raise RuntimeError("Skaha listing failed")
+
+    monkeypatch.setattr(wl, "cluster_status_payload", _busy)
+    monkeypatch.setattr(ops_mod, "CanfarOps", _Ops)
+    cleared: list[bool] = []
+    monkeypatch.setattr(dash, "clear_persisted_connect_urls", lambda: cleared.append(True) or 1)
+    cluster.status()
+    assert cleared == []
+    assert __import__("os").environ.get("CANFAR_RAY_JOBS_ADDRESS") == address
+
+
+def test_a_listing_that_finds_no_manager_still_forgets_the_address(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import canfar_workload.canfar_ops as ops_mod
+    import canfar_workload.dashboard as dash
+
+    monkeypatch.setenv("CANFAR_RAY_JOBS_ADDRESS", "https://x/session/contrib/old/dashboard")
+
+    def _gone(address: str | None = None) -> dict[str, Any]:
+        raise RuntimeError("404")
+
+    class _Ops:
+        def auth_status(self) -> Any:
+            return type("A", (), {"authenticated": True})()
+
+        def find_manager(self) -> None:
+            return None
+
+    monkeypatch.setattr(wl, "cluster_status_payload", _gone)
+    monkeypatch.setattr(ops_mod, "CanfarOps", _Ops)
+    cleared: list[bool] = []
+    monkeypatch.setattr(dash, "clear_persisted_connect_urls", lambda: cleared.append(True) or 1)
+    assert cluster.status()["state"] == "none"
+    assert cleared == [True]

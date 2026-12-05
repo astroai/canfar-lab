@@ -32,6 +32,8 @@ Create a pixi or uv project under the work directory.
 canfar lab init mylab
 canfar lab init mylab --uv --no-git
 canfar lab init mylab --dir ~/src
+canfar lab --dry-run init mylab      # say what would be created; create nothing
+canfar lab --json init mylab         # {"ok": true, "path": ..., "kind": "pixi"}
 ```
 
 ### `canfar lab clone REPO [REPO…]`
@@ -54,7 +56,9 @@ canfar lab clone owner/repo --to $SRCDIR/custom
 `origin` (fast-forward only; refuses dirty trees unless `--force`). Prints the
 short HEAD SHA after clone/update. Forks get an `upstream` remote when GitHub
 reports a parent. `--dir` sets the parent source directory (any number of
-repos). `--to` is the exact destination for one repo only.
+repos). `--to` is the exact destination for one repo only. With `--json`,
+stdout is one document with a row per repo (`cloned`, `updated`,
+`would-clone`, `would-update` or `failed`).
 
 ```bash
 canfar lab clone owner/a owner/b
@@ -79,7 +83,9 @@ The script's folder (or `--cwd`) is uploaded as the job's working directory.
 head and only its tasks need workers). Tasks' own `num_cpus`, `memory` and
 pool resources are what make the autoscaler add workers. Progress (submitted,
 pending, running, finished) goes to stderr, the job's log to stdout; the exit
-status is the job's. Ctrl-C stops waiting, not the job.
+status is the job's. Ctrl-C and `--timeout` stop the wait, not the job: the
+status line then shows the job still running (exit 1), and `canfar lab jobs
+wait <id>` waits again.
 
 ### `canfar lab cluster`
 
@@ -90,7 +96,7 @@ One Ray cluster per user. Workloads share it through typed node pools.
 | `cluster start` | Write the cluster config (`~/.canfar/lab/ray/clusters/<name>/`), start the manager if needed and wait until it is ready. Ray adds `ray-as-*` workers per pool when jobs need them |
 | `cluster status` | Cluster, manager and dashboard URLs, Ray nodes (or why they are unknown), the manager's CANFAR login, and per pool: running/starting/pending (oldest Pending age), launches, failures, refusals, OOM kills, backoff and the last error with its age |
 | `cluster pools` | Pools, launch shapes and the Ray resource each pool advertises |
-| `cluster stop` | Delete the workers **and** the manager (the config stays) |
+| `cluster stop` | Delete the manager, then the workers (the config stays). It deletes only the session running a `ray-manager` image and sessions named like autoscaler workers (`ray-as-<cluster>-<pool>-s<n>-<ms>…`), sweeping until none has appeared for 30 s so a worker created as the manager went is not left behind; your other sessions are never touched |
 | `cluster dashboard` | Print the Ray Dashboard URL. `proxy` / `iframe` for notebooks |
 
 `start` options:
@@ -120,8 +126,13 @@ running manager (Ray autoscaler v1 and v2 both re-read the config every
 update); `start` lists each change it applied, or says there were none.
 Changing the manager itself (mode, image, size, autoscaler version, GCS
 timeout) replaces it and names the setting, but never while jobs are RUNNING
-or PENDING unless `--force`. If the manager session fails to start, `start`
-stops waiting and shows Skaha's reason.
+or PENDING unless `--force`; if Skaha does not delete the old manager, `start`
+changes nothing and says so. If the manager session fails to start, `start`
+stops waiting and shows Skaha's reason. `--timeout` (default 1800 s) bounds
+the whole wait. Another session's `start` or `stop` holds
+`~/.canfar/lab/ray/control.lock`; a second one waits up to 120 s
+(`CANFAR_LAB_CLUSTER_LOCK_TIMEOUT`), then stops with the lock's path. A lock
+left by a session that died is taken over after 10 minutes.
 `--json` returns `cluster`, `mode`, `manager_url`, `jobs_address`,
 `dashboard_url`, `dashboard_hint`, `cluster_phase`, `joined_workers`,
 `autoscaling`, `pools`, and `created_manager`, `replaced_manager` (with
@@ -150,7 +161,7 @@ flexible first, retries, and a resumable ledger.
 
 | Command | What it does |
 |---------|----------------|
-| `fanout run MANIFEST` | Launch and supervise until every unit is done or failed (`--once` for one step, `--dry-run`, `--max-active`, `--ledger DIR`, `--poll S`) |
+| `fanout run MANIFEST` | Launch and supervise until every unit is done or failed (`--once` for one step, `--dry-run` (or `canfar lab --dry-run`), `--max-active`, `--ledger DIR`, `--poll S`) |
 | `fanout status MANIFEST` | Counts per state; failed units with Skaha's or the log's last error (`--json`) |
 | `fanout cancel MANIFEST` | Stop a fanout: delete its live sessions (tracked or not) and stop a running supervisor; units go back to queued |
 
@@ -172,7 +183,13 @@ Sessions are `fo-<name>-<unit>-a<attempt>`. The ledger
 Each launch is written to the ledger before Skaha is asked, so a supervisor
 killed mid-launch does not run that unit twice. One supervisor per ledger:
 `fanout run` holds `<ledger>/supervisor.lock` and a second one is refused
-while the first runs. A session that leaves Skaha's listing between polls is
+while the first runs. The holder renews it every step and between Skaha calls
+of a long step; another supervisor takes it over only after it has gone
+unrenewed for the stale age (at least 300 s, 5 polls). Renewal never writes
+over another supervisor's lock (it is moved aside and checked, then replaced
+by a hard link that fails if a new lock exists), so a supervisor that lost it
+stops at its next renew. One limit: a supervisor frozen past the stale age
+(a suspended pod) finishes the one Skaha call it woke up in before it stops. A session that leaves Skaha's listing between polls is
 looked up by ID; one Skaha has no record of is retried after two minutes,
 since nothing says whether it finished: set `done_marker` when a unit must
 not run twice.
@@ -180,6 +197,8 @@ not run twice.
 ### `canfar lab jobs`
 
 `list` / `status` / `logs` / `wait` / `cancel` / `submit`. Same Jobs API as `run`.
+The MCP server (`canfar-lab mcp serve`) has a tool for each (`job_wait`
+included) and for `cluster start/status/pools/stop`, with the same options.
 
 ```bash
 canfar lab jobs list
@@ -206,7 +225,9 @@ canfar lab save mylab --env-only [--full]    # old: lockfiles of this project on
 
 Resume a snapshot (default: the newest) into your code folder (or `--to`).
 Projects that exist are kept unless `--yes` (the current copy is moved aside).
-`--install` rebuilds pixi / uv environments; otherwise the command is printed.
+`--install` rebuilds pixi / uv environments (only `pixi install` or `uv sync`,
+chosen from the restored project's own files, never a command read from the
+snapshot); otherwise the command is printed.
 An environment-only save is restored the old way.
 
 ```bash
@@ -264,6 +285,36 @@ canfar lab clean
 canfar lab clean --yes
 canfar lab clean --yes --saves
 canfar lab clean --dry-run
+```
+
+### `canfar lab open [TAB|FILE] [FILE]`
+
+Inside a Studio session, print the URL of a tab (`chat`, `terminal`,
+`jupyter`, `marimo`, `vscode`, `settings`) or of a file opened in JupyterLab
+or marimo. The host comes from the Skaha session; `CANFAR_LAB_SESSION_BASE_URL`
+overrides it.
+
+```bash
+canfar lab open                                  # Chat
+canfar lab open jupyter notebooks/analysis.ipynb
+canfar lab open analysis.ipynb                   # .ipynb opens in JupyterLab, other files in VS Code
+canfar lab open settings
+```
+
+On a laptop only Chat exists (served by `canfar lab studio`).
+
+### `canfar lab model status|use|ensure|stage`
+
+An opt-in free local model for Chat (Gemma 4 E2B on the session CPU; needs
+6 GB of RAM and 2 cores; weights on `$SCRATCH`, never `$HOME`). Details:
+[studio.md](studio.md) → A free local model.
+
+```bash
+canfar lab model status
+canfar lab model use local        # copy/download the weights, start llama-server, make it Chat's default
+canfar lab model use provider     # stop it and restore the previous default
+canfar lab model ensure           # session start: bring it back if chosen (Chat keeps its default if it cannot)
+canfar lab model stage --to /arc/projects/<project>/models/gemma-4-e2b   # operators; then set CANFAR_LAB_MODEL_DIR
 ```
 
 ### `canfar lab studio`
@@ -567,6 +618,7 @@ current dir under `/arc/projects` or set explicitly.
 | Variable | Purpose |
 |----------|---------|
 | `SRCDIR` / `WORK` / `SCRATCH` / `PROJECT` | Set explicitly to override detected session paths. `SRCDIR` wins over `WORK` |
+| `CANFAR_LAB_WORK_DIR` / `CANFAR_LAB_SCRATCH_DIR` | Explicit source and scratch dirs; they win over everything else. `config.yaml` `scratch_dir` beats plain `SCRATCH`, but `SRCDIR` / `WORK` beat a YAML `work_dir` (see [config.md](config.md)) |
 | `CANFAR_LAB_WORK_ON_SCRATCH` | Set `0` to keep `SRCDIR` on the container overlay (`/srcdir`) instead of `$SCRATCH/src` |
 | `CANFAR_LAB_SAVE_DIR` | Env saves dir (default: `~/.canfar/lab/saves`) |
 | `CANFAR_LAB_BIN_DIR` | User CLI install dir (default: `$SCRATCH/.local/bin`) |
@@ -575,6 +627,8 @@ current dir under `/arc/projects` or set explicitly.
 | `NPM_CONFIG_PREFIX` | Fallback npm prefix when `CANFAR_LAB_NPM_PREFIX` is unset |
 | `CANFAR_LAB_CONFIG_DIR` | Workbench config dir (default: `~/.canfar/lab`; earlier releases used `~/.astroai/lab`, moved here on first run and left as a symlink, with `~/.astroai/ray` -> `~/.canfar/lab/ray`) |
 | `CANFAR_LAB_PYTHONPATH` | Extra `PYTHONPATH` entries (colon-separated) |
+| `CANFAR_LAB_SNAPSHOT_DIR` | Where `save` writes session snapshots (default: `~/.canfar/lab/snapshots`) |
+| `CANFAR_LAB_SESSION_BASE_URL` | Base URL `open` builds tab links on (default: from the Skaha session) |
 | `PYTHONPATH` | Existing entries are preserved and merged into the export |
 
 ### XDG, cache, and runtime dirs
@@ -627,6 +681,11 @@ build-time defaults.
 | `CANFAR_LAB_AGENT_GIT_TIMEOUT` | Git-op timeout, seconds (default: `120`) |
 | `CANFAR_LAB_AGENT_INSTALL_TIMEOUT` | CLI-install timeout, seconds (default: `1500`; self-bootstrapping installers like hermes need more than 300) |
 | `CANFAR_LAB_AGENT_LOCK_TIMEOUT` | Setup-lock timeout, seconds (default: `30`) |
+| `CANFAR_LAB_SNAPSHOT_TIMEOUT` | Limit for one tar/zstd step of `save`/`resume`, seconds (default: `3600`) |
+| `CANFAR_LAB_RESUME_INSTALL_TIMEOUT` | Limit for `resume --install` per environment, seconds (default: `1800`) |
+| `CANFAR_LAB_LOCK_TIMEOUT` / `CANFAR_LAB_LOCK_STALE_AGE` | Wait for a state lock / age after which an abandoned lock is broken, seconds (defaults: `30` / `600`) |
+
+Numeric values that are empty or not integers fall back to the default.
 | `ASTROAI_SESSION_KIND` | Session kind label for `agent list --ui` (default: `unknown`) |
 | `ASTROAI_AGENT_WIZARD_PORT` | Agent wizard port (default: `4792`) |
 | `ASTROAI_OPENWORKER_PORT` | OpenWorker port (default: `5000`) |

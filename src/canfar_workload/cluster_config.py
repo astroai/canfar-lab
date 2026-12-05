@@ -28,6 +28,7 @@ still sources that file when no cluster config exists (older CLIs).
 from __future__ import annotations
 
 import json
+import logging
 import os
 import re
 from dataclasses import asdict, dataclass, field
@@ -37,12 +38,24 @@ from typing import Any
 
 from canfar_workload.pools import NodePool, default_pools
 
+logger = logging.getLogger(__name__)
+
 # No "-": worker sessions are ray-as-<cluster>-<pool>-…, and pool names use "-",
 # so a hyphenated cluster ("c1-big") would share a prefix with another ("c1").
 _CLUSTER_NAME_RE = re.compile(r"^[a-z][a-z0-9]{0,19}$")
 DEFAULT_CLUSTER_NAME = "default"
 MANAGER_MODES = ("headless", "contributed")
 _HEAD_TYPE = "ray.head.default"
+
+
+def safe_cluster_name(raw: str) -> str:
+    """*raw* as a valid cluster name: lowercase letters and digits, letter first.
+
+    For names that come from elsewhere (``RAY_CLUSTER_ID`` is ``mgr-<session>``
+    on a manager without a cluster config): ``mgr-u4n3gbxq`` -> ``mgru4n3gbxq``.
+    """
+    name = re.sub(r"[^a-z0-9]", "", raw.lower()).lstrip("0123456789")[:20]
+    return name or DEFAULT_CLUSTER_NAME
 
 
 def ray_home() -> Path:
@@ -154,17 +167,48 @@ class ClusterConfig:
         return data
 
     @classmethod
-    def from_dict(cls, data: dict[str, Any]) -> ClusterConfig:
+    def from_dict(cls, data: dict[str, Any], *, strict: bool = True) -> ClusterConfig:
+        """A config from a mapping. Unknown keys raise unless ``strict=False``.
+
+        ``strict=False`` is for ``cluster.json`` and the autoscaler YAML, which
+        a newer canfar-lab may have written (a manager image is often older
+        than the CLI): unknown keys are dropped with a logged warning. What
+        users write (pools files, ``--pool``) stays strict.
+        """
         data = dict(data)
         pools_raw = data.pop("pools", None) or {}
         known = set(cls.__dataclass_fields__)
-        unknown = set(data) - known
-        if unknown:
-            raise ValueError(f"cluster config: unknown keys {sorted(unknown)}")
-        pools = {name: NodePool.from_dict(name, spec) for name, spec in pools_raw.items()}
+        unknown = sorted(set(data) - known)
+        if unknown and strict:
+            raise ValueError(f"cluster config: unknown keys {unknown}")
+        dropped: list[str] | None = None if strict else list(unknown)
+        data = {k: v for k, v in data.items() if k in known}
+        pools = {
+            name: NodePool.from_dict(name, spec, unknown_keys=dropped)
+            for name, spec in pools_raw.items()
+        }
+        if dropped:
+            _warn_unknown_keys(str(data.get("name") or "default"), dropped)
         config = cls(**data, pools=pools or default_pools())
         config.validate()
         return config
+
+
+_warned_unknown: set[tuple[str, tuple[str, ...]]] = set()
+
+
+def _warn_unknown_keys(name: str, keys: list[str]) -> None:
+    """Once per process and key set: status polls load the config often."""
+    key = (name, tuple(keys))
+    if key in _warned_unknown:
+        return
+    _warned_unknown.add(key)
+    logger.warning(
+        "cluster %s: ignoring settings this canfar-lab does not know (%s); "
+        "a newer version wrote them",
+        name,
+        ", ".join(keys),
+    )
 
 
 def load_cluster_config(name: str | None = None) -> ClusterConfig | None:
@@ -177,7 +221,7 @@ def load_cluster_config(name: str | None = None) -> ClusterConfig | None:
         data = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return None
-    return ClusterConfig.from_dict(data)
+    return ClusterConfig.from_dict(data, strict=False)
 
 
 def active_cluster_name() -> str | None:

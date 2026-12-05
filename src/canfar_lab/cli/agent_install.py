@@ -191,7 +191,7 @@ def _install_one_agent(tool: str, *, dry_run: bool, setup: bool = True) -> None:
 
 def _agents_to_restore() -> list[str]:
     """Remembered agents whose CLI is not on this session's $SCRATCH."""
-    from canfar_lab.agent.install import BINARY_SOURCE_LEGACY, BINARY_SOURCE_MISSING
+    from canfar_lab.agent.install import BINARY_SOURCE_MISSING
     from canfar_lab.agent.registry import get_registry_agent
     from canfar_lab.agent.setup_state import remembered_agents
 
@@ -200,7 +200,7 @@ def _agents_to_restore() -> list[str]:
         if get_registry_agent(tool) is None and tool not in agent_install.TOOLS:
             continue
         source = agent_install.classify_binary(agent_install.tool_binary(tool))["source"]
-        if source in (BINARY_SOURCE_MISSING, BINARY_SOURCE_LEGACY):
+        if source == BINARY_SOURCE_MISSING:
             missing.append(tool)
     return missing
 

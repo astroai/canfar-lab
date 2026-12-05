@@ -282,6 +282,27 @@ def test_prepare_keeps_dsh_settings_rows(home: Path) -> None:
     assert providers["openai"]["apiKeyEnv"] == "OPENAI_API_KEY"
 
 
+def test_layer_written_under_the_old_banner_is_still_ours(home: Path) -> None:
+    """Files from releases that wrote "# AstroAI Studio" are regenerated, not kept."""
+    directory = sp.profile_dir(home)
+    directory.mkdir(parents=True)
+    (directory / sp.PROFILE_PATCH_FILENAME).write_text(
+        "# AstroAI Studio — the `astroai` profile's own patch layer.\n"
+        "- id: llm-pi-ai\n"
+        "  config:\n"
+        "    providers:\n"
+        "      openai:\n"
+        "        apiKeyEnv: OPENAI_API_KEY\n",
+        encoding="utf-8",
+    )
+    plan = sp.plan_studio_profile(home, profile="laptop")
+    assert plan.layer_yaml.startswith(sp.LAYER_MARK)
+    assert sp.LAYER_MARK == "# CANFAR Studio"
+    doc = load_patch(plan.layer_yaml)
+    providers = next(row for row in doc if row.get("id") == "llm-pi-ai")["config"]["providers"]
+    assert providers["openai"]["apiKeyEnv"] == "OPENAI_API_KEY"
+
+
 # ── apply ───────────────────────────────────────────────────────────────────
 
 

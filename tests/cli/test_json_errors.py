@@ -120,3 +120,34 @@ def test_cluster_status_unreachable_manager_is_an_error_not_a_traceback() -> Non
     )
     assert res.exit_code == 1
     assert json.loads(res.stdout)["ok"] is False
+
+
+def test_agent_update_dry_run_prints_json() -> None:
+    code, data = _json(["--json", "--dry-run", "agent", "update"])
+    assert code == 0
+    assert data["ok"] is True and data["dry_run"] is True
+
+
+def test_deleted_working_directory_is_a_clean_error(tmp_path: Path) -> None:
+    """A shell left in a removed folder gets a message, not a traceback."""
+    import os
+    import sys
+
+    gone = tmp_path / "gone"
+    gone.mkdir()
+    code = (
+        "import os, sys; os.chdir(sys.argv[1]); os.rmdir(sys.argv[1]); "
+        "sys.argv = ['canfar-lab', '--json', 'status']; "
+        "from canfar_lab.cli.main import main_entry; main_entry()"
+    )
+    proc = subprocess.run(
+        [sys.executable, "-c", code, str(gone)],
+        capture_output=True,
+        text=True,
+        timeout=120,
+        env={**os.environ, "HOME": str(tmp_path)},
+    )
+    assert proc.returncode == 1
+    assert "Traceback" not in proc.stderr
+    doc = json.loads(proc.stdout)
+    assert doc["ok"] is False and "folder" in doc["error"]

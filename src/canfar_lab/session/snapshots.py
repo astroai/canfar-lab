@@ -45,6 +45,7 @@ from typing import Any
 
 from canfar_lab.errors import LabError
 from canfar_lab.session import snapshot_parts as parts
+from canfar_lab.utils.env import env_int
 
 MANIFEST = "manifest.json"
 SRC_ARCHIVE = "src.tar.zst"
@@ -64,7 +65,7 @@ DSH_MEMBERS = (
 )
 AUTO_PREFIX = "auto-"
 NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
-TAR_TIMEOUT_SEC = int(os.environ.get("CANFAR_LAB_SNAPSHOT_TIMEOUT", "3600"))
+TAR_TIMEOUT_SEC = env_int("CANFAR_LAB_SNAPSHOT_TIMEOUT", 3600)
 #: Room left free on the snapshot disk after a save; below it, code is not tarred.
 _HEADROOM = 200 * 1024 * 1024
 
@@ -210,9 +211,17 @@ def _pack(
     excludes: tuple[str, ...],
     timeout: float | None = None,
     members: tuple[str, ...] = (".",),
+    *,
+    optional: bool = False,
 ) -> None:
-    """Pack *members* of *source* (default: all of it) into *dest* (tar + zstd)."""
+    """Pack *members* of *source* (default: all of it) into *dest* (tar + zstd).
+
+    *optional*: a member that is gone by the time tar reads it is skipped
+    (SQLite removes its ``-wal``/``-shm`` when the last connection closes).
+    """
     cmd = ["tar", "--use-compress-program=zstd -T0 -3", "-C", str(source)]
+    if optional:
+        cmd.append("--ignore-failed-read")
     cmd += [f"--exclude={pattern}" for pattern in excludes]
     cmd += ["-cf", str(dest), *members]
     try:
@@ -266,12 +275,18 @@ def repo_summary(src: Path) -> list[dict[str, Any]]:
 # --------------------------------------------------------------------------
 
 
-def _walk(src: Path, excludes: tuple[str, ...]) -> tuple[int, int, int, list[str]]:
+def _walk(
+    src: Path, excludes: tuple[str, ...], git_objects: list[Path] | None = None
+) -> tuple[int, int, int, list[str]]:
+    """Count, size and newest mtime under *src*, skipping *excludes* and
+    ``.git/objects`` (whose dirs are appended to *git_objects* when given)."""
     import fnmatch
 
     count = size = newest = 0
     names: list[str] = []
     for dirpath, dirnames, filenames in os.walk(src):
+        if git_objects is not None and "objects" in dirnames and dirpath.endswith(".git"):
+            git_objects.append(Path(dirpath) / "objects")
         dirnames[:] = [
             d
             for d in dirnames
@@ -310,7 +325,10 @@ def _members_fingerprint(root: Path, members: list[str]) -> str:
         if path.is_dir():
             files, size, newest, _ = parts.tree_stats(path)
         else:
-            st = path.stat()
+            try:
+                st = path.stat()
+            except OSError:  # removed since it was listed (a SQLite -wal)
+                continue
             files, size, newest = 1, st.st_size, int(st.st_mtime_ns)
         rows.append(f"{m}={files}:{size}:{newest}")
     return ";".join(rows)
@@ -380,14 +398,26 @@ def _snapshot_path(name: str, root: Path | None) -> Path:
 
 
 def _current_user() -> str:
-    return os.environ.get("USER", "").strip()
+    """$USER, $LOGNAME, the passwd name, else the uid: never empty."""
+    from canfar_lab.core.session_common import user_tag
+
+    return user_tag()
 
 
-def _owned(manifest: dict[str, Any], me: str) -> bool:
+def _owned(manifest: dict[str, Any], me: str, folder: Path) -> bool:
     """Saved by *me*? A snapshot folder on /arc/projects is shared with the
-    group: a colleague's snapshots must never be resumed by default or pruned."""
+    group: a colleague's snapshots must never be resumed by default or pruned.
+
+    A manifest without a real owner (older saves, or ``"unknown"``) belongs to
+    whoever owns its folder.
+    """
     owner = str(manifest.get("user") or "").strip()
-    return not me or not owner or owner in (me, "unknown")
+    if owner and owner != "unknown":
+        return owner == me
+    try:
+        return folder.stat().st_uid == os.getuid()
+    except OSError:
+        return False
 
 
 def list_snapshots(root: Path | None = None, *, everyone: bool = False) -> list[dict[str, Any]]:
@@ -403,13 +433,18 @@ def list_snapshots(root: Path | None = None, *, everyone: bool = False) -> list[
     me = "" if everyone else _current_user()
     rows: list[dict[str, Any]] = []
     for entry in root.iterdir():
-        if entry.name.startswith(".") or not (entry / MANIFEST).is_file():
+        if entry.name.startswith("."):
+            continue
+        try:  # Python < 3.13 raises on a colleague's private (0700) folder
+            if not (entry / MANIFEST).is_file():
+                continue
+        except OSError:
             continue
         try:
             manifest = _read_manifest(entry)
         except LabError:
             continue
-        if "format" not in manifest or not _owned(manifest, me):
+        if "format" not in manifest or (me and not _owned(manifest, me, entry)):
             continue
         rows.append({**manifest, "name": entry.name, "path": str(entry)})
     rows.sort(key=lambda r: str(r.get("created_at") or ""), reverse=True)
@@ -569,10 +604,13 @@ def save(
     warnings: list[str] = []
     src_fp = None
     if has_src:
-        count, size, newest, names = _walk(src, patterns)
+        objects: list[Path] = []
+        count, size, newest, names = _walk(src, patterns, objects)
         digest = hashlib.sha256("\0".join(names).encode()).hexdigest()[:12]
         src_fp = f"{count}:{size}:{newest}:{digest}"
         if mode == "tar":
+            # The fingerprint skips .git/objects; the tarball does not.
+            size += sum(parts.tree_stats(o)[1] for o in objects)
             fits, free = _fits(root, size)
             if not fits:
                 mode = "refs"
@@ -633,6 +671,8 @@ def save(
 
         dsh: dict[str, Any] = {}
         if state is not None and dsh_members:
+            # Packing the code can take minutes: list again, just before use.
+            dsh_members = _dsh_members(state) or dsh_members
             fp = _members_fingerprint(state, dsh_members)
             fps["dsh"] = fp
             if _put(
@@ -641,7 +681,7 @@ def save(
                 "dsh",
                 fp,
                 base,
-                lambda d: _pack(state, d, (), timeout, tuple(dsh_members)),
+                lambda d: _pack(state, d, (), timeout, tuple(dsh_members), optional=True),
             ):
                 reused.append("Chat history")
             sessions = state / "sessions"
@@ -694,7 +734,7 @@ def save(
             "format": FORMAT_VERSION,
             "name": name,
             "created_at": datetime.now(UTC).isoformat(timespec="microseconds"),
-            "user": os.environ.get("USER", "").strip() or "unknown",
+            "user": _current_user(),
             "session_id": session,
             "src": str(src) if has_src else None,
             "code_mode": mode if has_src else None,
@@ -905,12 +945,14 @@ def restore(
             continue
         filled = parts.restore_env_files(snap / parts.ENV_DIR / parts.safe_name(rel), project)
         ready = (project / ".pixi").is_dir() or (project / ".venv").is_dir()
-        row = {"path": rel, "kind": env.get("kind"), "command": env.get("command"), "ready": ready}
+        # Kind and command come from the restored files, never the manifest's text.
+        local = parts.env_info(project) or {"kind": env.get("kind"), "command": "", "auto": False}
+        row = {"path": rel, "kind": local["kind"], "command": local["command"], "ready": ready}
         if filled:
             row["filled"] = filled
-        if install_envs and not ready and env.get("auto"):
-            log(f"Installing the {env.get('kind')} environment of {rel} …")
-            row["install"] = parts.install_env(project, env)
+        if install_envs and not ready and local.get("auto"):
+            log(f"Installing the {local['kind']} environment of {rel} …")
+            row["install"] = parts.install_env(project, local)
             row["ready"] = bool(row["install"].get("ok"))
         envs_out.append(row)
 
@@ -1017,6 +1059,13 @@ def prune_auto(keep: int, root: Path | None = None, session: str | None = None) 
         seen.append(sid)
         if len(seen) > KEEP_OTHER_SESSIONS:
             doomed.append(str(row["name"]))
+    # By folder, not by name: a copied folder ("auto-x copy") is listed but
+    # is not a valid name, and a folder another session pruned first is
+    # already gone. Neither may stop the rest (or fail the automatic save).
+    base = root or snapshot_root()
     for name in doomed:
-        delete(name, root)
+        snap = base / name
+        if snap.parent != base or name in ("", ".", ".."):
+            continue
+        shutil.rmtree(snap, ignore_errors=True)
     return doomed

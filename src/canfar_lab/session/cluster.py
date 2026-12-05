@@ -45,19 +45,41 @@ def dashboard_url(address: str | None = None) -> str | None:
 _ADDRESS_ENV = ("CANFAR_RAY_JOBS_ADDRESS", "ASTROAI_RAY_JOBS_ADDRESS", "RAY_DASHBOARD_URL")
 
 
-def _live_manager() -> tuple[str | None, bool, str | None]:
+def _list_manager() -> tuple[str | None, bool | None, str | None]:
+    """(connect URL, manager session visible, manager id) from the CANFAR listing.
+
+    ``visible`` is ``None`` when the listing could not be made (not logged in,
+    Skaha error): unknown, which is not the same as "no manager".
+    """
+    from canfar_workload.canfar_ops import CanfarOps
+    from canfar_workload.dashboard import persist_connect_url
+
+    try:
+        ops = CanfarOps()
+        if not ops.auth_status().authenticated:
+            return None, None, None
+        row = ops.find_manager()
+    except Exception:  # noqa: BLE001 — discovery must never raise to callers
+        return None, None, None
+    if not row:
+        return None, False, None
+    connect = str(row.get("connectURL") or row.get("connectUrl") or "").strip()
+    manager_id = str(row.get("id") or row.get("sessionId") or "").strip() or None
+    if connect:
+        with contextlib.suppress(Exception):
+            persist_connect_url(f"mgr-{manager_id or 'discovered'}", connect)
+    return (connect or None), True, manager_id
+
+
+def _live_manager() -> tuple[str | None, bool | None, str | None]:
     """(jobs address, manager session visible, manager session id) from CANFAR.
 
     A contributed manager has a connect URL; a headless one is reached on the
-    pod IP its ``head.json`` records.
+    pod IP its ``head.json`` records. ``visible`` is ``None`` when unknown.
     """
-    from canfar_workload.dashboard import (
-        _live_manager_connect,
-        headless_jobs_url,
-        jobs_url_from_connect,
-    )
+    from canfar_workload.dashboard import headless_jobs_url, jobs_url_from_connect
 
-    connect, visible, manager_id = _live_manager_connect()
+    connect, visible, manager_id = _list_manager()
     if connect:
         return jobs_url_from_connect(connect), visible, manager_id
     return (headless_jobs_url(manager_id) if visible else None), visible, manager_id
@@ -111,7 +133,7 @@ def status(address: str | None = None) -> dict[str, Any]:
         detail = _message(exc)
         exported = address is None and any(os.environ.get(n) for n in _ADDRESS_ENV)
         # An explicit address that fails is just down; with none, ask CANFAR.
-        live, visible, manager_id = _live_manager() if address is None else (None, False, None)
+        live, visible, manager_id = _live_manager() if address is None else (None, None, None)
         if exported and live:
             try:
                 payload = cluster_status_payload(live)
@@ -120,7 +142,9 @@ def status(address: str | None = None) -> dict[str, Any]:
             else:
                 os.environ["CANFAR_RAY_JOBS_ADDRESS"] = live
                 return _running(payload, live)
-        if exported and not visible:
+        if exported and visible is False:
+            # Only when CANFAR answered and has no manager: a failed listing
+            # (expired login, Skaha error) must not drop a working address.
             _forget_stale_address()
         if visible and not live:
             return _not_running(

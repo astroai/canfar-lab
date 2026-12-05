@@ -70,18 +70,6 @@ def _materialize(home: Path, rel: str, content: str) -> None:
 # ---------------------------------------------------------------------------
 
 
-def test_agent_config_path_resolves_tilde(tmp_path: Path) -> None:
-    home = tmp_path / "home"
-    home.mkdir()
-    path = ac.agent_config_path("hermes", home=home)
-    assert path == home / ".hermes" / "config.yaml"
-
-
-def test_agent_config_path_unknown_agent() -> None:
-    with pytest.raises(LabError, match="Unknown agent"):
-        ac.agent_config_path("not-an-agent")
-
-
 def test_config_format_declared(tmp_path: Path) -> None:
     assert ac.config_format("hermes") == "yaml"
     assert ac.config_format("openclaw") == "json5"
@@ -454,3 +442,14 @@ def test_cli_install_cline_runs_setup(tmp_path: Path, monkeypatch: pytest.Monkey
     assert notes.is_file(), result.output
     assert "Cline on CANFAR" in notes.read_text(encoding="utf-8")
     assert "config:" in result.output or "cline-notes" in result.output
+
+
+def test_dry_run_show_writes_nothing(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A missing config is normally scaffolded on first read; not under --dry-run."""
+    home = tmp_path / "home"
+    home.mkdir()
+    monkeypatch.setenv("HOME", str(home))
+    result = runner.invoke(app, ["--dry-run", "agent", "config", "codex"])
+    assert result.exit_code == 1
+    written = [p for p in home.rglob("*") if p.is_file()]
+    assert written == []

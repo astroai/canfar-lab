@@ -50,6 +50,12 @@ def _session_cache_root(work: Path, scratch: Path | None) -> Path:
     return Path("/tmp") / f".cache-{user_tag()}"
 
 
+def _env_path_or(var: str, default: Path) -> Path:
+    """``$var`` when set and non-empty; ``VAR=`` is unset, not ``Path("")`` (".")."""
+    raw = os.environ.get(var, "").strip()
+    return Path(raw) if raw else default
+
+
 def _session_cache_path(var: str, default: Path, work: Path, scratch: Path | None) -> Path:
     """Scratch-backed caches win over image build-time ENV when scratch is mounted.
 
@@ -355,7 +361,7 @@ def resolve_session_env(*, ensure: bool = True) -> SessionEnv:
     bin_dir = user_bin_dir(work, install_scratch_dir())
     runtime = runtime_root(work, cache_base)
     home = Path.home()
-    xdg_config = Path(os.environ.get("XDG_CONFIG_HOME", str(home / ".config")))
+    xdg_config = _env_path_or("XDG_CONFIG_HOME", home / ".config")
     # Keep XDG_DATA_HOME on $HOME for small durable agent/jupyter specs;
     # package download caches use XDG_CACHE_HOME / explicit *_CACHE_* vars.
     # When a scratch disk exists, bulk data lands there instead so agent
@@ -364,8 +370,8 @@ def resolve_session_env(*, ensure: bool = True) -> SessionEnv:
         xdg_data = _session_cache_path("XDG_DATA_HOME", cache_root / "data", work, cache_base)
         xdg_state = _session_cache_path("XDG_STATE_HOME", cache_root / "state", work, cache_base)
     else:
-        xdg_data = Path(os.environ.get("XDG_DATA_HOME", str(home / ".local" / "share")))
-        xdg_state = Path(os.environ.get("XDG_STATE_HOME", str(home / ".local" / "state")))
+        xdg_data = _env_path_or("XDG_DATA_HOME", home / ".local" / "share")
+        xdg_state = _env_path_or("XDG_STATE_HOME", home / ".local" / "state")
     xdg_cache = _session_cache_path("XDG_CACHE_HOME", cache_root, work, cache_base)
 
     if cache_base is not None:
@@ -377,10 +383,10 @@ def resolve_session_env(*, ensure: bool = True) -> SessionEnv:
         tmp = _session_cache_path("TMPDIR", tmp_default, work, cache_base)
         pixi_home = _session_runtime_path("PIXI_HOME", runtime / "pixi", cache_base)
     else:
-        hf = Path(os.environ.get("HF_HOME", str(xdg_cache / "huggingface")))
-        torch = Path(os.environ.get("TORCH_HOME", str(xdg_cache / "torch")))
-        tmp = Path(os.environ.get("TMPDIR", str(work / f".tmp-{user_tag()}")))
-        pixi_home = Path(os.environ.get("PIXI_HOME", str(xdg_data / "pixi")))
+        hf = _env_path_or("HF_HOME", xdg_cache / "huggingface")
+        torch = _env_path_or("TORCH_HOME", xdg_cache / "torch")
+        tmp = _env_path_or("TMPDIR", work / f".tmp-{user_tag()}")
+        pixi_home = _env_path_or("PIXI_HOME", xdg_data / "pixi")
 
     env = SessionEnv(
         work_dir=work,
@@ -424,6 +430,25 @@ def resolve_session_env(*, ensure: bool = True) -> SessionEnv:
     if ensure:
         env.ensure_dirs()
     return env
+
+
+# profile.sh appends a few lines per shell to boot.log on the shared /arc home.
+BOOT_LOG_MAX_BYTES = 256 * 1024
+
+
+def rotate_boot_log() -> None:
+    """Move boot.log to boot.log.1 once it passes BOOT_LOG_MAX_BYTES.
+
+    Runs inside the ``env export`` that profile.sh already calls, so rotation
+    costs one stat per shell and no extra process. One backup is kept.
+    """
+    custom = os.environ.get("CANFAR_LAB_CONFIG_DIR", "").strip()
+    log = (Path(custom) if custom else config_dir()) / "boot.log"
+    try:
+        if log.stat().st_size > BOOT_LOG_MAX_BYTES:
+            os.replace(log, log.with_name("boot.log.1"))
+    except OSError:  # missing, or a race with another shell: never fail env export
+        pass
 
 
 def export_shell(*, ensure: bool = True) -> str:

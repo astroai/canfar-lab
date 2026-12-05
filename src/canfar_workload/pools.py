@@ -141,7 +141,14 @@ class NodePool:
         return asdict(self)
 
     @classmethod
-    def from_dict(cls, name: str, data: dict[str, Any]) -> NodePool:
+    def from_dict(
+        cls, name: str, data: dict[str, Any], *, unknown_keys: list[str] | None = None
+    ) -> NodePool:
+        """A pool from a mapping; unknown keys raise.
+
+        With ``unknown_keys`` (a list to fill), unknown keys are dropped and
+        named there instead: for ``cluster.json`` written by a newer version.
+        """
         known = set(cls.__dataclass_fields__)
         data = dict(data)
         data.pop("name", None)
@@ -150,8 +157,11 @@ class NodePool:
             if alias in data:
                 data.setdefault(real, data.pop(alias))
         unknown = set(data) - known
-        if unknown:
+        if unknown and unknown_keys is None:
             raise ValueError(f"pool {name}: unknown keys {sorted(unknown)}")
+        if unknown and unknown_keys is not None:
+            unknown_keys.extend(f"pools.{name}.{key}" for key in sorted(unknown))
+            data = {k: v for k, v in data.items() if k in known}
         pool = cls(name=name, **data)
         pool.validate()
         return pool

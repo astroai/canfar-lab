@@ -438,7 +438,7 @@ def pin_mcp_bin(home: Path, mcp_bin: str, *, dry_run: bool = False) -> str | Non
 def _studio_profile_document(profile: StudioProfile) -> str:
     defaults = profile_defaults(profile)
     return (
-        "# AstroAI Studio profile — written by `canfar lab studio --prepare`\n"
+        "# CANFAR Studio profile — written by `canfar lab studio --prepare`\n"
         f"profile: {profile}\n"
         f"bash_timeout_sec: {defaults['bash_timeout_sec']}\n"
         f"max_parallel_children: {defaults['max_parallel_children']}\n"
@@ -530,7 +530,12 @@ def studio_env(*, profile: StudioProfile | None = None, home: Path | None = None
         store = state.path / "pnpm-store"
         env.setdefault("npm_config_store_dir", str(store))
         env.setdefault("PNPM_HOME", str(state.path / "pnpm-home"))
-        env.setdefault("TMPDIR", str(state.path / "tmp"))
+        tmp = state.path / "tmp"
+        try:
+            tmp.mkdir(parents=True, exist_ok=True)
+            env.setdefault("TMPDIR", str(tmp))
+        except OSError:
+            pass  # keep the inherited TMPDIR rather than point at a missing dir
     env["ASTROAI_STUDIO_STATE"] = str(state.path)
     return env
 

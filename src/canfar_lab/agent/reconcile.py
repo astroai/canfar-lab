@@ -32,15 +32,6 @@ def is_legacy_managed_skill_dir(path: Path) -> bool:
 
 
 # Back-compat alias for tests / callers that still import the old name.
-def is_managed_skill_dir(path: Path) -> bool:
-    return is_legacy_managed_skill_dir(path)
-
-
-def packaged_skill_names(root: Path | None = None) -> set[str]:
-    """Empty: AstroAI no longer ships skill trees (use ``npx skills``)."""
-    return set()
-
-
 # ---------------------------------------------------------------------------
 # Reconcilers
 # ---------------------------------------------------------------------------

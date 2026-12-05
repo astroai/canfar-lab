@@ -80,10 +80,6 @@ class AutoSaver:
             return False
         return True
 
-    def note_saved(self) -> None:
-        """A manual snapshot also resets the interval."""
-        self.last_save = time.time()
-
     # -- actions ---------------------------------------------------------
 
     def _save(self, _job: Job | None = None, *, timeout: float | None = None) -> dict[str, Any]:
@@ -153,10 +149,3 @@ class AutoSaver:
 
     def stop(self) -> None:
         self._stop.set()
-
-    def status(self) -> dict[str, Any]:
-        return {
-            "last_save": self.last_save,
-            "last_auto": (self.last_result or {}).get("name"),
-            "error": self.last_error,
-        }

@@ -3,13 +3,19 @@ from __future__ import annotations
 import os
 from functools import lru_cache
 from pathlib import Path
-from typing import Literal
+from typing import Any, Literal
 
-from pydantic import AliasChoices, Field
-from pydantic_settings import BaseSettings, SettingsConfigDict
+from pydantic import Field, ValidationError
+from pydantic.fields import FieldInfo
+from pydantic_settings import (
+    BaseSettings,
+    PydanticBaseSettingsSource,
+    SettingsConfigDict,
+)
 
 from canfar_lab import config_dir, saves_dir
 from canfar_lab.core.session_common import PLATFORM_SRC, ensure_writable_dir, overlay_work_dir
+from canfar_lab.errors import LabError
 
 
 class LabSettings(BaseSettings):
@@ -22,17 +28,14 @@ class LabSettings(BaseSettings):
         extra="ignore",
     )
 
-    # SRCDIR is the source directory (clones, init). WORK is the same path,
-    # kept as a synonym. Skaha TMP_SRC_DIR is mapped onto SRCDIR in the image
-    # profile. Overlay /srcdir relocates to $SCRATCH/src unless the user set
-    # something else.
-    work_dir: Path | None = Field(
-        default=None,
-        validation_alias=AliasChoices("SRCDIR", "srcdir", "WORK", "work_dir"),
-    )
-    scratch_dir: Path | None = Field(
-        default=None, validation_alias=AliasChoices("SCRATCH", "scratch_dir")
-    )
+    # Source directory (clones, init) and scratch disk: CANFAR_LAB_WORK_DIR /
+    # CANFAR_LAB_SCRATCH_DIR or config.yaml (work_dir or srcdir, scratch_dir).
+    # The generic $SRCDIR / $WORK / $SCRATCH are read in resolve_*_dir: a
+    # session's $SRCDIR/$WORK beat a YAML work_dir (as in 0.10.0), while the
+    # image's baked $SCRATCH loses to a YAML scratch_dir. Overlay /srcdir
+    # relocates to $SCRATCH/src unless the user set something else.
+    work_dir: Path | None = None
+    scratch_dir: Path | None = None
     save_dir: Path | None = Field(default=None)
     default_pm: Literal["pixi", "uv"] = "pixi"
     clone_from_env: str | None = None
@@ -58,14 +61,34 @@ class LabSettings(BaseSettings):
     # shared /arc path. ``CANFAR_LAB_MODEL_DIR``; no default.
     model_dir: Path | None = None
 
+    @classmethod
+    def settings_customise_sources(
+        cls,
+        settings_cls: type[BaseSettings],
+        init_settings: PydanticBaseSettingsSource,
+        env_settings: PydanticBaseSettingsSource,
+        dotenv_settings: PydanticBaseSettingsSource,
+        file_secret_settings: PydanticBaseSettingsSource,
+    ) -> tuple[PydanticBaseSettingsSource, ...]:
+        # Environment first, then ~/.canfar/lab/config.yaml (docs/config.md).
+        return (init_settings, env_settings, _YamlSource(settings_cls))
+
     def resolve_work_dir(self) -> Path:
         scratch = self.resolve_scratch_dir()
-        # Explicit $SRCDIR or $WORK wins (a session or job started with it), then
-        # the code dir chosen in Settings (persisted on /arc). The base image's
-        # ENV WORK=/srcdir is a default, not a choice, so it comes after.
+        # CANFAR_LAB_WORK_DIR wins, then an explicit $SRCDIR or $WORK (a job
+        # started with it, or startup-studio from the Settings code folder),
+        # then that Settings choice (persisted on /arc). The base image's ENV
+        # WORK=/srcdir is a default, not a choice, so it comes after. A
+        # config.yaml work_dir is last: the Settings page is the control.
         work = _env_path("WORK")
         explicit_work = work if work is not None and work != PLATFORM_SRC else None
-        candidates = [_env_path("SRCDIR"), explicit_work, _saved_code_dir(scratch), work]
+        candidates = [
+            _env_path("CANFAR_LAB_WORK_DIR"),
+            _env_path("SRCDIR"),
+            explicit_work,
+            _saved_code_dir(scratch),
+            work,
+        ]
         for raw in (*candidates, self.work_dir):
             if raw is None:
                 continue
@@ -123,16 +146,49 @@ def _yaml_settings_source() -> dict:
     path = config_file_path()
     if not path.is_file():
         return {}
+    import yaml
+
     try:
-        import yaml
-    except ImportError:
-        return {}
-    with path.open(encoding="utf-8") as fh:
-        data = yaml.safe_load(fh) or {}
+        with path.open(encoding="utf-8") as fh:
+            data = yaml.safe_load(fh) or {}
+    except (OSError, UnicodeDecodeError, yaml.YAMLError) as exc:
+        raise LabError(
+            f"Cannot read {path}: {exc}",
+            hint="Fix or remove the file (every key is optional; see docs/config.md).",
+        ) from exc
     return data if isinstance(data, dict) else {}
+
+
+class _YamlSource(PydanticBaseSettingsSource):
+    """``~/.canfar/lab/config.yaml``, below the environment in precedence."""
+
+    def get_field_value(self, field: FieldInfo, field_name: str) -> tuple[Any, str, bool]:
+        return None, field_name, False
+
+    def __call__(self) -> dict[str, Any]:
+        data = _yaml_settings_source()
+        if "srcdir" in data:  # documented synonym of work_dir
+            srcdir = data.pop("srcdir")
+            data.setdefault("work_dir", srcdir)
+        return data
+
+
+def _settings_error(exc: ValidationError) -> LabError:
+    bits = []
+    for err in exc.errors():
+        name = str(err["loc"][0]) if err.get("loc") else "?"
+        known = name in LabSettings.model_fields
+        env = f"CANFAR_LAB_{name.upper()}" if known else name
+        bits.append(f"{env} / {name}: {err['msg']}")
+    return LabError(
+        "Bad setting: " + "; ".join(bits),
+        hint=f"Fix the environment variable, or the key in {config_file_path()}.",
+    )
 
 
 @lru_cache
 def get_settings() -> LabSettings:
-    yaml_data = _yaml_settings_source()
-    return LabSettings(**yaml_data)
+    try:
+        return LabSettings()
+    except ValidationError as exc:
+        raise _settings_error(exc) from exc

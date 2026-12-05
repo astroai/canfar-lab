@@ -54,6 +54,18 @@ def test_detect_github_user_gh_cli(monkeypatch):
     assert detect_github_user() == "gh_cli_user"
 
 
+def test_detect_github_user_never_guesses_the_local_login(monkeypatch):
+    """The local (CANFAR) login is not a GitHub account: a stranger may own it."""
+    monkeypatch.delenv("GH_USER", raising=False)
+    monkeypatch.delenv("GITHUB_USER", raising=False)
+    monkeypatch.setattr("shutil.which", lambda _cmd: None)
+    monkeypatch.setattr(
+        subprocess, "run", lambda args, **_k: subprocess.CompletedProcess(args, 1, "", "")
+    )
+    monkeypatch.setattr("getpass.getuser", lambda: "canfaruser")
+    assert detect_github_user() is None
+
+
 def test_resolve_workspace_root(monkeypatch, tmp_path):
     # Explicit argument
     assert resolve_workspace_root(tmp_path) == tmp_path.resolve()
@@ -157,3 +169,53 @@ def test_cmd_dirty(tmp_path):
     result = runner.invoke(sync_app, ["dirty", "--root", str(tmp_path)])
     assert result.exit_code == 1
     assert "Unsaved work detected" in result.output
+
+
+def test_never_pushed_branch_is_unsaved_work(tmp_path, monkeypatch):
+    """A branch origin has never seen holds work only on ephemeral scratch."""
+    from tests.helpers import clone_repo, commit_file, git_run, make_origin
+
+    origin = make_origin(tmp_path, "astroai/uspm")
+    repo = clone_repo(origin, tmp_path / "root" / "astroai" / "uspm")
+    commit_file(repo, "a.txt", "1\n", "seed")
+    git_run(["push", "-u", "origin", "main"], repo)
+    git_run(["checkout", "-b", "analysis"], repo)
+    commit_file(repo, "b.txt", "2\n", "work")
+
+    st = inspect_repo("astroai/uspm", tmp_path / "root")
+    assert st.ahead_origin == 1
+    result = runner.invoke(sync_app, ["dirty", "--root", str(tmp_path / "root")])
+    assert result.exit_code == 1
+    assert "unpushed" in result.output
+
+
+def _lab(args: list[str]):
+    import json
+
+    from canfar_lab.cli.main import app
+
+    result = CliRunner().invoke(app, args)
+    return result, json.loads(result.stdout)
+
+
+def test_json_sync_commands_print_one_document(tmp_path, monkeypatch):
+    monkeypatch.delenv("WORK", raising=False)
+    root = str(tmp_path)
+    result, doc = _lab(["--json", "sync", "--root", root])
+    assert result.exit_code == 0 and doc["ok"] is True
+    result, doc = _lab(["--json", "sync", "dirty", "--root", root])
+    assert result.exit_code == 0 and doc["dirty"] == []
+    result, doc = _lab(["--json", "sync", "push", "--root", root])
+    assert result.exit_code == 0 and doc["pushed"] == []
+
+
+def test_bootstrap_clone_failure_is_reported_per_repo(tmp_path, monkeypatch):
+    """No network: every clone fails, the run continues, no traceback."""
+    monkeypatch.setenv("GIT_SSH_COMMAND", "false")
+    monkeypatch.setenv("GH_USER", "someone")
+    result, doc = _lab(["--json", "sync", "bootstrap", "--root", str(tmp_path)])
+    assert result.exit_code == 1
+    assert doc["ok"] is False
+    assert len(doc["repos"]) == len(DEFAULT_SCIENCE_REPOSITORIES) + 1
+    assert all(row["status"] == "error" for row in doc["repos"])
+    assert not any((tmp_path / "astroai").glob("*/.git"))

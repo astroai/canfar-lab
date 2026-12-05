@@ -22,17 +22,20 @@ agent_app = typer.Typer(
     help=(
         "AI coding agents: list/install/remove CLIs, configs, plugins.\n\n"
         "CLIs install to $SCRATCH/.local/bin; settings stay on $HOME.\n"
-        "Skills: npx skills add …  (not managed by AstroAI).\n\n"
+        "Skills: npx skills add …  (not managed by canfar lab).\n\n"
         "Quick map:\n"
         "  list          agents (Bin/Cfg/Where/Ver; --description, --supported, --ui)\n"
         "  install       CLI binary (--root scratch|home on CANFAR)\n"
         "  remove        managed CLI (use --clean-home for leftover /arc home copies)\n"
         "  setup         first-run scaffold (--recommended, --project for a repo)\n"
-        "  routers       AstroAI-supported LLM routers (shared with panel)\n"
+        "  routers       supported LLM routers (same as `studio review routers`)\n"
+        "  layout        re-link agent runtime folders onto $SCRATCH\n"
         "  config        read/write that agent's settings file on $HOME\n"
         "  update        refresh CLI and bundled agent configs\n"
         "  verify        health check (--fix, --clean)\n"
         "  env           shared credential state (--with-dsh)\n"
+        "  settings      install root, which keys are set, layout issues\n"
+        "  wipe          factory reset: every agent binary, config and setup state\n"
         "  keys          model API keys: list / set NAME (stdin) / unset NAME\n"
         "  plugins       MCP/rules/tools (Kind/On/Def/Agents; --description)"
     ),
@@ -163,7 +166,7 @@ def agent_routers_cmd(ctx: typer.Context) -> None:
     if opts.json:
         ui.print_json({"routers": rows, "route": health})
         return
-    ui.print_hint("AstroAI-supported routers (key catalog — models in dsh Settings)")
+    ui.print_hint("Supported routers (key catalog; pick models in Chat Settings)")
     ui.print_hint("  Id                  Key                   Present  dsh route")
     ui.print_hint("  ──────────────────  ────────────────────  ───────  ────────────")
     for row in rows:
@@ -251,7 +254,7 @@ def agent_config_cmd(
                 agent, set_items=set_items, unsets=unsets, dry_run=opts.dry_run
             )
         elif key:
-            value, found = agent_config_mod.get_config_value(agent, key)
+            value, found = agent_config_mod.get_config_value(agent, key, repair=not opts.dry_run)
             if not found:
                 raise LabError(f"{agent} has no key {key!r}")
             if opts.json:
@@ -260,7 +263,7 @@ def agent_config_cmd(
                 ui.print_ok(f"{key} = {agent_config_mod.fmt_value(value)}")
             return
         else:
-            path, data = agent_config_mod.read_agent_config(agent)
+            path, data = agent_config_mod.read_agent_config(agent, repair=not opts.dry_run)
             if opts.json:
                 ui.print_json(
                     {

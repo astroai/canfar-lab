@@ -78,7 +78,7 @@ Do not pass `--user`. On a CANFAR session that writes `/arc/home/.local`. If the
 | [docs/cli.md](docs/cli.md) | Flags and every command |
 | [docs/config.md](docs/config.md) | Optional `~/.canfar/lab/config.yaml` |
 | [docs/concurrency.md](docs/concurrency.md) | Shared home: locks, atomic writes, agent runtime placement |
-| [docs/studio.md](docs/studio.md) | AstroAI Studio: the browser coding portal, its dsh profile, teams, storage split |
+| [docs/studio.md](docs/studio.md) | CANFAR Studio: the browser coding portal, its dsh profile, teams, storage split |
 | [docs/desk-sync.md](docs/desk-sync.md) | Desk cockpit and CANFAR ↔ desktop sync (design proposal) |
 | [docs/panel.md](docs/panel.md) | AstroAI Panel / Studio Team review (keys only; models in dsh Settings) |
 
@@ -89,7 +89,8 @@ Data movement is not this CLI. Use **`canfar data`** and `vcp` / `vls`.
 ```bash
 ./scripts/ci.sh
 pixi run test
-CI_RAY=1 ./scripts/ci.sh   # also the Ray tests, in a uv venv with ray[default]==2.60.1
+CI_RAY=1 ./scripts/ci.sh   # also the Ray tests, in a uv venv with ray[default] at the version
+                           # the ray-manager/ray-worker images pin (scripts/ci-ray.sh)
 ```
 
 [MIT](LICENSE). `canfar` keeps its own license.

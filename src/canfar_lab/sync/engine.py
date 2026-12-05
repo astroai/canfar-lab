@@ -15,6 +15,7 @@ own the desk ↔ session protocol.
 from __future__ import annotations
 
 import fnmatch
+import os
 import shutil
 import subprocess
 from dataclasses import dataclass, field
@@ -188,12 +189,16 @@ class SyncEngine:
                 text=True,
                 check=False,
                 timeout=limit,
+                # Unattended (the session watcher): fail, never wait on a prompt.
+                env={**os.environ, "GIT_TERMINAL_PROMPT": "0"},
             )
         except subprocess.TimeoutExpired:
             # A stalled fetch/push fails this repo; it must not abort the run.
             return subprocess.CompletedProcess(
                 ["git", *args], 124, "", f"git {args[0]} timed out after {limit}s"
             )
+        except OSError as exc:  # git missing or not runnable
+            return subprocess.CompletedProcess(["git", *args], 127, "", f"cannot run git: {exc}")
 
     @staticmethod
     def _clean(text: str, limit: int = 300) -> str:
@@ -228,6 +233,19 @@ class SyncEngine:
             return int(parts[0]), int(parts[1])
         except ValueError:
             return None
+
+    def _has_ref(self, repo: Path, branch: str) -> bool:
+        """True when ``origin/<branch>`` exists locally (after a fetch)."""
+        ref = f"refs/remotes/origin/{branch}"
+        return self._git(["rev-parse", "--verify", "--quiet", ref], repo).returncode == 0
+
+    def _unpushed(self, repo: Path) -> int:
+        """Commits on HEAD that no ``origin`` branch has."""
+        cp = self._git(["rev-list", "--count", "HEAD", "--not", "--remotes=origin"], repo)
+        try:
+            return int((cp.stdout or "0").strip() or 0) if cp.returncode == 0 else 0
+        except ValueError:
+            return 0
 
     # ---------------------------------------------------------------- publish
 
@@ -272,6 +290,12 @@ class SyncEngine:
             counts = self._counts(repo, f"origin/{branch}") if fetched else None
             if counts is not None:
                 record.behind, record.ahead = counts
+            # A branch origin has never seen: rev-list against origin/<branch>
+            # fails, which must not read as "in sync". Count what no origin
+            # branch has, and push it.
+            new_branch = fetched and counts is None and not self._has_ref(repo, branch)
+            if new_branch:
+                record.ahead = self._unpushed(repo)
 
             committed = False
             staged: list[str] = []
@@ -326,7 +350,7 @@ class SyncEngine:
                 continue
 
             ahead = record.ahead
-            if committed or ahead > 0:
+            if committed or ahead > 0 or new_branch:
                 if dry_run:
                     record.action = "pushed"
                     record.status = "ok"
@@ -480,7 +504,20 @@ class SyncEngine:
     def _clone(self, slug: str) -> tuple[bool, str]:
         """Clone ``slug`` fork-first; returns (ok, detail)."""
         org, _, name = slug.partition("/")
+        if not catalog_mod.is_slug(slug):
+            return False, f"not a GitHub org/name: {slug!r}"
         dest = self.repo_path(slug)
+        if not dest.resolve().is_relative_to(self.root.resolve()):
+            return False, f"{slug!r} points outside {self.root}"
+        if dest.exists() and (not dest.is_dir() or any(dest.iterdir())):
+            # Never clone over, or delete, a folder that was already here.
+            return False, f"{dest} exists but is not a git checkout; move it aside to clone"
+        created = not dest.exists()
+
+        def _discard() -> None:
+            if created:
+                shutil.rmtree(dest, ignore_errors=True)
+
         dest.parent.mkdir(parents=True, exist_ok=True)
         clone_timeout = max(self.timeout, 600)
         user = self._resolve_user()
@@ -492,14 +529,14 @@ class SyncEngine:
             if cp.returncode == 0:
                 self._wire_upstream(dest, slug, user_fork=True)
                 return True, f"cloned fork {user}/{name}"
-            shutil.rmtree(dest, ignore_errors=True)
+            _discard()
         cp = self._git(
             ["clone", "--quiet", f"git@github.com:{slug}.git", str(dest)],
             self.root,
             timeout=clone_timeout,
         )
         if cp.returncode != 0:
-            shutil.rmtree(dest, ignore_errors=True)
+            _discard()
             return False, f"clone failed: {self._clean(cp.stderr)}"
         if user and org == "astroai":
             self._wire_upstream(dest, slug, user_fork=False)
@@ -508,11 +545,9 @@ class SyncEngine:
     def _wire_upstream(self, repo: Path, slug: str, *, user_fork: bool) -> None:
         if user_fork:
             self._git(["remote", "add", "upstream", f"git@github.com:{slug}.git"], repo)
-        try:
-            self._git(["fetch", "--quiet", "upstream"], repo, timeout=150)
-            self._git(["branch", "--set-upstream-to=upstream/main", "main"], repo)
-        except subprocess.SubprocessError:
-            pass
+        # _git never raises: a failed fetch leaves the clone usable.
+        self._git(["fetch", "--quiet", "upstream"], repo, timeout=150)
+        self._git(["branch", "--set-upstream-to=upstream/main", "main"], repo)
 
 
 __all__ = [

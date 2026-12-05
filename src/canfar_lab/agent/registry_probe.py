@@ -276,7 +276,6 @@ def registry_agent_status(
     home = home or Path.home()
     binary = str(agent["binary"])
     from canfar_lab.agent.install import (
-        BINARY_SOURCE_LEGACY,
         BINARY_SOURCE_MISSING,
         TOOLS,
         classify_binary,
@@ -286,8 +285,7 @@ def registry_agent_status(
     # Prefer TOOLS remaps (qoder→qodercli) when the agent id is also a TOOLS entry.
     probe_name = tool_binary(agent["id"]) if agent["id"] in TOOLS else binary
     info = classify_binary(probe_name, home=home)
-    # Legacy scratch-only copies do not count as installed — update will reinstall.
-    binary_ok = info["source"] not in (BINARY_SOURCE_MISSING, BINARY_SOURCE_LEGACY)
+    binary_ok = info["source"] != BINARY_SOURCE_MISSING
     config = agent.get("config") or {}
     cfg_path: Path | None = None
     config_declared = bool(config.get("path"))

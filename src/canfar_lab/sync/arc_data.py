@@ -4,7 +4,8 @@ Git still moves the commits. The mailbox is a few JSON files under
 ``arc:/home/<user>/.canfar/lab/sync``. On a session that directory is the
 POSIX home. On a laptop, ``canfar data cp`` reads and writes the same files.
 A vosfs mount is not required. ``canfar data`` ships with the CANFAR client
-v1.5 beta; an older ``canfar`` leaves this transport off.
+1.5 and newer (canfar-lab requires 1.6); an older ``canfar`` on PATH leaves
+this transport off.
 """
 
 from __future__ import annotations
@@ -90,7 +91,7 @@ def bridge(
         return {
             "ok": False,
             "transport": "off",
-            "hint": "This canfar has no `canfar data` (client v1.5). Git sync still works.",
+            "hint": "This canfar has no `canfar data` (pip install -U canfar). Git sync works.",
         }
     account = user if user is not None else arc_user()
     if not account or "/" in account or ":" in account:

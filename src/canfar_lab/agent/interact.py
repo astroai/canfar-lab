@@ -8,6 +8,8 @@ import urllib.request
 from dataclasses import asdict, dataclass
 from typing import Any
 
+from canfar_lab.utils.env import env_int
+
 
 @dataclass(frozen=True)
 class EndpointInfo:
@@ -22,8 +24,8 @@ class EndpointInfo:
 def inspect_interact_endpoints() -> dict[str, Any]:
     """Inspect active container services, open ports, and agent interaction points."""
     session_kind = os.environ.get("ASTROAI_SESSION_KIND", "").strip().lower() or "unknown"
-    wizard_port = int(os.environ.get("ASTROAI_AGENT_WIZARD_PORT", "4792"))
-    openworker_port = int(os.environ.get("ASTROAI_OPENWORKER_PORT", "5000"))
+    wizard_port = env_int("ASTROAI_AGENT_WIZARD_PORT", 4792)
+    openworker_port = env_int("ASTROAI_OPENWORKER_PORT", 5000)
     openresearch_port = 5000
 
     endpoints: list[EndpointInfo] = []

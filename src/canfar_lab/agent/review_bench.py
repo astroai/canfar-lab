@@ -141,7 +141,7 @@ def validate_preset(root: Path | None = None) -> tuple[list[str], list[str]]:
         if model is not None:
             failures.append(
                 f"preset: row {row.get('id')} presets model ({model!r}) — "
-                "astroai does not preset models"
+                "canfar lab does not preset models"
             )
     if not any(".canfar/lab" in line for line in text.splitlines()):
         failures.append("preset: customSkillDirs does not mention the managed ~/.canfar/lab path")

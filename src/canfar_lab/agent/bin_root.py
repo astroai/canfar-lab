@@ -176,6 +176,13 @@ def _symlink_drop(src: Path, bin_dir: Path, rel: str, *, dry_run: bool) -> list[
         children = list(src.iterdir())
         if any(child.is_dir() and not child.is_symlink() for child in children):
             return [f"kept:{rel}"]
+        if rel == ".local/bin":
+            # The user's own PATH directory: anything but agent CLIs (their
+            # scripts, pip entry points) would be lost with scratch at the
+            # end of the session. Leave such a directory alone.
+            agents = _agent_binary_names()
+            if any(not child.is_symlink() and child.name not in agents for child in children):
+                return [f"kept:{rel}"]
         if dry_run:
             return [f"link:{rel}"]
         bin_dir.mkdir(parents=True, exist_ok=True)
@@ -198,6 +205,18 @@ def _symlink_drop(src: Path, bin_dir: Path, rel: str, *, dry_run: bool) -> list[
     src.parent.mkdir(parents=True, exist_ok=True)
     src.symlink_to(bin_dir, target_is_directory=True)
     return [f"link:{rel}"]
+
+
+def _agent_binary_names() -> frozenset[str]:
+    """Binary names of the CLIs canfar-lab installs (tools and registry agents)."""
+    from canfar_lab.agent.install_bins import TOOLS, tool_binary
+    from canfar_lab.agent.registry_store import list_registry_agents
+
+    names = {tool_binary(name) for name in TOOLS}
+    for agent in list_registry_agents():
+        names.add(str(agent.get("binary") or agent.get("id") or ""))
+    names.discard("")
+    return frozenset(names)
 
 
 def align_home_bin_drops(

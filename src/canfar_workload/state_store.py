@@ -28,9 +28,10 @@ def _utc_now() -> str:
 
 
 def cluster_state_dir(cluster_id: str | None = None) -> Path:
-    home = Path(os.environ.get("HOME", "/tmp"))
-    cid = cluster_id or os.environ.get("RAY_CLUSTER_ID", "default")
-    return home / ".canfar/lab/ray" / "clusters" / cid
+    """``~/.canfar/lab/ray/clusters/<id>``: the same directory as the cluster config."""
+    from canfar_workload.cluster_config import cluster_dir
+
+    return cluster_dir(cluster_id or os.environ.get("RAY_CLUSTER_ID", "default"))
 
 
 @dataclass

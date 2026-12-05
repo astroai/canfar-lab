@@ -28,6 +28,7 @@ import os
 import shutil
 import stat
 import subprocess
+import uuid
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any
@@ -540,9 +541,20 @@ def copy_projects(src: Path, dest: Path, *, include_envs: bool = False) -> dict[
             skipped.append(entry.name)
             continue
         print(f"Copying {entry.name} …", flush=True)
-        if entry.is_dir() and not entry.is_symlink():
-            shutil.copytree(entry, target, symlinks=True, ignore=ignore)
-        else:
-            shutil.copy2(entry, target, follow_symlinks=False)
+        # Copy beside the target, then rename: a copy cut short (quota on
+        # /arc/home) must not leave a partial project that a retry skips.
+        partial = dest / f".{entry.name}.copying-{uuid.uuid4().hex[:8]}"
+        try:
+            if entry.is_dir() and not entry.is_symlink():
+                shutil.copytree(entry, partial, symlinks=True, ignore=ignore)
+            else:
+                shutil.copy2(entry, partial, follow_symlinks=False)
+            partial.rename(target)
+        except BaseException:
+            if partial.is_dir() and not partial.is_symlink():
+                shutil.rmtree(partial, ignore_errors=True)
+            else:
+                partial.unlink(missing_ok=True)
+            raise
         copied.append(entry.name)
     return {"ok": True, "copied": copied, "skipped": skipped, "src": str(src), "dest": str(dest)}

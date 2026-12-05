@@ -60,17 +60,18 @@ def test_tools_list_exposes_cluster_and_job_tools() -> None:
         "cluster_stop",
         "dashboard_url",
     ]
-    assert names[5:13] == [
+    assert names[5:14] == [
         "job_run",
         "job_submit",
         "job_status",
         "job_logs",
         "job_cancel",
+        "job_wait",
         "job_list",
         "session_resources",
         "jobs_report",
     ]
-    assert names[13:] == [
+    assert names[14:] == [
         "resolve_target",
         "tap_services",
         "tap_query",
@@ -267,7 +268,7 @@ def test_tools_call_cluster_stop(monkeypatch: pytest.MonkeyPatch) -> None:
         _rpc("tools/call", {"name": "cluster_stop", "arguments": {"address": "https://m"}})
     )
     assert json.loads(resp["result"]["content"][0]["text"]) == {"destroyed_manager": True}
-    assert calls.get("address") == "https://m"
+    assert calls == {}  # stop works through Skaha, never a manager address
 
 
 def test_initialize_echoes_known_protocol_version() -> None:
