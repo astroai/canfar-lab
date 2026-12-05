@@ -11,16 +11,17 @@ fi
 CANFAR_LAB_PROFILE_LOADED=1
 
 # Stderr → canfar logs (non-interactive only; a terminal user should not see
-# boot chatter). Always ~/.canfar/lab/boot.log on shared home.
+# boot chatter). Always ~/.canfar/lab/boot.log on shared home; `env export`
+# below rotates it to boot.log.1 past 256 KB. Builtins only: no fork per line.
 astroai_boot_log() {
     local ts sid kind line dir
-    ts="$(date -u +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || printf '?')"
+    TZ=UTC printf -v ts '%(%Y-%m-%dT%H:%M:%SZ)T' -1 2>/dev/null || ts='?'
     sid="${skaha_sessionid:-${SKAHA_SESSIONID:-?}}"
     kind="${ASTROAI_SESSION_KIND:-?}"
     line="${ts} sid=${sid} pid=$$ kind=${kind} $*"
     [[ -t 2 ]] || echo "[astroai-boot] ${line}" >&2 || true
     dir="${CANFAR_LAB_CONFIG_DIR:-${HOME}/.canfar/lab}"
-    mkdir -p "${dir}" 2>/dev/null || return 0
+    [[ -d "${dir}" ]] || mkdir -p "${dir}" 2>/dev/null || return 0
     echo "${line}" >> "${dir}/boot.log" 2>/dev/null || true
 }
 

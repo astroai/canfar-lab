@@ -146,3 +146,46 @@ def test_env_export_without_ray_state_has_no_ray_address(tmp_path, monkeypatch) 
     result = runner.invoke(app, ["env", "export", "--no-ensure", "--json"])
     assert result.exit_code == 0
     assert "CANFAR_RAY_JOBS_ADDRESS" not in json.loads(result.stdout)
+
+
+def test_env_export_rotates_a_large_boot_log(tmp_path: Path, monkeypatch) -> None:
+    """profile.sh appends to ~/.canfar/lab/boot.log on /arc home in every shell.
+
+    The `env export` the profile already runs rotates it past ~256 KB, keeping
+    one `.1` backup, so the shared home stops growing without an extra fork.
+    """
+    from canfar_lab.shell.session_env import BOOT_LOG_MAX_BYTES
+
+    home = tmp_path / "home"
+    lab = home / ".canfar" / "lab"
+    lab.mkdir(parents=True)
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.delenv("CANFAR_LAB_CONFIG_DIR", raising=False)
+    monkeypatch.setenv("WORK", str(tmp_path))
+    log, backup = lab / "boot.log", lab / "boot.log.1"
+    backup.write_text("oldest\n")
+    big = "x" * (BOOT_LOG_MAX_BYTES + 1)
+    log.write_text(big)
+
+    runner = CliRunner()
+    assert runner.invoke(app, ["env", "export", "--no-ensure"]).exit_code == 0
+    assert not log.exists()
+    assert backup.read_text() == big  # one backup only: the older one is gone
+
+    log.write_text("small\n")
+    assert runner.invoke(app, ["env", "export", "--no-ensure"]).exit_code == 0
+    assert log.read_text() == "small\n"
+    assert backup.read_text() == big
+
+
+def test_boot_log_rotation_follows_the_profile_config_dir(tmp_path: Path, monkeypatch) -> None:
+    from canfar_lab.shell.session_env import BOOT_LOG_MAX_BYTES, rotate_boot_log
+
+    custom = tmp_path / "cfg"
+    custom.mkdir()
+    monkeypatch.setenv("CANFAR_LAB_CONFIG_DIR", str(custom))
+    (custom / "boot.log").write_bytes(b"y" * (BOOT_LOG_MAX_BYTES + 10))
+    rotate_boot_log()
+    assert (custom / "boot.log.1").stat().st_size == BOOT_LOG_MAX_BYTES + 10
+    rotate_boot_log()  # nothing left to rotate: no error
+    assert not (custom / "boot.log").exists()

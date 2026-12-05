@@ -14,7 +14,7 @@ import typer
 
 from canfar_lab import ui
 from canfar_lab.cli.context import merge_opts
-from canfar_lab.shell.session_env import export_json, export_shell
+from canfar_lab.shell.session_env import export_json, export_shell, rotate_boot_log
 
 env_app = typer.Typer(help="Session environment export.")
 
@@ -58,6 +58,7 @@ def env_export(
         canfar lab --json env export
     """
     opts = merge_opts(ctx, json_output=json_output)
+    rotate_boot_log()
     ray = _ray_exports()
     if opts.json:
         payload = export_json(ensure=ensure)

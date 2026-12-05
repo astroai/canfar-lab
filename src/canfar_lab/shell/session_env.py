@@ -432,6 +432,25 @@ def resolve_session_env(*, ensure: bool = True) -> SessionEnv:
     return env
 
 
+# profile.sh appends a few lines per shell to boot.log on the shared /arc home.
+BOOT_LOG_MAX_BYTES = 256 * 1024
+
+
+def rotate_boot_log() -> None:
+    """Move boot.log to boot.log.1 once it passes BOOT_LOG_MAX_BYTES.
+
+    Runs inside the ``env export`` that profile.sh already calls, so rotation
+    costs one stat per shell and no extra process. One backup is kept.
+    """
+    custom = os.environ.get("CANFAR_LAB_CONFIG_DIR", "").strip()
+    log = (Path(custom) if custom else config_dir()) / "boot.log"
+    try:
+        if log.stat().st_size > BOOT_LOG_MAX_BYTES:
+            os.replace(log, log.with_name("boot.log.1"))
+    except OSError:  # missing, or a race with another shell: never fail env export
+        pass
+
+
 def export_shell(*, ensure: bool = True) -> str:
     env = resolve_session_env(ensure=ensure)
     lines = [f"export {key}={shlex.quote(val)}" for key, val in env.exports().items()]
