@@ -80,3 +80,43 @@ def test_legacy_write_config_loads_in_the_provider(
     scaler = PoolScaler(name, _load_config_from(doc["provider"]["config"], name), ops=MagicMock())
     assert scaler.config.name == name
     assert set(scaler.config.pools) == {"cpu"}
+
+
+def test_find_manager_needs_the_manager_image() -> None:
+    """A session that only shares a manager name is someone else's work."""
+    from canfar_workload.canfar_ops import CanfarOps
+
+    rows = [
+        {
+            "id": "s1",
+            "name": "astroai-compute",
+            "status": "Running",
+            "image": "images.canfar.net/astroai/studio:26.12",
+        },
+        {
+            "id": "s2",
+            "name": "ray-manager",
+            "status": "Running",
+            "image": "images.canfar.net/skaha/notebook:latest",
+        },
+    ]
+    ops = CanfarOps()
+    with patch.object(CanfarOps, "list_sessions", return_value=rows):
+        assert ops.find_manager() is None
+    rows.append(
+        {
+            "id": "m1",
+            "name": "raymgr",
+            "status": "Pending",
+            "image": "images.canfar.net/astroai/ray-manager:26.12",
+        }
+    )
+    with patch.object(CanfarOps, "list_sessions", return_value=rows):
+        assert ops.find_manager()["id"] == "m1"
+    # A row without an image (older Skaha) still matches by the names we use.
+    with patch.object(
+        CanfarOps,
+        "list_sessions",
+        return_value=[{"id": "m2", "name": "raymgr", "status": "Running"}],
+    ):
+        assert ops.find_manager()["id"] == "m2"

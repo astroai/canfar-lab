@@ -295,14 +295,20 @@ class CanfarOps:
     _MANAGER_NAMES = frozenset({"raymgr", "orx-ray-stg", "ray-manager", "astroai-compute"})
 
     def find_manager(self) -> dict[str, Any] | None:
-        """Running or Pending ray-manager session, if any."""
+        """Running or Pending ray-manager session, if any.
+
+        Callers delete what this returns (``cluster stop``, a manager
+        replacement), so a row must run a ray-manager image; a session that
+        only shares one of the names is someone else's work. The names alone
+        decide only for a row that carries no image.
+        """
         for row in self.list_sessions():
             status = str(row.get("status") or "")
             if status not in {"Running", "Pending"}:
                 continue
             image = str(row.get("image") or row.get("imageName") or "").lower()
             name = str(row.get("name") or "").lower()
-            if "ray-manager" in image or name in self._MANAGER_NAMES:
+            if "ray-manager" in image or (not image and name in self._MANAGER_NAMES):
                 return row
         return None
 
