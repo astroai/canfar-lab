@@ -46,11 +46,21 @@ _ADDRESS_ENV = ("CANFAR_RAY_JOBS_ADDRESS", "ASTROAI_RAY_JOBS_ADDRESS", "RAY_DASH
 
 
 def _live_manager() -> tuple[str | None, bool, str | None]:
-    """(jobs address, manager session visible, manager session id) from CANFAR."""
-    from canfar_workload.dashboard import _live_manager_connect, jobs_url_from_connect
+    """(jobs address, manager session visible, manager session id) from CANFAR.
+
+    A contributed manager has a connect URL; a headless one is reached on the
+    pod IP its ``head.json`` records.
+    """
+    from canfar_workload.dashboard import (
+        _live_manager_connect,
+        headless_jobs_url,
+        jobs_url_from_connect,
+    )
 
     connect, visible, manager_id = _live_manager_connect()
-    return (jobs_url_from_connect(connect) if connect else None), visible, manager_id
+    if connect:
+        return jobs_url_from_connect(connect), visible, manager_id
+    return (headless_jobs_url(manager_id) if visible else None), visible, manager_id
 
 
 def _forget_stale_address() -> None:
@@ -79,15 +89,24 @@ def status(address: str | None = None) -> dict[str, Any]:
     """Manager phase, workers and dashboard URL; ``running: False`` when none is up.
 
     ``state`` is ``running``, ``none``, ``starting`` (a manager session exists
-    but has no address yet) or ``unreachable`` (it exists but does not answer).
+    but has no address yet), ``unreachable`` (it exists but does not answer)
+    or ``unauthorized`` (it answered and refused the Ray token or CANFAR login).
     A Jobs address exported at session start can name a manager that has
     since gone; then the live CANFAR listing decides, and the stale address
     is forgotten.
     """
     from canfar_workload.cli import cluster_status_payload
+    from canfar_workload.ray_auth import RayAuthError
 
     try:
         payload = cluster_status_payload(address)
+    except RayAuthError as exc:
+        # Something answered and refused us: a running cluster, not "none".
+        return _not_running(
+            "unauthorized",
+            "A cluster is running but refused your credentials (Ray token or CANFAR login).",
+            _message(exc),
+        )
     except _errors() as exc:
         detail = _message(exc)
         exported = address is None and any(os.environ.get(n) for n in _ADDRESS_ENV)
@@ -143,14 +162,17 @@ def _running(payload: dict[str, Any], address: str | None) -> dict[str, Any]:
 
 def start(
     *,
-    max_workers: int = 8,
-    cores: int = 1,
-    ram: int = 4,
-    gpus: int = 0,
-    idle_timeout_minutes: int = 5,
+    max_workers: int | None = None,
+    cores: int | None = None,
+    ram: int | None = None,
+    gpus: int | None = None,
+    idle_timeout_minutes: int | None = None,
     timeout: int = 1800,
 ) -> dict[str, Any]:
-    """Start (or reuse) the autoscaling Ray cluster and wait until it is ready."""
+    """Start (or reuse) the autoscaling Ray cluster and wait until it is ready.
+
+    Shape arguments left at None keep the cluster's pools as they are.
+    """
     from canfar_workload.cli import cluster_start_payload
 
     try:

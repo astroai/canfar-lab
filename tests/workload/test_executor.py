@@ -153,3 +153,52 @@ def test_run_script_records_input_output_uris(tmp_path, monkeypatch) -> None:
     assert json.loads(meta["astroai_inputs"])[0]["uri"] == "vos://in.fits"
     assert json.loads(meta["astroai_expected_outputs"])[0]["uri"] == "/arc/projects/g/out"
     assert client.submission["submission_id"] == "uri-1"
+
+
+def _run_in_fake(monkeypatch, client: FakeRayClient) -> None:
+    orig = RayExecutor
+    monkeypatch.setattr(
+        "canfar_workload.executor.RayExecutor", lambda *args, **kwargs: orig(client=client)
+    )
+    client.get_job_status = lambda _run_id: SimpleNamespace(value="SUCCEEDED")
+
+
+def test_run_script_from_another_folder_uses_the_uploaded_path(tmp_path, monkeypatch) -> None:
+    """`canfar lab run sub/train.py`: Ray uploads sub/ and runs inside it."""
+    (tmp_path / "sub").mkdir()
+    (tmp_path / "sub" / "train.py").write_text("print(1)\n", encoding="utf-8")
+    monkeypatch.chdir(tmp_path)
+    client = FakeRayClient()
+    _run_in_fake(monkeypatch, client)
+    run_script("sub/train.py", args=["--epochs", "2"], run_id="r1")
+    assert client.submission["entrypoint"] == "python train.py --epochs 2"
+    assert client.submission["runtime_env"]["working_dir"] == str(tmp_path / "sub")
+
+
+def test_run_script_with_cwd_runs_the_script_relative_to_it(tmp_path, monkeypatch) -> None:
+    (tmp_path / "proj" / "scripts").mkdir(parents=True)
+    (tmp_path / "proj" / "scripts" / "go.py").write_text("print(1)\n", encoding="utf-8")
+    monkeypatch.chdir(tmp_path)
+    client = FakeRayClient()
+    _run_in_fake(monkeypatch, client)
+    run_script("proj/scripts/go.py", working_directory="proj", run_id="r2")
+    assert client.submission["entrypoint"] == "python scripts/go.py"
+    # A script outside --cwd keeps its absolute path (e.g. a shared one on /arc).
+    other = tmp_path / "elsewhere.py"
+    other.write_text("print(1)\n", encoding="utf-8")
+    run_script(str(other), working_directory="proj", run_id="r3")
+    assert client.submission["entrypoint"] == f"python {other}"
+
+
+def test_run_script_reports_progress(tmp_path, monkeypatch) -> None:
+    script = tmp_path / "job.py"
+    script.write_text("print(1)\n", encoding="utf-8")
+    client = FakeRayClient()
+    _run_in_fake(monkeypatch, client)
+    states = iter(["PENDING", "PENDING", "RUNNING", "SUCCEEDED"])
+    client.get_job_status = lambda _run_id: SimpleNamespace(value=next(states))
+    monkeypatch.setattr("canfar_workload.executor.time.sleep", lambda _s: None)
+    seen: list[str] = []
+    run_script(script, run_id="r4", progress=seen.append)
+    assert seen[0].startswith("submitted r4")
+    assert [s.split(":")[0] for s in seen[1:]] == ["pending", "running", "succeeded"]

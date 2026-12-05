@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 # Full local CI for canfar-lab — mirrors .github/workflows/ci.yml.
+# CI_RAY=1 also runs the Ray tests (the `ray` job; scripts/ci-ray.sh).
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -33,5 +34,11 @@ GITHUB_ACTIONS=true bash scripts/audit-cli-help.sh
 
 echo "==> pytest"
 pixi run test
+
+if [[ "${CI_RAY:-0}" == "1" ]]; then
+    # Ray scenario + live token-auth tests in their own venv (see ci-ray.sh).
+    echo "==> pytest tests/workload with Ray"
+    bash scripts/ci-ray.sh
+fi
 
 echo "ok: all local CI checks passed"

@@ -1,463 +1,552 @@
-"""Unit tests for the Ray-native CANFAR autoscaler (CanfarNodeProvider)."""
+"""CANFAR autoscaler: PoolScaler (Skaha side) and the Ray BatchingNodeProvider."""
 
 from __future__ import annotations
 
+import importlib
+import json
 import sys
 import time
 import types
+from collections import defaultdict
+from dataclasses import dataclass, field
 from pathlib import Path
-from unittest.mock import MagicMock
+from typing import Any
 
 import pytest
 
-# Stub ray (only the NodeProvider base is needed) + canfar client.
-# The stub mirrors Ray 2.56's public module path: ray.autoscaler.node_provider.
-_ray = types.ModuleType("ray")
-_ray_autoscaler = types.ModuleType("ray.autoscaler")
-_ray_np = types.ModuleType("ray.autoscaler.node_provider")
+from canfar_workload.canfar_ops import LaunchError, SessionLaunch
+from canfar_workload.cluster_config import ClusterConfig, save_cluster_config
+from canfar_workload.pools import NodePool
+
+# --- a faithful stub of ray.autoscaler.batching_node_provider (Ray 2.60) ------
 
 
-class _NodeProvider:
-    def __init__(self, provider_config, cluster_name):
+@dataclass
+class _NodeData:
+    kind: str
+    type: str
+    ip: str | None
+    status: str
+    replica_index: str | None = None
+
+
+@dataclass
+class _ScaleRequest:
+    desired_num_workers: dict[str, int] = field(default_factory=dict)
+    workers_to_delete: set[str] = field(default_factory=set)
+
+
+class _BatchingNodeProvider:
+    def __init__(self, provider_config: dict[str, Any], cluster_name: str) -> None:
+        assert provider_config.get("disable_node_updaters") is True
+        assert provider_config.get("disable_launch_config_check") is True
+        assert provider_config.get("foreground_node_launch") is True
         self.provider_config = provider_config
-        self.cluster_name = cluster_name
+        self.node_data_dict: dict[str, _NodeData] = {}
+        self.scale_change_needed = False
+        self.scale_request = _ScaleRequest()
+
+    def post_process(self) -> None:
+        if self.scale_change_needed:
+            self.submit_scale_request(self.scale_request)
+        self.scale_change_needed = False
+
+    def non_terminated_nodes(self, tag_filters: dict[str, str]) -> list[str]:
+        self.node_data_dict = self.get_node_data()
+        counts: dict[str, int] = defaultdict(int)
+        for nd in self.node_data_dict.values():
+            if nd.kind != "head":
+                counts[nd.type] += 1
+        self.scale_request = _ScaleRequest(desired_num_workers=counts, workers_to_delete=set())
+        return list(self.node_data_dict)
+
+    def node_tags(self, node_id: str) -> dict[str, str]:
+        nd = self.node_data_dict[node_id]
+        return {
+            "ray-node-type": nd.kind,
+            "ray-node-status": nd.status,
+            "ray-user-node-type": nd.type,
+        }
+
+    def internal_ip(self, node_id: str) -> str | None:
+        return self.node_data_dict[node_id].ip
+
+    def create_node(self, node_config, tags, count):  # noqa: ANN001
+        self.scale_request.desired_num_workers[tags["ray-user-node-type"]] += count
+        self.scale_change_needed = True
+
+    def terminate_node(self, node_id: str) -> None:
+        node_type = self.node_data_dict[node_id].type
+        self.scale_request.desired_num_workers[node_type] -= 1
+        self.scale_request.workers_to_delete.add(node_id)
+        self.scale_change_needed = True
 
 
-_ray_np.NodeProvider = _NodeProvider
-_ray_autoscaler.node_provider = _ray_np
-_ray.autoscaler = _ray_autoscaler
-sys.modules.setdefault("ray", _ray)
-sys.modules.setdefault("ray.autoscaler", _ray_autoscaler)
-sys.modules.setdefault("ray.autoscaler.node_provider", _ray_np)
+@pytest.fixture()
+def autoscaler(monkeypatch: pytest.MonkeyPatch):
+    mod = types.ModuleType("ray.autoscaler.batching_node_provider")
+    mod.BatchingNodeProvider = _BatchingNodeProvider
+    mod.NodeData = _NodeData
+    for name in ("ray", "ray.autoscaler"):
+        monkeypatch.setitem(sys.modules, name, sys.modules.get(name) or types.ModuleType(name))
+    monkeypatch.setitem(sys.modules, "ray.autoscaler.batching_node_provider", mod)
+    import canfar_workload.autoscaler as auto
 
-_canfar = types.ModuleType("canfar")
-_canfar_models = types.ModuleType("canfar.models")
-_canfar_config = types.ModuleType("canfar.models.config")
-_canfar_sessions = types.ModuleType("canfar.sessions")
+    reloaded = importlib.reload(auto)
+    yield reloaded
+    monkeypatch.undo()
+    importlib.reload(auto)
 
 
-class _Configuration:
+# --- fake Skaha -----------------------------------------------------------------
+
+
+class FakeOps:
     def __init__(self) -> None:
-        self.active = MagicMock(authentication=None, server=None)
-        self.registry = MagicMock(username=None, secret=None, url=None)
+        self.sessions: dict[str, dict[str, Any]] = {}
+        self.created: list[dict[str, Any]] = []
+        self.destroyed: list[str] = []
+        self.fail_next: list[LaunchError] = []
+        self.list_fails = False
+        self.logs: dict[str, str] = {}
+        self._n = 0
 
-    def get_credential(self, _idp: str) -> None:
-        raise KeyError(_idp)
+    def list_headless_sessions(self, *, name_prefix: str) -> list[dict[str, Any]]:
+        if self.list_fails:
+            raise RuntimeError("skaha down")
+        return [dict(r) for r in self.sessions.values() if r["name"].startswith(name_prefix)]
+
+    def create_headless(self, **kw: Any) -> list[SessionLaunch]:
+        self.created.append(kw)
+        if self.fail_next:
+            raise self.fail_next.pop(0)
+        out = []
+        for i in range(kw["replicas"]):
+            self._n += 1
+            sid = f"s{self._n}"
+            name = kw["name"] if kw["replicas"] == 1 else f"{kw['name']}-{i + 1}"
+            self.sessions[sid] = {"id": sid, "name": name, "status": "Pending"}
+            out.append(SessionLaunch(sid, name))
+        return out
+
+    def destroy(self, sid: str) -> bool:
+        self.destroyed.append(sid)
+        self.sessions.pop(sid, None)
+        return True
+
+    def session_logs(self, sid: str) -> str:
+        return self.logs.get(sid, "")
+
+    def session_status(self, sid: str) -> str:
+        return self.sessions.get(sid, {}).get("status", "Unknown")
 
 
-class _Session:
+class Clock:
     def __init__(self) -> None:
-        self.config = MagicMock(registry=MagicMock(username=None, secret=None))
+        self.t = time.time()
 
-    def fetch(self, **_kwargs):
-        return []
-
-    def create(self, **_kwargs):
-        return []
-
-    def info(self, *_a, **_k):
-        return []
-
-    def logs(self, *_a, **_k):
-        return {}
-
-    def destroy(self, *_a, **_k):
-        return {}
+    def __call__(self) -> float:
+        return self.t
 
 
-_canfar_config.Configuration = _Configuration
-_canfar_sessions.Session = _Session
-try:  # the real client is a hard dependency; stub only when it is missing
-    import canfar.models.config  # noqa: F401
-    import canfar.sessions  # noqa: F401
-except ImportError:
-    sys.modules.setdefault("canfar", _canfar)
-    sys.modules.setdefault("canfar.models", _canfar_models)
-    sys.modules.setdefault("canfar.models.config", _canfar_config)
-    sys.modules.setdefault("canfar.sessions", _canfar_sessions)
-
-from canfar_workload.autoscaler import (  # noqa: E402
-    CanfarNodeProvider,
-    destroy_autoscaler_workers,
-    read_manager_autoscaling_env,
-    write_autoscaling_config,
-    write_manager_autoscaling_env,
-)
+@pytest.fixture()
+def home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("RAY_NODE_IP_ADDRESS", "10.0.0.1")
+    monkeypatch.setenv("RAY_VERSION_EXPECTED", "2.60.1")
+    monkeypatch.setenv("RAY_IMAGE_TAG", "26.12")
+    monkeypatch.delenv("RAY_MANAGER_HEARTBEAT_PATH", raising=False)
+    for var in ("CANFAR_REGISTRY__USERNAME", "CANFAR_REGISTRY__SECRET"):
+        monkeypatch.setenv(var, "should-not-leak")
+    return tmp_path
 
 
-def _provider(**config):
-    cfg = {
-        "worker_image": "images.canfar.net/astroai/ray-worker:local",
-        "cores": 2,
-        "ram_gb": 8,
-        "gpus": 1,
-        "max_workers": 8,
-        "pending_timeout_minutes": 15,
-        "heartbeat_path": "/arc/home/u/.canfar/lab/ray/clusters/c1/manager-heartbeat",
-        "ray_version": "2.56.1",
-        **config,
+def _config(**pools: NodePool) -> ClusterConfig:
+    config = ClusterConfig(
+        name="c1",
+        pools=pools
+        or {
+            "cpu-io": NodePool("cpu-io", cores=4, ram_gb=16, max_workers=4, max_pending=2),
+            "mem-xl": NodePool(
+                "mem-xl",
+                flexible=False,
+                cores=8,
+                ram_gb=64,
+                max_workers=2,
+                max_pending=1,
+                pending_minutes=15,
+            ),
+        },
+    )
+    save_cluster_config(config)
+    return config
+
+
+def _scaler(autoscaler_mod, config: ClusterConfig, ops: FakeOps, clock: Clock):
+    return autoscaler_mod.PoolScaler(
+        "c1",
+        lambda: ClusterConfig.from_dict(json.loads(config.config_path.read_text())),
+        ops=ops,
+        clock=clock,
+    )
+
+
+# --- names -------------------------------------------------------------------------
+
+
+def test_worker_names_round_trip(autoscaler) -> None:
+    name = autoscaler.autoscaler_worker_name("c1", "cpu-io", 1, ms=1764710000000)
+    assert name == "ray-as-c1-cpu-io-s1-1764710000000"
+    assert autoscaler.parse_worker_name("c1", name) == ("cpu-io", 1)
+    assert autoscaler.parse_worker_name("c1", name + "-3") == ("cpu-io", 1)
+    assert autoscaler.parse_worker_name("c1", "ray-as-c10-cpu-s0-1764710000000") is None
+    assert autoscaler.parse_worker_name("c1", "ray-as-c1-1764710000000") is None
+
+
+# --- launches ------------------------------------------------------------------------
+
+
+def test_launch_flexible_pool_env_contract(autoscaler, home: Path) -> None:
+    ops, clock = FakeOps(), Clock()
+    config = _config()
+    scaler = _scaler(autoscaler, config, ops, clock)
+    scaler.refresh()
+    started = scaler.launch("cpu-io", 2)
+    assert started == ["s1", "s2"]
+    call = ops.created[0]
+    assert call["replicas"] == 2 and call["cores"] is None and call["ram"] is None
+    assert call["image"] == "images.canfar.net/astroai/ray-worker:26.12"
+    env = call["env"]
+    assert env["RAY_AUTH_MODE"] == "token"
+    assert env["RAY_AUTH_TOKEN_PATH"] == str(home / ".ray" / "auth_token")
+    assert env["RAY_NODE_TYPE_NAME"] == "cpu-io"
+    assert env["RAY_WORKER_CPUS"] == "4"
+    assert int(env["RAY_WORKER_MEMORY_BYTES"]) < 16 * 1024**3
+    assert int(env["RAY_WORKER_OBJECT_STORE_BYTES"]) > 0
+    assert "pool_cpu_io:1000" in env["RAY_WORKER_RESOURCES"]
+    assert "astroai.pool:cpu-io" in env["RAY_WORKER_LABELS"]
+    assert env["RAY_HEAD_IP"] == "10.0.0.1"
+    assert env["RAY_NODE_REGISTRY_DIR"].endswith("/clusters/c1/nodes")
+    assert not any(k.startswith("CANFAR_REGISTRY") for k in env)
+    assert "should-not-leak" not in json.dumps(env)
+    assert not any("$" in v or " " in v for v in env.values())
+
+
+def test_launch_fixed_pool_passes_shape(autoscaler, home: Path) -> None:
+    ops, clock = FakeOps(), Clock()
+    scaler = _scaler(autoscaler, _config(), ops, clock)
+    scaler.refresh()
+    scaler.launch("mem-xl", 1)
+    call = ops.created[0]
+    assert (call["cores"], call["ram"]) == (8, 64)
+    assert call["name"].startswith("ray-as-c1-mem-xl-s0-")
+
+
+def test_pending_budget_caps_launches(autoscaler, home: Path) -> None:
+    ops, clock = FakeOps(), Clock()
+    scaler = _scaler(autoscaler, _config(), ops, clock)
+    scaler.refresh()
+    assert len(scaler.launch("cpu-io", 4)) == 2  # max_pending=2
+    scaler.refresh()
+    assert scaler.launch("cpu-io", 1) == []
+    events = [e["kind"] for e in scaler.state.events]
+    assert "throttled" in events
+    for row in ops.sessions.values():
+        row["status"] = "Running"
+    scaler.refresh()
+    assert len(scaler.launch("cpu-io", 5)) == 2  # max_workers=4
+
+
+def test_launch_failure_records_skaha_text_and_backs_off(autoscaler, home: Path) -> None:
+    ops, clock = FakeOps(), Clock()
+    config = _config()
+    scaler = _scaler(autoscaler, config, ops, clock)
+    scaler.refresh()
+    ops.fail_next = [LaunchError("Skaha refused 1 of 1: HTTP 400: Illegal group reference")]
+    assert scaler.launch("mem-xl", 1) == []
+    st = scaler.pool_state("mem-xl")
+    assert "Illegal group reference" in (st.last_error or "")
+    assert st.backoff_until > clock.t
+    assert scaler.launch("mem-xl", 1) == []  # in backoff: no Skaha call
+    clock.t += 1
+    assert scaler.launch("mem-xl", 1) == []
+    assert len(ops.created) == 1
+    assert st.launch_errors_total == 1
+    # One backoff event per backoff window, not one per autoscaler update.
+    assert sum(1 for e in scaler.state.events if e["kind"] == "backoff") == 1
+    status = json.loads(config.status_path.read_text())
+    assert "Illegal group reference" in status["pools"]["mem-xl"]["last_error"]
+    assert status["errors"][-1]["pool"] == "mem-xl"
+    # A second failure moves the pool to its fallback shape (flexible).
+    clock.t = st.backoff_until + 1
+    ops.fail_next = [LaunchError("quota")]
+    scaler.launch("mem-xl", 1)
+    assert scaler.pool_state("mem-xl").level == 1
+    clock.t = scaler.pool_state("mem-xl").backoff_until + 1
+    scaler.launch("mem-xl", 1)
+    assert ops.created[-1]["cores"] is None
+    assert "-s1-" in ops.created[-1]["name"]
+    assert scaler.pool_state("mem-xl").consecutive_failures == 0
+
+
+def test_stale_pending_falls_back_to_flexible(autoscaler, home: Path) -> None:
+    ops, clock = FakeOps(), Clock()
+    scaler = _scaler(autoscaler, _config(), ops, clock)
+    scaler.refresh()
+    [sid] = scaler.launch("mem-xl", 1)
+    ops.sessions[sid]["startTime"] = time.strftime(
+        "%Y-%m-%dT%H:%M:%SZ", time.gmtime(clock.t - 16 * 60)
+    )
+    workers = scaler.refresh()
+    assert sid not in workers and sid in ops.destroyed
+    assert scaler.pool_state("mem-xl").level == 1
+    assert scaler.pool_state("mem-xl").pending_timeouts == 1
+    scaler.launch("mem-xl", 1)
+    assert ops.created[-1]["cores"] is None  # flexible fallback
+    # After the hold time the primary shape is tried again.
+    clock.t += 31 * 60
+    scaler.refresh()
+    assert scaler.pool_state("mem-xl").level == 0
+
+
+def test_flexible_pool_waits_rather_than_deleting(autoscaler, home: Path) -> None:
+    ops, clock = FakeOps(), Clock()
+    scaler = _scaler(autoscaler, _config(), ops, clock)
+    scaler.refresh()
+    [sid] = scaler.launch("cpu-io", 1)
+    clock.t += 3600
+    assert sid in scaler.refresh()
+
+
+def test_failed_sessions_are_recorded_then_deleted(autoscaler, home: Path) -> None:
+    ops, clock = FakeOps(), Clock()
+    scaler = _scaler(autoscaler, _config(), ops, clock)
+    scaler.refresh()
+    [sid] = scaler.launch("cpu-io", 1)
+    ops.sessions[sid]["status"] = "Failed"
+    ops.logs[sid] = "booting\nERROR: OOMKilled by the kernel\n"
+    assert sid not in scaler.refresh()
+    assert sid in ops.destroyed
+    st = scaler.pool_state("cpu-io")
+    assert st.failed_total == 1 and st.oom_kills == 1
+    assert "OOMKilled" in (st.last_error or "")
+
+
+def test_crash_looping_workers_back_off_exponentially(autoscaler, home: Path) -> None:
+    """Skaha accepts every launch but each worker fails (bad image or token)."""
+    ops, clock = FakeOps(), Clock()
+    scaler = _scaler(autoscaler, _config(), ops, clock)
+    st = scaler.pool_state("cpu-io")
+    holds = []
+    for _ in range(3):
+        scaler.refresh()
+        [sid] = scaler.launch("cpu-io", 1)
+        ops.sessions[sid]["status"] = "Failed"
+        scaler.refresh()
+        holds.append(st.backoff_until - clock.t)
+        assert scaler.launch("cpu-io", 1) == []  # held
+        clock.t = st.backoff_until + 1
+    assert holds == [20, 40, 80]
+    assert st.failed_streak == 3 and st.consecutive_failures == 0
+    # A worker that stays up for a while ends the streak.
+    scaler.refresh()
+    [sid] = scaler.launch("cpu-io", 1)
+    ops.sessions[sid]["status"] = "Running"
+    scaler._ips[sid] = "10.0.0.9"
+    scaler.refresh()
+    clock.t += 121
+    scaler.refresh()
+    assert st.failed_streak == 0
+
+
+def test_unknown_pool_workers_are_drained(autoscaler, home: Path) -> None:
+    ops, clock = FakeOps(), Clock()
+    scaler = _scaler(autoscaler, _config(), ops, clock)
+    ops.sessions["x"] = {"id": "x", "name": "ray-as-c1-gone-s0-1764710000000", "status": "Running"}
+    ops.sessions["y"] = {"id": "y", "name": "ray-as-c1-1764710000000", "status": "Running"}
+    workers = scaler.refresh()
+    assert "x" in ops.destroyed and "x" not in workers
+    assert "y" not in ops.destroyed  # other naming scheme: left alone
+
+
+def test_ip_from_registry_file_then_logs(autoscaler, home: Path) -> None:
+    ops, clock = FakeOps(), Clock()
+    config = _config()
+    scaler = _scaler(autoscaler, config, ops, clock)
+    scaler.refresh()
+    a, b = scaler.launch("cpu-io", 2)
+    ops.sessions[a]["status"] = ops.sessions[b]["status"] = "Running"
+    (config.nodes_dir / f"{a}.json").write_text(json.dumps({"ip": "10.1.1.1"}))
+    ops.logs[b] = "Worker 10.2.2.2 joining 10.0.0.1:6379 (cluster c1)\n"
+    workers = scaler.refresh()
+    assert workers[a].ip == "10.1.1.1" and workers[b].ip == "10.2.2.2"
+
+
+def test_list_failure_keeps_last_view_and_blocks_scaling(autoscaler, home: Path) -> None:
+    ops, clock = FakeOps(), Clock()
+    scaler = _scaler(autoscaler, _config(), ops, clock)
+    scaler.refresh()
+    scaler.launch("cpu-io", 1)
+    ops.list_fails = True
+    assert len(scaler.refresh()) == 1
+    assert scaler.list_error and "skaha down" in scaler.list_error
+
+
+def test_pool_edits_apply_live(autoscaler, home: Path) -> None:
+    ops, clock = FakeOps(), Clock()
+    config = _config()
+    scaler = _scaler(autoscaler, config, ops, clock)
+    config.pools["cpu-io"].max_workers = 1
+    save_cluster_config(config)
+    scaler.refresh()
+    assert len(scaler.launch("cpu-io", 3)) == 1
+
+
+# --- the Ray provider ------------------------------------------------------------------
+
+
+def _provider(autoscaler_mod, config: ClusterConfig, ops: FakeOps, v2: bool = False):
+    provider_cfg = {
+        "type": "external",
+        "module": "canfar_workload.autoscaler.CanfarNodeProvider",
+        "disable_node_updaters": True,
+        "disable_launch_config_check": True,
+        "foreground_node_launch": True,
+        "config": {
+            "cluster_config_path": str(config.config_path),
+            "autoscaler_version": 2 if v2 else 1,
+            "_ops": ops,
+        },
     }
-    return CanfarNodeProvider(cfg, "c1")
+    return autoscaler_mod.CanfarNodeProvider(provider_cfg, "c1")
 
 
-def test_create_node_launches_sessions(monkeypatch: pytest.MonkeyPatch) -> None:
-    provider = _provider()
-    launches = [
-        MagicMock(session_id="sid-1", name="ray-w-c1-1"),
-        MagicMock(session_id="sid-2", name="ray-w-c1-2"),
-    ]
-    provider._ops.create_headless = MagicMock(return_value=launches)
-    provider._ops.list_headless_sessions = MagicMock(return_value=[])
-
-    result = provider.create_node(
-        node_config={}, tags={"ray_node_type_name": "ray.worker.default"}, count=2
-    )
-
-    assert set(result) == {"sid-1", "sid-2"}
-    assert all(ip == "" for ip in result.values())  # IP resolved lazily
-    provider._ops.create_headless.assert_called_once()
-    kwargs = provider._ops.create_headless.call_args.kwargs
-    assert kwargs["replicas"] == 2
-    assert kwargs["cores"] == 2
-    assert kwargs["gpu"] == 1
-    assert kwargs["env"]["RAY_CLUSTER_ID"] == "c1"
-    assert kwargs["env"]["RAY_WORKER_CPUS"] == "2"
-    # Distinct `ray-as-` prefix keeps autoscaler nodes out of manager GC scope.
-    assert kwargs["name"].startswith("ray-as-c1-")
-    assert provider.node_tags("sid-1")["ray-node-type"] == "worker"
-    assert provider.node_tags("sid-1")["ray_node_type_name"] == "ray.worker.default"
-
-
-def test_set_node_tags_merges() -> None:
-    provider = _provider()
-    provider.set_node_tags("n1", {"a": "1", "b": "2"})
-    provider.set_node_tags("n1", {"b": "3", "c": "4"})
-    tags = provider.node_tags("n1")
-    assert tags["a"] == "1"
-    assert tags["b"] == "3"
-    assert tags["c"] == "4"
-    assert tags["ray-node-type"] == "worker"
-
-
-def test_create_node_refuses_at_max_workers(monkeypatch: pytest.MonkeyPatch) -> None:
-    provider = _provider(max_workers=2)
-    provider._ops.list_headless_sessions = MagicMock(
-        return_value=[
-            {"id": "a", "status": "Running", "name": "ray-as-c1-1"},
-            {"id": "b", "status": "Pending", "name": "ray-as-c1-2"},
-        ]
-    )
-    provider._ops.create_headless = MagicMock()
-    assert provider.create_node(node_config={}, tags={}, count=1) == {}
-    provider._ops.create_headless.assert_not_called()
-
-
-def test_create_node_clamps_to_max_workers(monkeypatch: pytest.MonkeyPatch) -> None:
-    provider = _provider(max_workers=3)
-    provider._ops.list_headless_sessions = MagicMock(
-        return_value=[{"id": "a", "status": "Running", "name": "ray-as-c1-1"}]
-    )
-    provider._ops.create_headless = MagicMock(
-        return_value=[
-            MagicMock(session_id="b", name="ray-as-c1-2"),
-            MagicMock(session_id="c", name="ray-as-c1-3"),
-        ]
-    )
-    result = provider.create_node(node_config={}, tags={}, count=5)
-    assert set(result) == {"b", "c"}
-    assert provider._ops.create_headless.call_args.kwargs["replicas"] == 2
-
-
-def test_create_node_list_failure_fail_closed(monkeypatch: pytest.MonkeyPatch) -> None:
-    provider = _provider(max_workers=4)
-    provider._ops.list_headless_sessions = MagicMock(side_effect=RuntimeError("catalog down"))
-    provider._ops.create_headless = MagicMock()
-    with pytest.raises(RuntimeError, match="fail closed"):
-        provider.create_node(node_config={}, tags={}, count=1)
-    provider._ops.create_headless.assert_not_called()
-
-
-def test_reap_stale_pending(monkeypatch: pytest.MonkeyPatch) -> None:
-    provider = _provider(pending_timeout_minutes=1)
-    # Name embeds ms epoch well in the past.
-    old_ms = int((time.time() - 3600) * 1000)
-    provider._ops.list_headless_sessions = MagicMock(
-        return_value=[
-            {
-                "id": "stale",
-                "status": "Pending",
-                "name": f"ray-as-c1-{old_ms}",
-            },
-            {
-                "id": "fresh",
-                "status": "Pending",
-                "name": f"ray-as-c1-{int(time.time() * 1000)}",
-            },
-            {"id": "run", "status": "Running", "name": "ray-as-c1-run"},
-        ]
-    )
-    provider._ops.destroy = MagicMock(return_value=True)
-    provider._reap_stale_pending()
-    provider._ops.destroy.assert_called_once_with("stale")
-
-
-def test_destroy_autoscaler_workers() -> None:
-    ops = MagicMock()
-    ops.list_headless_sessions.return_value = [
-        {"id": "w1", "status": "Running", "name": "ray-as-c1-1"},
-        {"id": "w2", "status": "Pending", "name": "ray-as-c1-2"},
-        {"id": "done", "status": "Succeeded", "name": "ray-as-c1-3"},
-    ]
-    ops.destroy.return_value = True
-    destroyed = destroy_autoscaler_workers(ops, cluster_name="c1")
-    assert set(destroyed) == {"w1", "w2"}
-    assert ops.list_headless_sessions.call_args.kwargs["name_prefix"] == "ray-as-c1"
-
-
-def test_internal_ip_resolves_after_running(monkeypatch: pytest.MonkeyPatch) -> None:
-    provider = _provider()
-    provider._ops.session_info = MagicMock(return_value={"status": "Pending"})
-    assert provider.internal_ip("sid-1") == ""
-
-    provider._ops.session_info = MagicMock(return_value={"status": "Running", "podIP": "10.0.0.9"})
-    assert provider.internal_ip("sid-1") == "10.0.0.9"
-
-    provider._ops.session_info = MagicMock(return_value={"status": "Running"})
-    provider._ops.session_logs = MagicMock(return_value="Worker 10.0.0.5 joining 10.0.0.1:6379\n")
-    assert provider.internal_ip("sid-1") == "10.0.0.5"
-
-
-def test_terminate_and_status(monkeypatch: pytest.MonkeyPatch) -> None:
-    provider = _provider()
-    provider._ops.destroy = MagicMock(return_value=True)
-    provider._tags["sid-1"] = {"ray_node_type_name": "ray.worker.default"}
-    provider.terminate_node("sid-1")
-    provider._ops.destroy.assert_called_once_with("sid-1")
-    assert provider.node_tags("sid-1")["ray-node-type"] == "worker"
-
-    provider._ops.session_status = MagicMock(return_value="Running")
-    assert provider.is_running("sid-1") is True
-    assert provider.is_terminated("sid-1") is False
-
-    provider._ops.session_status = MagicMock(return_value="Failed")
-    assert provider.is_terminated("sid-1") is True
-    provider._ops.destroy.reset_mock()
-    provider.terminate_node("ray-head")
-    provider._ops.destroy.assert_not_called()
-
-
-def test_create_node_head_does_not_launch(monkeypatch: pytest.MonkeyPatch) -> None:
-    provider = _provider()
-    provider._ops.create_headless = MagicMock()
-    result = provider.create_node(node_config={}, tags={"ray-node-type": "head"}, count=1)
-    assert "ray-head" in result
-    provider._ops.create_headless.assert_not_called()
-
-
-def test_non_terminated_nodes_filters_terminal(monkeypatch: pytest.MonkeyPatch) -> None:
-    provider = _provider()
-    provider._ops.list_headless_sessions = MagicMock(
-        return_value=[
-            {"id": "a", "status": "Running"},
-            {"id": "b", "status": "Pending"},
-            {"id": "c", "status": "Succeeded"},
-        ]
-    )
-    nodes = provider.non_terminated_nodes(tag_filters={})
-    assert set(nodes) == {"ray-head", "a", "b"}
-    workers = provider.non_terminated_nodes(tag_filters={"ray-node-type": "worker"})
-    assert set(workers) == {"a", "b"}
-    heads = provider.non_terminated_nodes(tag_filters={"ray-node-type": "head"})
-    assert heads == ["ray-head"]
-    # Queries the autoscaler's own session namespace, not manager workers.
-    assert provider._ops.list_headless_sessions.call_args.kwargs["name_prefix"] == "ray-as-c1"
-    # Discovered workers still have Ray's required kind tag (no in-memory create).
-    assert provider.node_tags("a")["ray-node-type"] == "worker"
+def test_provider_batches_one_create_per_pool(autoscaler, home: Path) -> None:
+    ops = FakeOps()
+    provider = _provider(autoscaler, _config(), ops)
+    nodes = provider.non_terminated_nodes({})
+    assert nodes == ["ray-head"]
     assert provider.node_tags("ray-head")["ray-node-type"] == "head"
-    assert provider.internal_ip("ray-head")
-    assert provider.is_running("ray-head") is True
-    assert provider.is_terminated("ray-head") is False
+    provider.create_node({}, {"ray-user-node-type": "cpu-io"}, 1)
+    provider.create_node({}, {"ray-user-node-type": "cpu-io"}, 1)
+    assert ops.created == []  # nothing until post_process
+    provider.post_process()
+    assert len(ops.created) == 1 and ops.created[0]["replicas"] == 2
 
 
-def test_write_autoscaling_config(tmp_path: pytest.MonkeyPatch) -> None:
-    out = tmp_path / "autoscaling.yaml"
-    path = write_autoscaling_config(
-        path=out,
-        cluster_name="c1",
-        worker_count=2,
-        max_workers=8,
-        cores=4,
-        ram_gb=16,
-        gpus=0,
-        worker_image="img/ray-worker:t",
+def test_provider_node_data_and_idle_delete(autoscaler, home: Path) -> None:
+    ops = FakeOps()
+    config = _config()
+    provider = _provider(autoscaler, config, ops)
+    provider.non_terminated_nodes({})
+    provider.create_node({}, {"ray-user-node-type": "cpu-io"}, 1)
+    provider.post_process()
+    nodes = provider.non_terminated_nodes({})
+    [sid] = [n for n in nodes if n != "ray-head"]
+    assert provider.node_tags(sid)["ray-node-status"].startswith("skaha-pending")
+    assert provider.internal_ip(sid) is None
+    ops.sessions[sid]["status"] = "Running"
+    (config.nodes_dir / f"{sid}.json").write_text(json.dumps({"ip": "10.3.3.3"}))
+    provider.non_terminated_nodes({})
+    assert provider.node_tags(sid)["ray-node-status"] == "up-to-date"
+    assert provider.internal_ip(sid) == "10.3.3.3"
+    provider.terminate_node(sid)
+    provider.post_process()
+    assert sid in ops.destroyed
+    assert provider.non_terminated_nodes({}) == ["ray-head"]
+
+
+def test_provider_refuses_to_scale_on_list_failure(autoscaler, home: Path) -> None:
+    ops = FakeOps()
+    provider = _provider(autoscaler, _config(), ops)
+    provider.non_terminated_nodes({})
+    assert provider.safe_to_scale() is True
+    ops.list_fails = True
+    provider.non_terminated_nodes({})
+    assert provider.safe_to_scale() is False
+
+
+def test_provider_v2_launches_immediately_with_request_tag(autoscaler, home: Path) -> None:
+    ops = FakeOps()
+    provider = _provider(autoscaler, _config(), ops, v2=True)
+    provider.non_terminated_nodes({})
+    out = provider.create_node(
+        {}, {"ray-user-node-type": "cpu-io", "ray-launch-request": "req-1"}, 1
     )
-    text = path.read_text(encoding="utf-8")
-    assert "cluster_name: c1" in text
-    assert "max_workers: 8" in text
-    assert "module: canfar_workload.autoscaler.CanfarNodeProvider" in text
-    assert "min_workers: 2" in text
-    assert "max_workers: 8" in text
-    assert '"cores": 4' in text
-    assert '"max_workers": 8' in text
-    assert "canfar_workload.autoscaler.CanfarNodeProvider" in text
-    # Keys Ray 2.x StandardAutoscaler.reset() hard-requires (KeyError otherwise).
-    for required in (
-        "head_node_type: ray.head.default",
-        "idle_timeout_minutes: 5",
-        "auth: {}",
-        "head_setup_commands: []",
-        "head_start_ray_commands: []",
-        "worker_setup_commands: []",
-        "worker_start_ray_commands: []",
-        "disable_node_updaters: true",
-        "disable_launch_config_check: true",
-        "foreground_node_launch: true",
-    ):
-        assert required in text, f"missing {required}"
-    # memory is bytes (16 GiB = 16 * 1024**3), not MiB.
-    assert f"memory: {16 * 1024 * 1024 * 1024}" in text
-    assert "memory: 16384" not in text
+    assert list(out) == ["s1"] and len(ops.created) == 1
+    provider.non_terminated_nodes({})
+    assert provider.node_tags("s1")["ray-launch-request"] == "req-1"
+    assert provider.is_running("s1") is False
+    provider.terminate_nodes(["s1"])
+    assert "s1" in ops.destroyed
 
 
-def test_write_autoscaling_config_idle_timeout_override(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """idle_timeout_minutes param + RAY_AUTOSCALING_IDLE_TIMEOUT_MINUTES env win
-    over the baked 5-minute default."""
-    out = tmp_path / "autoscaling.yaml"
-    path = write_autoscaling_config(
-        path=out,
+# --- GC and teardown -----------------------------------------------------------------------
+
+
+def test_gc_deletes_only_finished_sessions(autoscaler) -> None:
+    ops = FakeOps()
+    ops.sessions = {
+        "a": {"id": "a", "name": "ray-as-c1-cpu-s0-1764710000000", "status": "Failed"},
+        "b": {"id": "b", "name": "ray-as-c1-cpu-s0-1764710000001", "status": "Running"},
+        "c": {"id": "c", "name": "ray-as-c1-cpu-s0-1764710000002", "status": "Completed"},
+        "d": {"id": "d", "name": "ray-as-c2-cpu-s0-1764710000002", "status": "Failed"},
+    }
+    assert sorted(autoscaler.gc_autoscaler_sessions(ops, "c1")) == ["a", "c"]
+    assert sorted(autoscaler.destroy_autoscaler_workers(ops, cluster_name="c1")) == ["b"]
+    assert "d" in ops.sessions
+
+
+def test_write_autoscaling_config_legacy(autoscaler, tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setenv("HOME", str(tmp_path))
+    out = autoscaler.write_autoscaling_config(
+        path=tmp_path / "a.yaml",
         cluster_name="c1",
         worker_count=0,
         max_workers=3,
+        cores=2,
+        ram_gb=8,
         idle_timeout_minutes=2,
     )
-    assert "idle_timeout_minutes: 2" in path.read_text(encoding="utf-8")
+    import yaml
 
-    # env fallback when the param is not passed
-    monkeypatch.setenv("RAY_AUTOSCALING_IDLE_TIMEOUT_MINUTES", "1")
-    path2 = write_autoscaling_config(
-        path=tmp_path / "a2.yaml",
-        cluster_name="c1",
-        worker_count=0,
-        max_workers=3,
-    )
-    assert "idle_timeout_minutes: 1" in path2.read_text(encoding="utf-8")
+    doc = yaml.safe_load(out.read_text())
+    assert doc["idle_timeout_minutes"] == 2
+    assert doc["provider"]["module"] == "canfar_workload.autoscaler.CanfarNodeProvider"
+    assert doc["available_node_types"]["cpu"]["max_workers"] == 3
+    inline = ClusterConfig.from_dict(doc["provider"]["config"]["cluster"])
+    assert inline.pools["cpu"].cores == 2
 
 
-def test_provider_merges_nested_config(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Ray passes the whole provider dict; options live under `config`."""
-    provider = CanfarNodeProvider(
-        {
-            "type": "external",
-            "module": "canfar_workload.autoscaler.CanfarNodeProvider",
-            "config": {
-                "worker_image": "img/ray-worker:t",
-                "cores": 4,
-                "ram_gb": 16,
-                "gpus": 2,
-                "ray_version": "2.56.1",
-            },
-        },
-        "c1",
-    )
-    assert provider._worker_image() == "img/ray-worker:t"
-    assert provider._worker_spec() == {"cores": 4, "ram_gb": 16, "gpus": 2}
-    assert provider._worker_env()["RAY_CLUSTER_ID"] == "c1"
-    assert provider._worker_env()["RAY_WORKER_CPUS"] == "4"
-    assert provider._worker_env()["RAY_WORKER_GPUS"] == "2"
+def test_import_guard_without_ray(monkeypatch) -> None:
+    monkeypatch.setitem(sys.modules, "ray.autoscaler.batching_node_provider", None)
+    import canfar_workload.autoscaler as auto
 
-
-def test_import_guard_falls_back_on_missing_ray(monkeypatch: pytest.MonkeyPatch) -> None:
-    """ModuleNotFoundError (a subclass of ImportError) keeps the graceful fallback.
-
-    Without ray installed (py3.13 base images) the module must stay importable,
-    degrading _RayNodeProvider to object and recording the import error.
-    """
-    import builtins
-    import importlib
-
-    import canfar_workload.autoscaler as autoscaler_mod
-
-    real_import = builtins.__import__
-
-    def fake_import(name: str, *args: object, **kwargs: object) -> object:
-        if name == "ray.autoscaler.node_provider" or name.startswith(
-            "ray.autoscaler.node_provider."
-        ):
-            raise ModuleNotFoundError(f"No module named '{name}'")
-        return real_import(name, *args, **kwargs)
-
-    monkeypatch.setattr(builtins, "__import__", fake_import)
+    reloaded = importlib.reload(auto)
     try:
-        reloaded = importlib.reload(autoscaler_mod)
-        assert reloaded._RayNodeProvider is object
-        assert isinstance(reloaded._RAY_NODE_PROVIDER_IMPORT_ERROR, ModuleNotFoundError)
+        assert reloaded._BatchingBase is object
+        assert reloaded._RAY_IMPORT_ERROR is not None
+        with pytest.raises(RuntimeError, match="needs Ray"):
+            reloaded.CanfarNodeProvider({}, "c1")
     finally:
-        monkeypatch.setattr(builtins, "__import__", real_import)
-        importlib.reload(autoscaler_mod)  # restore normal module state
+        monkeypatch.undo()
+        importlib.reload(auto)
 
 
-def test_import_guard_propagates_non_importerror(monkeypatch: pytest.MonkeyPatch) -> None:
-    """A genuine bug inside ray's import chain must fail loudly, not be swallowed."""
-    import builtins
-    import importlib
-
-    import canfar_workload.autoscaler as autoscaler_mod
-
-    real_import = builtins.__import__
-
-    def fake_import(name: str, *args: object, **kwargs: object) -> object:
-        if name == "ray.autoscaler.node_provider":
-            raise TypeError("boom inside ray import chain")
-        return real_import(name, *args, **kwargs)
-
-    monkeypatch.setattr(builtins, "__import__", fake_import)
-    try:
-        with pytest.raises(TypeError, match="boom inside ray import chain"):
-            importlib.reload(autoscaler_mod)
-    finally:
-        # Failure-safe restore: even if the guard regresses and reload does NOT
-        # raise (so pytest.raises fails), never leave the shared module object
-        # in the fallback state for later tests in this file.
-        monkeypatch.setattr(builtins, "__import__", real_import)
-        importlib.reload(autoscaler_mod)  # restore normal module state
+# --- legacy ray-manager.env --------------------------------------------------------------
 
 
-def test_write_manager_autoscaling_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_write_and_read_manager_autoscaling_env(tmp_path: Path, monkeypatch) -> None:
+    from canfar_workload.autoscaler import (
+        read_manager_autoscaling_env,
+        write_manager_autoscaling_env,
+    )
+
     monkeypatch.setenv("HOME", str(tmp_path))
     monkeypatch.delenv("ASTROAI_WORKLOAD_SRC", raising=False)
-    path = write_manager_autoscaling_env(max_workers=3, cores=2, ram_gb=8)
+    path = write_manager_autoscaling_env(min_workers=1, max_workers=4, cores=8, ram_gb=64)
     assert path == tmp_path / ".config" / "canfar" / "lab" / "ray-manager.env"
-    text = path.read_text()
-    assert "RAY_AUTOSCALING_ENABLED=1" in text
-    assert "RAY_AUTOSCALING_MAX_WORKERS=3" in text
-    assert "RAY_AUTOSCALING_CORES=2" in text
-    assert "RAY_AUTOSCALING_RAM_GB=8" in text
-    assert "RAY_AUTOSCALING_IDLE_TIMEOUT_MINUTES=5" in text
-    assert "PYTHONPATH=" not in text
-    write_manager_autoscaling_env(enabled=False)
-    assert not path.exists()
-    assert read_manager_autoscaling_env() is None
-
-
-def test_write_manager_autoscaling_env_pythonpath(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    monkeypatch.setenv("HOME", str(tmp_path))
-    monkeypatch.setenv("ASTROAI_WORKLOAD_SRC", "/arc/projects/hats/zscrape/src/canfar-lab")
-    path = write_manager_autoscaling_env(max_workers=3, cores=2, ram_gb=8, idle_timeout_minutes=2)
-    text = path.read_text()
-    assert "PYTHONPATH=/arc/projects/hats/zscrape/src/canfar-lab/src" in text
-    assert "CANFAR_LAB_PYTHONPATH=/arc/projects/hats/zscrape/src/canfar-lab/src" in text
-    assert "RAY_AUTOSCALING_IDLE_TIMEOUT_MINUTES=2" in text
-
-
-def test_read_manager_autoscaling_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("HOME", str(tmp_path))
-    write_manager_autoscaling_env(min_workers=1, max_workers=4, cores=8, ram_gb=64, gpus=0)
-    parsed = read_manager_autoscaling_env()
-    assert parsed == {
+    assert read_manager_autoscaling_env() == {
         "min_workers": 1,
         "max_workers": 4,
         "cores": 8,
@@ -465,3 +554,5 @@ def test_read_manager_autoscaling_env(tmp_path: Path, monkeypatch: pytest.Monkey
         "gpus": 0,
         "idle_timeout_minutes": 5,
     }
+    write_manager_autoscaling_env(enabled=False)
+    assert read_manager_autoscaling_env() is None

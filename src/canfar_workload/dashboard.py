@@ -87,7 +87,8 @@ def resolve_dashboard_url(
         if live_url:
             return jobs_url_from_connect(live_url)
         if manager_visible:
-            return None
+            # A headless manager has no ingress: use the pod IP it recorded.
+            return headless_jobs_url(manager_id)
 
     persisted = read_persisted_connect_url()
     if not persisted:
@@ -99,6 +100,96 @@ def resolve_dashboard_url(
         return jobs_url_from_connect(persisted)
     clear_persisted_connect_urls()
     return None
+
+
+def head_record_path(cluster: str | None = None) -> Path | None:
+    """``~/.canfar/lab/ray/clusters/<cluster>/head.json`` (active cluster by default)."""
+    from canfar_workload.cluster_config import active_cluster_name, cluster_dir
+
+    name = cluster or active_cluster_name()
+    return cluster_dir(name) / "head.json" if name else None
+
+
+def read_head_record(cluster: str | None = None) -> dict[str, Any] | None:
+    """``head.json``: where clients find the manager's head pod. A stable contract.
+
+    The manager (``startup-ray-manager.sh`` in the ray-manager image) writes it
+    atomically at boot, in either mode, at
+    ``~/.canfar/lab/ray/clusters/<cluster>/head.json``; ``<cluster>`` is the
+    name in ``~/.canfar/lab/ray/active``. Readers: canfar-lab (Jobs address,
+    ``cluster status``) and CANFAR Studio's ``/ray/`` route, which proxies a
+    headless head's dashboard. Fields (all always present):
+
+    ``session_id`` (str)
+        Skaha session ID of the manager (may be ``""`` if Skaha did not set
+        ``skaha_sessionid``). Compare with the live manager's ID; a record of
+        another session is stale.
+    ``ip`` (str)
+        Head pod IP. Reachable from the user's other CANFAR sessions only.
+    ``port`` (int)
+        Ray GCS port (``ray://`` clients and workers), default 6379.
+    ``dashboard_port`` (int)
+        Ray Dashboard and Jobs API, default 8265 (``http://<ip>:<port>``).
+    ``manager_port`` (int)
+        Manager API (``/api/v1``) and UI, 5000.
+    ``mode`` (str)
+        ``headless`` or ``contributed``.
+    ``started`` (int)
+        Unix time the manager wrote the record.
+
+    Every HTTP endpoint but ``/healthz`` and ``/readyz`` needs the Ray token
+    (``Authorization: Bearer <token>``), read from ``~/.ray/auth_token``
+    (``RAY_AUTH_TOKEN_PATH`` overrides; :func:`canfar_workload.ray_auth.read_ray_token`).
+    ``cluster start`` deletes the record before it launches a new manager, and
+    ``cluster stop`` deletes it, so a present record names the current or the
+    last manager. Returns ``None`` when there is no readable record.
+    """
+    import json
+
+    path = head_record_path(cluster)
+    if path is None:
+        return None
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    return data if isinstance(data, dict) else None
+
+
+def forget_head_record(cluster: str | None = None) -> int:
+    """Delete ``head.json`` of *cluster*, or of every cluster when None.
+
+    Called when the manager it names is gone. Returns how many were removed.
+    """
+    from canfar_workload.cluster_config import cluster_dir, ray_home
+
+    if cluster:
+        paths = [cluster_dir(cluster) / "head.json"]
+    else:
+        paths = sorted((ray_home() / "clusters").glob("*/head.json"))
+    removed = 0
+    for path in paths:
+        with contextlib.suppress(OSError):
+            path.unlink()
+            removed += 1
+    return removed
+
+
+def headless_jobs_url(manager_id: str | None = None) -> str | None:
+    """``http://<head pod IP>:8265`` for a headless manager, else None.
+
+    Pod-to-pod traffic works on CANFAR, so another session of the same user
+    can reach the head directly. The session ID in ``head.json`` must match
+    the live manager so a stale record from an older manager is ignored.
+    """
+    record = read_head_record()
+    if not record or record.get("mode") != "headless":
+        return None
+    if manager_id and str(record.get("session_id") or "") not in {"", manager_id}:
+        return None
+    ip = str(record.get("ip") or "").strip()
+    port = int(record.get("dashboard_port") or 8265)
+    return f"http://{ip}:{port}" if ip else None
 
 
 def _live_manager_connect() -> tuple[str | None, bool, str | None]:

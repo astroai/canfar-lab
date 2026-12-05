@@ -167,3 +167,34 @@ def test_client_cert_discovery(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) 
     monkeypatch.setenv("CANFAR_CLIENT_CERT", "/x/cert.pem")
     monkeypatch.setenv("CANFAR_CLIENT_KEY", "/x/key.pem")
     assert mc._client_cert() == ("/x/cert.pem", "/x/key.pem")
+
+
+def _respond(monkeypatch: pytest.MonkeyPatch, status: int, **kw: Any) -> None:
+    import httpx
+
+    from canfar_workload.manager_client import ManagerClient
+
+    def fake(self, method: str, path: str, **_: Any) -> httpx.Response:
+        return httpx.Response(status, request=httpx.Request(method, self.base_url + path), **kw)
+
+    monkeypatch.setattr(ManagerClient, "_request", fake)
+
+
+def test_manager_refusing_the_ray_token_is_an_auth_error(monkeypatch: pytest.MonkeyPatch) -> None:
+    from canfar_workload.manager_client import ManagerClient
+    from canfar_workload.ray_auth import RayAuthError
+
+    body = {"detail": "authentication required: send the cluster's Ray token as ..."}
+    _respond(monkeypatch, 401, json=body)
+    with pytest.raises(RayAuthError, match="refused your Ray token") as info:
+        ManagerClient("http://10.0.0.5:5000").status()
+    assert "auth_token" in str(info.value)
+
+
+def test_platform_refusal_says_canfar_login(monkeypatch: pytest.MonkeyPatch) -> None:
+    from canfar_workload.manager_client import ManagerClient
+    from canfar_workload.ray_auth import RayAuthError
+
+    _respond(monkeypatch, 403, text="<html>Forbidden</html>")
+    with pytest.raises(RayAuthError, match="canfar login"):
+        ManagerClient("https://ws-uv.canfar.net/session/contrib/abc").status()

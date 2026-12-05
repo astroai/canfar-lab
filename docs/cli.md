@@ -71,35 +71,111 @@ the Running ray-manager automatically (or uses `CANFAR_RAY_JOBS_ADDRESS` /
 
 ```bash
 canfar lab run train.py --cpus 2
-canfar lab run train.py --cpus 2 --gpus 1 --memory 8GiB
+canfar lab run src/train.py --cpus 2 --gpus 1 --memory 8GiB -- --epochs 3
 ```
 
-`--cpus` is what makes an autoscaling cluster add a worker.
+The script's folder (or `--cwd`) is uploaded as the job's working directory.
+`--cpus` reserves CPUs for the driver (default 0: the driver runs on the
+head and only its tasks need workers). Tasks' own `num_cpus`, `memory` and
+pool resources are what make the autoscaler add workers. Progress (submitted,
+pending, running, finished) goes to stderr, the job's log to stdout; the exit
+status is the job's. Ctrl-C stops waiting, not the job.
 
 ### `canfar lab cluster`
 
+One Ray cluster per user. Workloads share it through typed node pools.
+
 | Command | What it does |
 |---------|----------------|
-| `cluster start` | Start (or reuse) the autoscaling cluster. Writes the manager env file, creates the manager if needed; Ray adds `ray-as-*` workers when a job needs CPUs |
-| `cluster status` | Up or not, joined workers, Dashboard URL |
-| `cluster stop` | Tear down the whole cluster: workers **and** the manager, plus persisted state |
+| `cluster start` | Write the cluster config (`~/.canfar/lab/ray/clusters/<name>/`), start the manager if needed and wait until it is ready. Ray adds `ray-as-*` workers per pool when jobs need them |
+| `cluster status` | Cluster, manager and dashboard URLs, Ray nodes (or why they are unknown), the manager's CANFAR login, and per pool: running/starting/pending (oldest Pending age), launches, failures, refusals, OOM kills, backoff and the last error with its age |
+| `cluster pools` | Pools, launch shapes and the Ray resource each pool advertises |
+| `cluster stop` | Delete the workers **and** the manager (the config stays) |
 | `cluster dashboard` | Print the Ray Dashboard URL. `proxy` / `iframe` for notebooks |
 
-`start` options: `--min-workers` (kept alive when idle), `--max-workers`
-(ceiling), `--cores`, `--ram`, `--gpus`, `--address`, `--timeout`, `--json`.
+`start` options:
+
+| Option | Meaning |
+|--------|---------|
+| `--pool SPEC` (repeat) | `cpu-io`, `mem-xl`, `gpu`, `cpu` (built-ins), a built-in with overrides (`cpu-io:max=16,image=ray-worker-improc`), or a new pool (`mine:cores=4,ram=16,max=8,fixed`). Keys: `cores ram gpus min max max_pending pending image fixed flexible res.NAME=N label.K=V`. Replaces the cluster's pools |
+| `--pools-file FILE` | YAML/JSON `pools:` mapping (`from: <built-in>` to start from one) |
+| `--name` | Cluster name (default `default`) |
+| `--mode` | `headless` (default): the manager is a headless session, no interactive slot; clients use the head pod IP from `head.json`. `contributed`: a Skaha URL and web UI, uses a slot |
+| `--autoscaler-version 2` | Ray autoscaler v2 (default v1) |
+| `--idle-timeout-minutes N` | Delete idle workers after N minutes (default 5) |
+| `--gcs-reconnect-timeout S` | How long workers survive a lost head (Ray default 60 s) |
+| `--force` | Replace a manager even while jobs are running |
+| `--min-workers --max-workers --cores --ram --gpus` | Shape a single `cpu` pool (built-in: 0-8 workers of 2c/8G); other pools are dropped. Each applies when given, whatever its value |
 
 ```bash
 canfar lab cluster start
-canfar lab cluster start --max-workers 8 --cores 2 --ram 8
-canfar lab cluster start --min-workers 1 --gpus 1 --timeout 1800
+canfar lab cluster start --pool cpu-io:image=ray-worker-improc --pool mem-xl
+canfar lab cluster pools
 canfar lab cluster status
-canfar lab cluster dashboard
+canfar lab cluster stop -y
 ```
 
-`start` is safe to run again (no second manager). If a manager was already
-running, the output says so — restart it to pick up new sizing. `--json`
-returns `manager_url`, `jobs_address`, `dashboard_url`,
-`cluster_phase`, `joined_workers`, `autoscaling`.
+`start` is safe to run again. Pool and idle-timeout changes apply to the
+running manager (Ray autoscaler v1 and v2 both re-read the config every
+update); `start` lists each change it applied, or says there were none.
+Changing the manager itself (mode, image, size, autoscaler version, GCS
+timeout) replaces it and names the setting, but never while jobs are RUNNING
+or PENDING unless `--force`. If the manager session fails to start, `start`
+stops waiting and shows Skaha's reason.
+`--json` returns `cluster`, `mode`, `manager_url`, `jobs_address`,
+`dashboard_url`, `dashboard_hint`, `cluster_phase`, `joined_workers`,
+`autoscaling`, `pools`, and `created_manager`, `replaced_manager` (with
+`manager_changes`) or `reused_manager` (with `live_changes`).
+
+A headless manager's URLs are `http://<head pod IP>:5000` (manager API) and
+`:8265` (Jobs API and Ray Dashboard), reachable from your CANFAR sessions
+only. The manager writes them to `~/.canfar/lab/ray/clusters/<name>/head.json`
+(`session_id`, `ip`, `port`, `dashboard_port`, `manager_port`, `mode`,
+`started`). In a browser, CANFAR Studio serves the dashboard at
+`<Studio session URL>/ray/`.
+
+Pin tasks to a pool with its resource: `@ray.remote(resources={"pool_cpu_io": 1})`.
+
+Authentication: every client sends the Ray token from `~/.ray/auth_token`
+(the manager creates it, 0600). `run`, `jobs` and `cluster status` do this
+for you, and say so when the cluster refuses the token. A launch Skaha
+refuses carries Skaha's text and a hint: the Harbor `headless` (or
+`contributed`) label on the image tag, `canfar registry login
+images.canfar.net` for a private image, or `canfar login`.
+
+### `canfar lab fanout`
+
+Many independent units as headless sessions, without Ray: at most N at once,
+flexible first, retries, and a resumable ledger.
+
+| Command | What it does |
+|---------|----------------|
+| `fanout run MANIFEST` | Launch and supervise until every unit is done or failed (`--once` for one step, `--dry-run`, `--max-active`, `--ledger DIR`, `--poll S`) |
+| `fanout status MANIFEST` | Counts per state; failed units with Skaha's or the log's last error (`--json`) |
+| `fanout cancel MANIFEST` | Stop a fanout: delete its live sessions (tracked or not) and stop a running supervisor; units go back to queued |
+
+```yaml
+name: cfhtw3
+image: improc
+cmd: bash
+args: /arc/projects/cfht/run_unit.sh {unit}   # no `$`; Skaha splits on spaces
+shape: {flexible: true, cores: 4, ram_gb: 16}
+max_active: 8
+retries: 2
+done_marker: /arc/projects/cfht/out/{unit}/DONE
+units: [w3-001, w3-002, w3-003]
+```
+
+Sessions are `fo-<name>-<unit>-a<attempt>`. The ledger
+(`~/.canfar/lab/fanout/<name>/ledger.json` and `events.jsonl`) lives on
+`/arc`: stop `fanout run` and start it again from any session to resume.
+Each launch is written to the ledger before Skaha is asked, so a supervisor
+killed mid-launch does not run that unit twice. One supervisor per ledger:
+`fanout run` holds `<ledger>/supervisor.lock` and a second one is refused
+while the first runs. A session that leaves Skaha's listing between polls is
+looked up by ID; one Skaha has no record of is retried after two minutes,
+since nothing says whether it finished: set `done_marker` when a unit must
+not run twice.
 
 ### `canfar lab jobs`
 
@@ -108,7 +184,7 @@ returns `manager_url`, `jobs_address`, `dashboard_url`,
 ```bash
 canfar lab jobs list
 canfar lab jobs submit --cmd 'python -m mosaic.stack' --wait
-canfar lab jobs logs <id> --follow
+canfar lab jobs logs <id>
 ```
 
 ### `canfar lab save [NAME]`

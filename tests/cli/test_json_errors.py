@@ -111,7 +111,7 @@ def test_cluster_status_without_manager_is_exit_1_json() -> None:
     """No manager used to be a usage error (exit 2) via typer.BadParameter."""
     code, data = _json(["--json", "cluster", "status"])
     assert code == 1
-    assert "No Ray manager address" in data["error"]
+    assert "No running Ray cluster found" in data["error"]
 
 
 def test_cluster_status_unreachable_manager_is_an_error_not_a_traceback() -> None:

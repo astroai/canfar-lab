@@ -779,7 +779,7 @@ async function refreshCluster() {
     const c = await api("GET", "cluster"), busy = !!(state && state.job && state.job.state === "running");
     const dis = busy ? " disabled" : "";
     if (!c.running) {
-      const why = c.state === "starting" || c.state === "unreachable"
+      const why = c.state === "starting" || c.state === "unreachable" || c.state === "unauthorized"
         ? `<p>${esc(c.message)}</p>
            <div class="row"><button class="link danger" data-op="cluster_stop"${dis}>Stop it</button></div>`
         : `<p>No cluster is running. Starting one creates a Ray head in its own CANFAR session; workers are added

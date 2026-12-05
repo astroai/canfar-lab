@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import os
 import socket
 import stat
 from pathlib import Path
@@ -206,43 +205,100 @@ def test_parse_worker_ip_from_logs() -> None:
     assert rc.parse_worker_ip_from_logs("nothing here") is None
 
 
-def test_list_ray_nodes_reads_the_last_stdout_line(
+class _Resp:
+    def __init__(self, status: int, body: object) -> None:
+        self.status_code = status
+        self._body = body
+        self.text = body if isinstance(body, str) else ""
+
+    def raise_for_status(self) -> None:
+        if self.status_code >= 400:
+            import httpx
+
+            raise httpx.HTTPStatusError("boom", request=None, response=None)  # type: ignore[arg-type]
+
+    def json(self) -> object:
+        if isinstance(self._body, str):
+            raise ValueError("not json")
+        return self._body
+
+
+def _fake_get(routes: dict[str, _Resp], seen: list[dict]):
+    def get(url: str, headers=None, timeout=None):  # noqa: ANN001
+        seen.append({"url": url, "headers": dict(headers or {})})
+        for suffix, resp in routes.items():
+            if suffix in url:
+                return resp
+        return _Resp(404, "nope")
+
+    return get
+
+
+def test_list_ray_nodes_uses_dashboard_state_api_with_token(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setenv("RAY_NODE_IP_ADDRESS", "10.0.0.1")
-    py = _script(
-        tmp_path / "py",
-        'echo "2026-12-01 INFO worker.py: Connecting to existing Ray cluster"\n'
-        'echo \'[{"Alive": true, "NodeManagerAddress": "10.0.0.1"}]\'\n',
-    )
-    monkeypatch.setenv("PYTHON_BIN", str(py))
-    assert rc.list_ray_nodes() == [{"Alive": True, "NodeManagerAddress": "10.0.0.1"}]
+    """F8: status reads the dashboard HTTP API with the Ray token, no driver."""
+    token = tmp_path / "tok"
+    token.write_text("sekret\n", encoding="utf-8")
+    monkeypatch.setenv("RAY_AUTH_TOKEN_PATH", str(token))
+    monkeypatch.delenv("RAY_AUTH_TOKEN", raising=False)
+    monkeypatch.delenv("CANFAR_TOKEN", raising=False)
+    body = {
+        "data": {
+            "result": {
+                "result": [
+                    {
+                        "node_id": "n1",
+                        "node_ip": "10.0.0.1",
+                        "state": "ALIVE",
+                        "is_head_node": True,
+                        "resources_total": {"memory": 1.0},
+                        "labels": {"pool": "head"},
+                    },
+                    {
+                        "node_id": "n2",
+                        "node_ip": "10.0.0.2",
+                        "state": "DEAD",
+                        "state_message": "OOM",
+                    },
+                ]
+            }
+        }
+    }
+    seen: list[dict] = []
+    import httpx
+
+    monkeypatch.setattr(httpx, "get", _fake_get({"/api/v0/nodes": _Resp(200, body)}, seen))
+    nodes = rc.list_ray_nodes()
+    assert [n["NodeID"] for n in nodes] == ["n1", "n2"]
+    assert nodes[0]["Alive"] and nodes[0]["NodeManagerAddress"] == "10.0.0.1"
+    assert nodes[1]["Alive"] is False and nodes[1]["StateMessage"] == "OOM"
+    assert rc.count_live_nodes(nodes=nodes) == 1
+    assert seen[0]["headers"] == {"Authorization": "Bearer sekret"}
+    assert seen[0]["url"].startswith("http://127.0.0.1:8265/")
 
 
-@pytest.mark.parametrize(
-    "body",
-    ["exit 1\n", "echo not-json\n", "echo '{\"a\": 1}'\n", None],
-    ids=["fails", "garbage", "not-a-list", "missing-binary"],
-)
-def test_list_ray_nodes_never_raises(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, body) -> None:
-    """A failing ray call raised UnboundLocalError (json imported after the
-    call), and a missing interpreter raised FileNotFoundError."""
-    monkeypatch.setenv("RAY_NODE_IP_ADDRESS", "10.0.0.1")
-    py = tmp_path / "nope" if body is None else _script(tmp_path / "py", body)
-    monkeypatch.setenv("PYTHON_BIN", str(py))
+@pytest.mark.parametrize("resp", [_Resp(401, "Unauthorized"), _Resp(200, {"a": 1})])
+def test_list_ray_nodes_never_raises(monkeypatch: pytest.MonkeyPatch, resp: _Resp) -> None:
+    import httpx
+
+    monkeypatch.setattr(httpx, "get", _fake_get({"/api/v0/nodes": resp}, []))
+    assert rc.list_ray_nodes() == []
+
+    def boom(*_a, **_k):  # noqa: ANN002, ANN003
+        raise httpx.ConnectError("down")
+
+    monkeypatch.setattr(httpx, "get", boom)
     assert rc.list_ray_nodes() == []
 
 
-def test_ray_running(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("RAY_BIN", str(_script(tmp_path / "ray", "echo '1 node_abc'\n")))
+def test_ray_running(monkeypatch: pytest.MonkeyPatch) -> None:
+    import httpx
+
+    monkeypatch.setattr(httpx, "get", _fake_get({"gcs_healthz": _Resp(200, "success")}, []))
     assert rc.ray_running() is True
-    monkeypatch.setenv("RAY_BIN", str(_script(tmp_path / "ray2", "exit 1\n")))
+    monkeypatch.setattr(httpx, "get", _fake_get({}, []))
     assert rc.ray_running() is False
-    noexec = tmp_path / "ray3"
-    noexec.write_text("x", encoding="utf-8")
-    os.chmod(noexec, 0o600)
-    monkeypatch.setenv("RAY_BIN", str(noexec))
-    assert rc.ray_running() is False  # PermissionError, not a traceback
 
 
 def test_wait_for_node_count(monkeypatch: pytest.MonkeyPatch) -> None:

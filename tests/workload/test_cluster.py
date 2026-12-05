@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import sys
 import types
 from pathlib import Path
@@ -158,7 +159,6 @@ class TestCanfarOpsCreateHeadless:
         ops = CanfarOps()
         with (
             patch("canfar_workload.canfar_ops._registry_credential", return_value=MagicMock()),
-            patch("canfar_workload.canfar_ops._registry_env", return_value={}),
             patch.object(ops, "_fresh_session") as mock_new,
         ):
             mock_sess = MagicMock()
@@ -175,7 +175,6 @@ class TestCanfarOpsCreateHeadless:
         ops = CanfarOps()
         with (
             patch("canfar_workload.canfar_ops._registry_credential", return_value=MagicMock()),
-            patch("canfar_workload.canfar_ops._registry_env", return_value={}),
             patch.object(ops, "_fresh_session") as mock_new,
         ):
             mock_sess = MagicMock()
@@ -185,28 +184,41 @@ class TestCanfarOpsCreateHeadless:
             assert len(results) == 3
             assert results[1].name == "ray-w-test-2"
 
-    def test_no_registry_credentials(self, monkeypatch: pytest.MonkeyPatch) -> None:
+    def test_no_registry_credentials_launches_public(self) -> None:
         ops = CanfarOps()
         with (
             patch("canfar_workload.canfar_ops._registry_credential", return_value=None),
-            pytest.raises(RuntimeError, match="Harbor registry credentials"),
+            patch.object(ops, "_fresh_session") as mock_new,
         ):
-            ops.create_headless(name="x", image="img")
+            mock_new.return_value.create.return_value = ["sid-pub"]
+            results = ops.create_headless(name="x", image="img")
+            assert results[0].session_id == "sid-pub"
+            assert mock_new.return_value.create.call_args.kwargs["private"] is False
+
+    def test_private_without_credential_is_refused(self) -> None:
+        ops = CanfarOps()
+        with (
+            patch("canfar_workload.canfar_ops._registry_credential", return_value=None),
+            patch.object(ops, "_fresh_session"),
+            pytest.raises(RuntimeError, match="needs a Harbor credential"),
+        ):
+            ops.create_headless(name="x", image="img", private=True)
 
     def test_create_empty_recovers_via_name_probe(self, monkeypatch: pytest.MonkeyPatch) -> None:
         ops = CanfarOps()
         with (
             patch("canfar_workload.canfar_ops._registry_credential", return_value=MagicMock()),
-            patch("canfar_workload.canfar_ops._registry_env", return_value={}),
             patch.object(ops, "_fresh_session") as mock_new,
-            patch.object(ops, "_resolve_ids_by_name", return_value=["recovered-sid"]) as probe,
+            patch.object(
+                ops, "_resolve_names", return_value={"ray-w-test": "recovered-sid"}
+            ) as probe,
         ):
             mock_sess = MagicMock()
             mock_sess.create.return_value = []
             mock_new.return_value = mock_sess
             results = ops.create_headless(name="ray-w-test", image="img")
             assert results[0].session_id == "recovered-sid"
-            probe.assert_called_once_with(name="ray-w-test", replicas=1)
+            probe.assert_called_once_with(["ray-w-test"], attempts=6)
 
     def test_create_contributed(self) -> None:
         ops = CanfarOps()
@@ -666,164 +678,125 @@ class _FakeManagerClient:
         return {"cluster": {"phase": "Idle"}}
 
 
-class TestClusterStartAutoscaling:
-    def test_writes_env_and_creates_manager(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        from canfar_workload.cli import cluster_start_payload
+class _StartOps:
+    """Fake CanfarOps for cluster start."""
 
+    manager: dict | None = None
+
+    def __init__(self) -> None:
+        self.created: list[dict] = []
+        self.headless: list[dict] = []
+        self.destroyed: list[str] = []
+
+    def find_manager(self):
+        return type(self).manager
+
+    def create_contributed(self, **kwargs):
+        self.created.append(kwargs)
+
+    def create_headless(self, **kwargs):
+        self.headless.append(kwargs)
+        return []
+
+    def list_headless_sessions(self, **kwargs):
+        return [{"id": "as-1", "status": "Running", "name": "ray-as-default-cpu-s0-1764710000000"}]
+
+    def destroy(self, session_id: str) -> bool:
+        self.destroyed.append(session_id)
+        return True
+
+
+class TestClusterStart:
+    @pytest.fixture()
+    def env(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
         monkeypatch.setenv("HOME", str(tmp_path))
-        created: dict = {}
-
-        class _Ops:
-            def find_manager(self):
-                return None
-
-            def create_contributed(self, **kwargs):
-                created.update(kwargs)
-                return None
-
-        client = _FakeManagerClient()
-        monkeypatch.setattr("canfar_workload.canfar_ops.CanfarOps", _Ops)
+        ops = _StartOps()
+        _StartOps.manager = None
+        monkeypatch.setattr("canfar_workload.canfar_ops.CanfarOps", lambda: ops)
         monkeypatch.setattr(
-            "canfar_workload.dashboard.resolve_dashboard_url",
-            lambda: "https://mgr/dashboard",
+            "canfar_workload.dashboard.resolve_dashboard_url", lambda: "https://mgr/dashboard"
         )
         monkeypatch.setattr("canfar_workload.dashboard.persist_connect_url", lambda *a, **k: None)
-        monkeypatch.setattr("canfar_workload.cli._manager_client", lambda base: client)
-
-        result = cluster_start_payload(max_workers=8, min_workers=2)
-        assert result["autoscaling"] is True
-        assert "restart_manager" not in result
-        assert created["name"] == "raymgr"
-        assert created["cores"] == 2
-        env = (tmp_path / ".config" / "canfar" / "lab" / "ray-manager.env").read_text()
-        assert "RAY_AUTOSCALING_ENABLED=1" in env
-        assert "RAY_AUTOSCALING_MAX_WORKERS=8" in env
-        assert "RAY_AUTOSCALING_MIN_WORKERS=2" in env
-
-    def test_existing_manager_hints_restart(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        from canfar_workload.autoscaler import write_manager_autoscaling_env
-        from canfar_workload.cli import cluster_start_payload
-
-        monkeypatch.setenv("HOME", str(tmp_path))
-        # Same shape as cluster_start_payload defaults → no recycle.
-        write_manager_autoscaling_env(min_workers=0, max_workers=8, cores=1, ram_gb=4, gpus=0)
-
-        class _Ops:
-            def find_manager(self):
-                return {"name": "raymgr", "status": "Running"}
-
-            def create_contributed(self, **kwargs):
-                raise AssertionError("must not create a second manager")
-
-            def list_headless_sessions(self, **kwargs):
-                return []
-
-            def destroy(self, session_id: str) -> bool:
-                raise AssertionError("must not destroy when env unchanged")
-
-        monkeypatch.setattr("canfar_workload.canfar_ops.CanfarOps", _Ops)
-        monkeypatch.setattr(
-            "canfar_workload.dashboard.resolve_dashboard_url",
-            lambda: "https://mgr/dashboard",
-        )
-        monkeypatch.setattr("canfar_workload.dashboard.persist_connect_url", lambda *a, **k: None)
+        monkeypatch.setattr("canfar_workload.dashboard.clear_persisted_connect_urls", lambda: 0)
         monkeypatch.setattr(
             "canfar_workload.cli._manager_client", lambda base: _FakeManagerClient()
         )
+        jobs: list[str] = []
+        monkeypatch.setattr("canfar_workload.cli._running_jobs", lambda address: list(jobs))
+        return tmp_path, ops, jobs
 
+    def test_writes_cluster_config_and_creates_manager(self, env) -> None:
+        from canfar_workload.cli import cluster_start_payload
+        from canfar_workload.cluster_config import load_cluster_config
+
+        home, ops, _ = env
+        result = cluster_start_payload(pools=["cpu-io:max=6", "mem-xl"])
+        assert result["created_manager"] is True
+        # Flexible headless manager by default: a fixed request can Pend for hours.
+        assert ops.headless[0]["name"] == "raymgr" and ops.headless[0]["cores"] is None
+        config = load_cluster_config()
+        assert config is not None and set(config.pools) == {"cpu-io", "mem-xl"}
+        assert config.pools["cpu-io"].max_workers == 6
+        assert (home / ".canfar/lab/ray/clusters/default/autoscaling.yaml").is_file()
+        assert not (home / ".config/canfar/lab/ray-manager.env").exists()
+        assert set(result["pools"]) == {"cpu-io", "mem-xl"}
+
+    def test_legacy_flags_shape_the_cpu_pool(self, env) -> None:
+        from canfar_workload.cli import cluster_start_payload
+        from canfar_workload.cluster_config import load_cluster_config
+
+        cluster_start_payload(max_workers=3, cores=4, ram=16)
+        pool = load_cluster_config().pools["cpu"]
+        assert (pool.max_workers, pool.cores, pool.ram_gb) == (3, 4, 16)
+
+    def test_pool_change_on_live_manager_applies_without_recycle(self, env) -> None:
+        from canfar_workload.cli import cluster_start_payload
+        from canfar_workload.cluster_config import load_cluster_config
+
+        _home, ops, jobs = env
+        cluster_start_payload(pools=["cpu"])
+        _StartOps.manager = {"id": "mgr-1", "name": "raymgr", "status": "Running"}
+        jobs.append("run-1")  # jobs running: a pool change must not touch them
+        result = cluster_start_payload(pools=["cpu", "mem-xl"])
+        assert result["reused_manager"] is True and result["pools_updated_live"] is True
+        assert ops.destroyed == []
+        assert set(load_cluster_config().pools) == {"cpu", "mem-xl"}
+
+    def test_refuses_to_replace_manager_with_running_jobs(self, env) -> None:
+        """F9: no destructive recycle while jobs run."""
+        from canfar_workload.cli import cluster_start_payload
+
+        _home, ops, jobs = env
+        cluster_start_payload()
+        _StartOps.manager = {"id": "mgr-1", "name": "raymgr", "status": "Running"}
+        jobs.append("run-1")
+        with pytest.raises(RuntimeError, match="1 active job"):
+            cluster_start_payload(mode="contributed")
+        assert ops.destroyed == []
+        result = cluster_start_payload(mode="contributed", force=True)
+        assert result["replaced_manager"] is True
+        assert "mgr-1" in ops.destroyed and "as-1" in ops.destroyed
+        assert ops.created[-1]["name"] == "raymgr"
+
+    def test_unknown_manager_is_replaced_only_when_idle(self, env) -> None:
+        from canfar_workload.cli import cluster_start_payload
+
+        _home, ops, jobs = env
+        _StartOps.manager = {"id": "old", "name": "raymgr", "status": "Running"}
         result = cluster_start_payload()
-        assert result["restart_manager"] is True
-        assert result["autoscaling"] is True
-        assert "recycled_manager" not in result
+        assert result["replaced_manager"] is True and "old" in ops.destroyed
 
-    def test_existing_manager_recycles_when_no_previous_env(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
+    def test_jobs_unknown_means_refuse(self, env, monkeypatch: pytest.MonkeyPatch) -> None:
         from canfar_workload.cli import cluster_start_payload
 
-        monkeypatch.setenv("HOME", str(tmp_path))
-        # No ray-manager.env yet → cannot verify live shape → recycle.
-        destroyed: list[str] = []
-        created: list[dict] = []
+        _StartOps.manager = {"id": "old", "name": "raymgr", "status": "Running"}
 
-        class _Ops:
-            def find_manager(self):
-                return {"id": "old-mgr", "name": "raymgr", "status": "Running"}
+        def boom(address):  # noqa: ANN001
+            raise ConnectionError("401")
 
-            def create_contributed(self, **kwargs):
-                created.append(kwargs)
-                return None
-
-            def list_headless_sessions(self, **kwargs):
-                return []
-
-            def destroy(self, session_id: str) -> bool:
-                destroyed.append(session_id)
-                return True
-
-        monkeypatch.setattr("canfar_workload.canfar_ops.CanfarOps", _Ops)
-        monkeypatch.setattr(
-            "canfar_workload.dashboard.resolve_dashboard_url",
-            lambda: "https://mgr/dashboard",
-        )
-        monkeypatch.setattr("canfar_workload.dashboard.persist_connect_url", lambda *a, **k: None)
-        monkeypatch.setattr("canfar_workload.dashboard.clear_persisted_connect_urls", lambda: 0)
-        monkeypatch.setattr(
-            "canfar_workload.cli._manager_client", lambda base: _FakeManagerClient()
-        )
-
-        result = cluster_start_payload(max_workers=2)
-        assert result.get("recycled_manager") is True
-        assert "old-mgr" in destroyed
-        assert created and created[0]["name"] == "raymgr"
-
-    def test_existing_manager_recycles_when_env_changes(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        from canfar_workload.autoscaler import write_manager_autoscaling_env
-        from canfar_workload.cli import cluster_start_payload
-
-        monkeypatch.setenv("HOME", str(tmp_path))
-        write_manager_autoscaling_env(min_workers=1, max_workers=4, cores=8, ram_gb=64, gpus=0)
-        destroyed: list[str] = []
-        created: list[dict] = []
-
-        class _Ops:
-            def find_manager(self):
-                return {"id": "old-mgr", "name": "raymgr", "status": "Running"}
-
-            def create_contributed(self, **kwargs):
-                created.append(kwargs)
-                return None
-
-            def list_headless_sessions(self, **kwargs):
-                return [{"id": "as-1", "status": "Pending", "name": "ray-as-mgr-old-1"}]
-
-            def destroy(self, session_id: str) -> bool:
-                destroyed.append(session_id)
-                return True
-
-        monkeypatch.setattr("canfar_workload.canfar_ops.CanfarOps", _Ops)
-        monkeypatch.setattr(
-            "canfar_workload.dashboard.resolve_dashboard_url",
-            lambda: "https://mgr/dashboard",
-        )
-        monkeypatch.setattr("canfar_workload.dashboard.persist_connect_url", lambda *a, **k: None)
-        monkeypatch.setattr("canfar_workload.dashboard.clear_persisted_connect_urls", lambda: 0)
-        monkeypatch.setattr(
-            "canfar_workload.cli._manager_client", lambda base: _FakeManagerClient()
-        )
-
-        result = cluster_start_payload(max_workers=2, min_workers=0, cores=4, ram=32)
-        assert result.get("recycled_manager") is True
-        assert "restart_manager" not in result
-        assert "as-1" in destroyed
-        assert "old-mgr" in destroyed
-        assert created and created[0]["name"] == "raymgr"
+        monkeypatch.setattr("canfar_workload.cli._running_jobs", boom)
+        with pytest.raises(RuntimeError, match="cannot be listed"):
+            cluster_start_payload()
 
 
 class TestClusterStopTeardown:
@@ -865,7 +838,7 @@ class TestClusterStopTeardown:
         assert result["destroyed_manager"] is True
         assert result["destroyed_autoscaler_workers"] == ["as-9"]
         assert result["cleared_state"] == 1
-        assert destroyed == ["as-9", "sess-1"]
+        assert destroyed == ["sess-1", "as-9"]  # manager first
         assert client.stop_calls == 1
         assert not url_file.exists()
 
@@ -903,3 +876,392 @@ def test_ray_image_tag_falls_back_to_latest_for_local(monkeypatch: pytest.Monkey
     assert ray_image("ray-manager") == "images.canfar.net/astroai/ray-manager:latest"
     monkeypatch.delenv("RAY_IMAGE_TAG")
     assert ray_image("ray-worker").endswith(":latest")
+
+
+class _LiveAutoscalerOps:
+    """Skaha where the manager's autoscaler replaces deleted workers while it lives."""
+
+    def __init__(self) -> None:
+        self.manager_alive = True
+        self.workers = {"as-1": "ray-as-default-cpu-s0-1764710000000"}
+        self.destroyed: list[str] = []
+        self._n = 1
+
+    def find_manager(self):
+        if not self.manager_alive:
+            return None
+        return {"id": "mgr-1", "name": "raymgr", "status": "Running"}
+
+    def list_headless_sessions(self, **kwargs):
+        return [{"id": k, "name": v, "status": "Pending"} for k, v in self.workers.items()]
+
+    def destroy(self, session_id: str) -> bool:
+        self.destroyed.append(session_id)
+        if session_id == "mgr-1":
+            self.manager_alive = False
+            return True
+        self.workers.pop(session_id, None)
+        if self.manager_alive:  # min_workers / queued tasks: Ray relaunches
+            self._n += 1
+            self.workers[f"as-{self._n}"] = "ray-as-default-cpu-s0-1764710000001"
+        return True
+
+    def session_failure_detail(self, session_id: str):
+        return None
+
+    def create_contributed(self, **kwargs):
+        return None
+
+    def create_headless(self, **kwargs):
+        return []
+
+
+def test_cluster_stop_leaves_no_worker_the_autoscaler_relaunched(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from canfar_workload.cli import cluster_stop_payload
+
+    monkeypatch.setenv("HOME", str(tmp_path))
+    ops = _LiveAutoscalerOps()
+    monkeypatch.setattr("canfar_workload.canfar_ops.CanfarOps", lambda: ops)
+    monkeypatch.setattr(
+        "canfar_workload.cli._manager_client", lambda addr=None: _FakeManagerClient()
+    )
+    result = cluster_stop_payload()
+    assert result["destroyed_manager"] is True
+    assert ops.workers == {}, ops.workers
+
+
+def test_cluster_start_replacing_a_manager_leaves_no_old_worker(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from canfar_workload.cli import cluster_start_payload
+
+    monkeypatch.setenv("HOME", str(tmp_path))
+    ops = _LiveAutoscalerOps()
+    monkeypatch.setattr("canfar_workload.canfar_ops.CanfarOps", lambda: ops)
+    monkeypatch.setattr(
+        "canfar_workload.dashboard.resolve_dashboard_url", lambda: "https://mgr/dashboard"
+    )
+    monkeypatch.setattr("canfar_workload.dashboard.persist_connect_url", lambda *a, **k: None)
+    monkeypatch.setattr("canfar_workload.dashboard.clear_persisted_connect_urls", lambda: 0)
+    monkeypatch.setattr("canfar_workload.cli._manager_client", lambda base: _FakeManagerClient())
+    monkeypatch.setattr("canfar_workload.cli._running_jobs", lambda address: [])
+    result = cluster_start_payload()  # no cluster.json: an older manager is replaced
+    assert result["replaced_manager"] is True
+    assert ops.workers == {}, ops.workers
+
+
+def test_cluster_start_waits_for_the_manager_outside_the_control_lock(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A Pending manager can take longer than the lock's stale age (600 s)."""
+    from canfar_workload.cli import cluster_start_payload
+
+    monkeypatch.setenv("HOME", str(tmp_path))
+    lock = tmp_path / ".canfar/lab/ray/control.lock"
+    ops = _StartOps()
+    _StartOps.manager = None
+    seen: list[bool] = []
+
+    class Client(_FakeManagerClient):
+        def wait_ready(self, timeout_seconds: int = 0) -> bool:
+            seen.append(lock.exists())
+            return True
+
+    monkeypatch.setattr("canfar_workload.canfar_ops.CanfarOps", lambda: ops)
+    monkeypatch.setattr(
+        "canfar_workload.dashboard.resolve_dashboard_url", lambda: "https://mgr/dashboard"
+    )
+    monkeypatch.setattr("canfar_workload.dashboard.persist_connect_url", lambda *a, **k: None)
+    monkeypatch.setattr("canfar_workload.cli._manager_client", lambda base: Client())
+    result = cluster_start_payload()
+    assert result["created_manager"] is True
+    assert seen == [False]
+
+
+class TestHeadlessManager:
+    """A headless manager is the default; clients reach it on the head pod IP."""
+
+    @pytest.fixture()
+    def env(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+        monkeypatch.setenv("HOME", str(tmp_path))
+        for var in ("CANFAR_RAY_JOBS_ADDRESS", "ASTROAI_RAY_JOBS_ADDRESS", "RAY_DASHBOARD_URL"):
+            monkeypatch.delenv(var, raising=False)
+        ops = _StartOps()
+        _StartOps.manager = None
+        monkeypatch.setattr("canfar_workload.canfar_ops.CanfarOps", lambda: ops)
+        monkeypatch.setattr(
+            "canfar_workload.dashboard.resolve_dashboard_url", lambda: "http://10.0.0.5:8265"
+        )
+        persisted: list[str] = []
+        monkeypatch.setattr(
+            "canfar_workload.dashboard.persist_connect_url",
+            lambda _name, url: persisted.append(url),
+        )
+        monkeypatch.setattr("canfar_workload.dashboard.clear_persisted_connect_urls", lambda: 0)
+        bases: list[str] = []
+
+        def client(base: str) -> _FakeManagerClient:
+            bases.append(base)
+            return _FakeManagerClient()
+
+        monkeypatch.setattr("canfar_workload.cli._manager_client", client)
+        monkeypatch.setattr("canfar_workload.cli._running_jobs", lambda address: [])
+        return tmp_path, ops, bases, persisted
+
+    def test_start_launches_a_headless_manager_by_default(self, env) -> None:
+        from canfar_workload.cli import cluster_start_payload
+        from canfar_workload.cluster_config import load_cluster_config
+
+        _home, ops, _bases, _ = env
+        result = cluster_start_payload()
+        assert ops.created == []  # no contributed (interactive) session
+        (launch,) = ops.headless
+        assert launch["name"] == "raymgr" and launch["cmd"] == "/skaha/startup.sh"
+        assert launch["env"]["RAY_MANAGER_MODE"] == "headless"
+        assert launch["cores"] is None and launch["ram"] is None  # flexible
+        assert load_cluster_config().mode == "headless"
+        assert result["mode"] == "headless"
+
+    def test_contributed_stays_opt_in(self, env) -> None:
+        from canfar_workload.cli import cluster_start_payload
+
+        _home, ops, _bases, _ = env
+        cluster_start_payload(mode="contributed")
+        assert ops.headless == [] and ops.created[0]["name"] == "raymgr"
+
+    def test_headless_endpoints_are_the_pod_ip_ports(self, env) -> None:
+        from canfar_workload.cli import cluster_start_payload
+
+        _home, _ops, bases, persisted = env
+        result = cluster_start_payload()
+        assert result["jobs_address"] == "http://10.0.0.5:8265"
+        assert result["dashboard_url"] == "http://10.0.0.5:8265"
+        assert result["manager_url"] == "http://10.0.0.5:5000"
+        assert set(bases) == {"http://10.0.0.5:5000"}
+        assert persisted == []  # pod IPs are not connect URLs
+        assert "CANFAR session" in result["dashboard_hint"]
+
+    def test_a_new_manager_never_uses_the_last_ones_head_record(self, env) -> None:
+        """head.json of a stopped manager must not point the new one at a dead IP."""
+        from canfar_workload.cli import cluster_start_payload
+        from canfar_workload.cluster_config import cluster_dir
+
+        home, _ops, _bases, _ = env
+        head = cluster_dir("default") / "head.json"
+        head.parent.mkdir(parents=True)
+        head.write_text('{"ip": "10.9.9.9", "mode": "headless", "session_id": ""}')
+        cluster_start_payload()
+        assert not head.exists()
+
+    def test_stop_forgets_the_head_record(self, env, monkeypatch: pytest.MonkeyPatch) -> None:
+        from canfar_workload.cli import cluster_stop_payload
+        from canfar_workload.cluster_config import cluster_dir
+
+        _home, ops, _bases, _ = env
+        ops.session_failure_detail = lambda sid: None
+        _StartOps.manager = {"id": "mgr-1", "name": "raymgr", "status": "Running"}
+        head = cluster_dir("default") / "head.json"
+        head.parent.mkdir(parents=True)
+        head.write_text('{"ip": "10.0.0.5", "mode": "headless", "session_id": "mgr-1"}')
+        result = cluster_stop_payload()
+        assert result["destroyed_manager"] is True
+        assert not head.exists()
+
+
+def test_head_record_contract(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The fields the manager writes and Studio's dashboard route reads."""
+    from canfar_workload.cluster_config import cluster_dir
+    from canfar_workload.dashboard import headless_jobs_url, read_head_record
+
+    monkeypatch.setenv("HOME", str(tmp_path))
+    (tmp_path / ".canfar/lab/ray").mkdir(parents=True)
+    (tmp_path / ".canfar/lab/ray/active").write_text("default\n")
+    head = cluster_dir("default") / "head.json"
+    head.parent.mkdir(parents=True)
+    record = {
+        "session_id": "abc123",
+        "ip": "10.0.0.5",
+        "port": 6379,
+        "dashboard_port": 8265,
+        "manager_port": 5000,
+        "mode": "headless",
+        "started": 1764710000,
+    }
+    head.write_text(json.dumps(record))
+    assert read_head_record() == record
+    assert headless_jobs_url("abc123") == "http://10.0.0.5:8265"
+    assert headless_jobs_url("other") is None  # a stale record of another manager
+
+
+class TestLegacyShapeFlags:
+    """--max-workers/--cores/... apply whenever given, even at their old defaults."""
+
+    @pytest.fixture()
+    def start(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+        monkeypatch.setenv("HOME", str(tmp_path))
+        ops = _StartOps()
+        _StartOps.manager = None
+        monkeypatch.setattr("canfar_workload.canfar_ops.CanfarOps", lambda: ops)
+        monkeypatch.setattr(
+            "canfar_workload.dashboard.resolve_dashboard_url", lambda: "https://mgr/dashboard"
+        )
+        monkeypatch.setattr("canfar_workload.dashboard.persist_connect_url", lambda *a, **k: None)
+        monkeypatch.setattr("canfar_workload.cli._manager_client", lambda b: _FakeManagerClient())
+        monkeypatch.setattr("canfar_workload.cli._running_jobs", lambda address: [])
+        from canfar_workload.cli import cluster_start_payload
+        from canfar_workload.cluster_config import load_cluster_config
+
+        def run(**kw):
+            cluster_start_payload(**kw)
+            return load_cluster_config().pools["cpu"]
+
+        return run
+
+    def test_max_workers_can_go_back_to_8(self, start) -> None:
+        assert start(max_workers=4).max_workers == 4
+        assert start(max_workers=8).max_workers == 8
+
+    def test_values_equal_to_the_old_defaults_apply(self, start) -> None:
+        pool = start(cores=1, ram=4, min_workers=0, gpus=0)
+        assert (pool.cores, pool.ram_gb) == (1, 4)  # the built-in cpu pool is 2c/8G
+        pool = start(min_workers=2, max_workers=3)
+        assert (pool.min_workers, pool.max_workers) == (2, 3)
+        assert start(min_workers=0).min_workers == 0
+
+    def test_no_flags_keep_the_pools(self, start) -> None:
+        start(max_workers=3, cores=4)
+        pool = start()
+        assert (pool.max_workers, pool.cores) == (3, 4)
+
+
+def test_cli_passes_no_legacy_shape_unless_given(monkeypatch: pytest.MonkeyPatch) -> None:
+    from typer.testing import CliRunner
+
+    from canfar_workload.cli import app
+
+    seen: list[dict] = []
+
+    def fake(**kw):
+        seen.append(kw)
+        return {"autoscaling": True}
+
+    monkeypatch.setattr("canfar_workload.cli.cluster_start_payload", fake)
+    runner = CliRunner()
+    assert runner.invoke(app, ["cluster", "start", "--json"]).exit_code == 0
+    assert runner.invoke(app, ["cluster", "start", "--json", "--max-workers", "8"]).exit_code == 0
+    keys = ("min_workers", "max_workers", "cores", "ram", "gpus")
+    assert all(seen[0][k] is None for k in keys)
+    assert seen[1]["max_workers"] == 8
+
+
+def test_config_changes_say_what_applies_live_and_what_replaces_the_manager() -> None:
+    from canfar_workload.cli import config_changes
+    from canfar_workload.cluster_config import ClusterConfig
+    from canfar_workload.pools import NodePool
+
+    old = ClusterConfig(pools={"cpu": NodePool("cpu", max_workers=4), "mem-xl": NodePool("mem-xl")})
+    new = ClusterConfig.from_dict(old.to_dict())
+    new.pools = {"cpu": NodePool("cpu", max_workers=1), "big": NodePool("big")}
+    new.idle_timeout_minutes = 10
+    live, restart = config_changes(old, new)
+    assert live == [
+        "pool big added",
+        "pool cpu: max_workers 4 -> 1",
+        "pool mem-xl removed (its workers are deleted)",
+        "idle_timeout_minutes 5 -> 10",
+    ]
+    assert restart == []
+    new.mode = "contributed"
+    new.autoscaler_version = 2
+    _live, restart = config_changes(old, new)
+    assert restart == ["mode headless -> contributed", "autoscaler_version 1 -> 2"]
+    assert config_changes(old, ClusterConfig.from_dict(old.to_dict())) == ([], [])
+
+
+def test_start_on_a_running_manager_reports_live_changes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from typer.testing import CliRunner
+
+    from canfar_workload.cli import app
+
+    monkeypatch.setenv("HOME", str(tmp_path))
+    ops = _StartOps()
+    _StartOps.manager = None
+    monkeypatch.setattr("canfar_workload.canfar_ops.CanfarOps", lambda: ops)
+    monkeypatch.setattr(
+        "canfar_workload.dashboard.resolve_dashboard_url", lambda: "http://10.0.0.5:8265"
+    )
+    monkeypatch.setattr("canfar_workload.cli._manager_client", lambda b: _FakeManagerClient())
+    monkeypatch.setattr("canfar_workload.cli._running_jobs", lambda address: ["run-1"])
+    runner = CliRunner()
+    assert runner.invoke(app, ["cluster", "start", "--pool", "cpu"]).exit_code == 0
+    _StartOps.manager = {"id": "mgr-1", "name": "raymgr", "status": "Running"}
+    out = runner.invoke(app, ["cluster", "start", "--pool", "cpu:max=2", "--pool", "mem-xl"])
+    assert out.exit_code == 0, out.output
+    assert "applied to the running cluster" in out.output
+    assert "pool mem-xl added" in out.output and "pool cpu: max_workers 8 -> 2" in out.output
+    assert ops.destroyed == []
+    out = runner.invoke(app, ["cluster", "start", "--pool", "cpu:max=2", "--pool", "mem-xl"])
+    assert "no changes" in out.output
+    # A manager setting needs a new manager: refused while jobs run, and says why.
+    out = runner.invoke(app, ["cluster", "start", "--autoscaler-version", "2"])
+    assert out.exit_code == 1
+    assert "autoscaler_version 1 -> 2" in out.output
+
+
+def test_start_and_stop_say_what_they_did(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from typer.testing import CliRunner
+
+    from canfar_workload.cli import app
+
+    monkeypatch.setenv("HOME", str(tmp_path))
+    ops = _StartOps()
+    _StartOps.manager = None
+    ops.session_failure_detail = lambda sid: None
+    monkeypatch.setattr("canfar_workload.canfar_ops.CanfarOps", lambda: ops)
+    monkeypatch.setattr(
+        "canfar_workload.dashboard.resolve_dashboard_url", lambda: "http://10.0.0.5:8265"
+    )
+    monkeypatch.setattr("canfar_workload.cli._manager_client", lambda b=None: _FakeManagerClient())
+    runner = CliRunner()
+    out = runner.invoke(app, ["cluster", "start"])
+    assert out.exit_code == 0, out.output
+    assert "started a headless ray-manager session (raymgr)" in out.stderr
+    assert "waiting for Ray to start" in out.stderr
+    assert "jobs:        http://10.0.0.5:8265" in out.stdout
+    assert "export CANFAR_RAY_JOBS_ADDRESS=http://10.0.0.5:8265" in out.stdout
+    # Stop: no manager, but a worker left behind by a dead one is still deleted.
+    out = runner.invoke(app, ["cluster", "stop", "-y"])
+    assert out.exit_code == 0, out.output
+    assert "no ray-manager was running" in out.stdout
+    assert "deleted 1 leftover worker session(s)" in out.stdout
+    _StartOps.manager = {"id": "mgr-1", "name": "raymgr", "status": "Running"}
+    out = runner.invoke(app, ["cluster", "stop", "-y"])
+    assert "deleted the ray-manager session" in out.stdout
+    assert "deleted 1 worker session(s)" in out.stdout
+
+
+def test_start_stops_waiting_when_the_manager_session_fails(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A manager that fails to start must not leave `cluster start` polling for 30 min."""
+    from canfar_workload.cli import cluster_start_payload
+
+    monkeypatch.setenv("HOME", str(tmp_path))
+    ops = _StartOps()
+    _StartOps.manager = None
+    ops.list_sessions = lambda: [
+        {"id": "m1", "name": "raymgr", "status": "Failed", "statusMessage": "ErrImagePull"}
+    ]
+    ops.session_logs = lambda sid: ""
+    monkeypatch.setattr("canfar_workload.canfar_ops.CanfarOps", lambda: ops)
+    monkeypatch.setattr("canfar_workload.dashboard.resolve_dashboard_url", lambda: None)
+    sleeps: list[float] = []
+    monkeypatch.setattr("canfar_workload.cli.time.sleep", sleeps.append)
+    with pytest.raises(RuntimeError, match="ErrImagePull") as info:
+        cluster_start_payload(timeout=1800)
+    assert "m1" in str(info.value)
+    assert sum(sleeps) <= 60, sum(sleeps)

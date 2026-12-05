@@ -22,7 +22,7 @@ _MAIN_HELP = """
 Run a program on an autoscaling Ray cluster on CANFAR.
 
   canfar lab cluster start          # autoscaling head; Ray adds workers on demand
-  canfar lab run train.py --cpus 2  # jobs add workers automatically
+  canfar lab run train.py           # driver on the head; tasks add workers
   canfar lab jobs submit --cmd 'python -m mosaic.stack' --wait
   canfar lab cluster status
   canfar lab cluster stop           # tear down workers + manager
@@ -67,8 +67,18 @@ mcp_app = typer.Typer(
     no_args_is_help=True,
     add_completion=False,
 )
+fanout_app = typer.Typer(
+    name="fanout",
+    help=(
+        "Run a manifest of independent units as headless sessions (no Ray): "
+        "at most N at once, retries, flexible first, resumable ledger on /arc."
+    ),
+    no_args_is_help=True,
+    add_completion=False,
+)
 cluster_app.add_typer(dashboard_app)
 app.add_typer(cluster_app)
+app.add_typer(fanout_app)
 app.add_typer(autoscaler_app, hidden=True)
 app.add_typer(mcp_app, hidden=True)
 
@@ -119,14 +129,14 @@ def _manager_base_url(address: str | None) -> str:
             from .manager_client import NoManagerError
 
             raise NoManagerError(
-                "No Ray manager address. Run `canfar lab cluster start` first, "
-                "or set CANFAR_RAY_JOBS_ADDRESS / pass --address."
+                "No running Ray cluster found (a manager that is still starting has no "
+                "address yet). Start one with `canfar lab cluster start`, or pass --address."
             )
     if resolved.endswith("/dashboard"):
         return resolved[: -len("/dashboard")]
-    if "127.0.0.1" in resolved or "localhost" in resolved:
-        port = resolved.rsplit(":", 1)[-1]
-        return f"http://127.0.0.1:{5000 if port == '8265' else port}"
+    if resolved.startswith("http://") and resolved.rsplit(":", 1)[-1] == "8265":
+        # In the manager pod (127.0.0.1) or a headless manager (pod IP).
+        return resolved.rsplit(":", 1)[0] + ":5000"
     return resolved
 
 
@@ -137,8 +147,11 @@ def _manager_client(address: str | None) -> Any:
 
 
 def _cluster_payload_from(address: str | None) -> dict[str, Any]:
-    client = _manager_client(address)
-    return client.status()
+    base = _manager_base_url(address)
+    payload = _manager_client(base).status()
+    payload.setdefault("manager_url", base)
+    payload.setdefault("dashboard_url", _jobs_url_from_base(base))
+    return payload
 
 
 def _parse_env(items: list[str] | None) -> dict[str, str]:
@@ -165,7 +178,7 @@ def job_run_payload(
     script: str,
     *,
     address: str | None = None,
-    cpus: float = 1.0,
+    cpus: float = 0.0,
     memory: str | None = None,
     gpus: float = 0.0,
     args: list[str] | None = None,
@@ -175,6 +188,7 @@ def job_run_payload(
     run_id: str | None = None,
     inputs: list[str] | None = None,
     outputs: list[str] | None = None,
+    progress: Any = None,
 ) -> dict[str, Any]:
     """Run a Python script on the cluster and wait. Shared by CLI and MCP."""
     rid = run_id or f"run-{uuid.uuid4().hex[:8]}"
@@ -191,6 +205,7 @@ def job_run_payload(
         run_id=rid,
         inputs=inputs,
         expected_outputs=outputs,
+        progress=progress,
     )
     return {"run_id": rid, "status": status.value, "logs": logs}
 
@@ -199,7 +214,7 @@ def job_submit_payload(
     command: tuple[str, ...],
     *,
     address: str | None = None,
-    cpus: float = 1.0,
+    cpus: float = 0.0,
     memory: str | None = None,
     gpus: float = 0.0,
     env: list[str] | None = None,
@@ -303,7 +318,14 @@ def _cli_fail(exc: BaseException) -> NoReturn:
 def cmd_run(
     ctx: typer.Context,
     script: Annotated[Path, typer.Argument(help="Python script to run on the cluster.")],
-    cpus: Annotated[float, typer.Option("--cpus", help="CPUs for the driver process.")] = 1.0,
+    cpus: Annotated[
+        float,
+        typer.Option(
+            "--cpus",
+            help="CPUs reserved for the driver. 0 (default) runs it on the head, "
+            "leaving every worker CPU for tasks.",
+        ),
+    ] = 0.0,
     memory: Annotated[
         str | None,
         typer.Option(
@@ -351,12 +373,18 @@ def cmd_run(
     (`canfar lab run train.py --epochs 2`).
 
     Examples:
-      canfar lab run train.py --cpus 2
+      canfar lab run train.py
       canfar lab run train.py --gpus 1 --input /arc/projects/g/in --output /arc/projects/g/out
     """
     as_json = as_json or _root_opts(ctx).json
     if _root_opts(ctx).dry_run:
         _dry_run("run", as_json)
+    run_id = run_id or f"run-{uuid.uuid4().hex[:8]}"
+
+    def progress(line: str) -> None:
+        if not as_json:
+            print(f"{time.strftime('%H:%M:%S')}  {line}", file=sys.stderr, flush=True)
+
     try:
         result = job_run_payload(
             str(script),
@@ -371,7 +399,16 @@ def cmd_run(
             run_id=run_id,
             inputs=inputs,
             outputs=outputs,
+            progress=progress,
         )
+    except KeyboardInterrupt:
+        print(
+            f"\nstopped waiting; {run_id} keeps running. "
+            f"`canfar lab jobs logs {run_id}` shows its output, "
+            f"`canfar lab jobs cancel {run_id}` stops it.",
+            file=sys.stderr,
+        )
+        raise typer.Exit(130) from None
     except (ValueError, FileNotFoundError, RuntimeError, ConnectionError, OSError) as exc:
         _cli_fail(exc)
     if as_json:
@@ -396,7 +433,9 @@ def cmd_submit(
         list[str] | None,
         typer.Argument(help="Command words when --cmd is omitted."),
     ] = None,
-    cpus: Annotated[float, typer.Option("--cpus")] = 1.0,
+    cpus: Annotated[
+        float, typer.Option("--cpus", help="CPUs for the driver (0 = run it on the head).")
+    ] = 0.0,
     memory: Annotated[
         str | None,
         typer.Option(
@@ -580,91 +619,242 @@ def cmd_list(
 # =====================================================================
 
 
-def _manager_image() -> str:
+def _manager_image(config: Any = None) -> str:
     explicit = os.environ.get("RAY_MANAGER_IMAGE", "").strip()
     if explicit:
         return explicit
+    if config is not None and getattr(config, "manager_image", ""):
+        from .cluster_config import expand_image
+
+        return expand_image(config.manager_image)
     from canfar_workload.settings import ray_image
 
     return ray_image("ray-manager")
 
 
+_MANAGER_SESSION_NAME = "raymgr"
+
+
+def _requested_config(
+    *,
+    previous: Any,
+    name: str | None,
+    mode: str | None,
+    pools: list[str] | None,
+    pools_file: str | None,
+    legacy: dict[str, int | None],
+    idle_timeout_minutes: int | None,
+    autoscaler_version: int | None,
+    gcs_reconnect_timeout_s: int | None,
+) -> Any:
+    """The cluster config this start asks for, layered on the previous one."""
+    from .cluster_config import ClusterConfig, load_pools_file
+    from .pools import NodePool, default_pools, parse_pool_spec
+
+    config = (
+        ClusterConfig.from_dict(previous.to_dict()) if previous is not None else ClusterConfig()
+    )
+    if name:
+        config.name = name
+    if mode:
+        config.mode = mode
+    if idle_timeout_minutes is not None:
+        config.idle_timeout_minutes = int(idle_timeout_minutes)
+    if autoscaler_version is not None:
+        config.autoscaler_version = int(autoscaler_version)
+    if gcs_reconnect_timeout_s is not None:
+        config.gcs_reconnect_timeout_s = int(gcs_reconnect_timeout_s)
+    # None = not given; any given value applies, even one equal to a default.
+    explicit_legacy = {k: v for k, v in legacy.items() if v is not None}
+    if pools_file or pools:
+        new_pools: dict[str, NodePool] = {}
+        if pools_file:
+            new_pools.update(load_pools_file(pools_file))
+        for spec in pools or []:
+            pool = parse_pool_spec(spec)
+            new_pools[pool.name] = pool
+        config.pools = new_pools
+    elif explicit_legacy:
+        # --cores/--ram/--gpus/--min-workers/--max-workers shape the `cpu` pool.
+        base = config.pools.get("cpu") or default_pools()["cpu"]
+        data = base.to_dict()
+        data.pop("name")
+        mapping = {
+            "cores": "cores",
+            "ram": "ram_gb",
+            "gpus": "gpus",
+            "min_workers": "min_workers",
+            "max_workers": "max_workers",
+        }
+        for key, value in explicit_legacy.items():
+            data[mapping[key]] = int(value)
+        if "max_workers" in explicit_legacy and "min_workers" not in explicit_legacy:
+            data["min_workers"] = min(data["min_workers"], data["max_workers"])
+        elif "min_workers" in explicit_legacy and "max_workers" not in explicit_legacy:
+            data["max_workers"] = max(data["min_workers"], data["max_workers"])
+        config.pools = {"cpu": NodePool.from_dict("cpu", data)}
+    config.validate()
+    return config
+
+
+def config_changes(previous: Any, config: Any) -> tuple[list[str], list[str]]:
+    """``(live, restart)``: what changed between two cluster configs.
+
+    *live* changes (pools, idle timeout) reach a running manager: Ray's
+    autoscaler, v1 and v2, re-reads the YAML every update and the provider
+    re-reads ``cluster.json``. *restart* changes (``shape_key``) need a new
+    manager.
+    """
+
+    def show(value: Any) -> str:
+        return json.dumps(value, sort_keys=True) if isinstance(value, (dict, list)) else str(value)
+
+    live: list[str] = []
+    old_pools = previous.to_dict()["pools"]
+    new_pools = config.to_dict()["pools"]
+    for name in sorted(set(old_pools) | set(new_pools)):
+        if name not in old_pools:
+            live.append(f"pool {name} added")
+        elif name not in new_pools:
+            live.append(f"pool {name} removed (its workers are deleted)")
+        else:
+            diffs = [
+                f"{key} {show(old_pools[name][key])} -> {show(value)}"
+                for key, value in new_pools[name].items()
+                if old_pools[name].get(key) != value
+            ]
+            if diffs:
+                live.append(f"pool {name}: " + ", ".join(diffs))
+    if previous.idle_timeout_minutes != config.idle_timeout_minutes:
+        live.append(
+            f"idle_timeout_minutes {previous.idle_timeout_minutes} -> {config.idle_timeout_minutes}"
+        )
+    old_key, new_key = previous.shape_key(), config.shape_key()
+    restart = [
+        f"{key} {show(old_key[key]) or '(default)'} -> {show(value) or '(default)'}"
+        for key, value in new_key.items()
+        if old_key.get(key) != value
+    ]
+    return live, restart
+
+
+def _running_jobs(address: str | None) -> list[str]:
+    """Submission IDs of jobs still RUNNING/PENDING on the live cluster.
+
+    Raises when the Jobs API cannot be asked: callers must not guess "none".
+    """
+    jobs = RayExecutor(address=address).list_jobs()
+    return [
+        str(j.get("submission_id") or j.get("job_id"))
+        for j in jobs
+        if str(j.get("status") or "").lower() in {"running", "pending"}
+    ]
+
+
 def cluster_start_payload(
     *,
     address: str | None = None,
-    min_workers: int = 0,
-    max_workers: int = 8,
-    cores: int = 1,
-    ram: int = 4,
-    gpus: int = 0,
-    idle_timeout_minutes: int = 5,
+    min_workers: int | None = None,
+    max_workers: int | None = None,
+    cores: int | None = None,
+    ram: int | None = None,
+    gpus: int | None = None,
+    idle_timeout_minutes: int | None = None,
     timeout: int = 1800,
+    pools: list[str] | None = None,
+    pools_file: str | None = None,
+    name: str | None = None,
+    mode: str | None = None,
+    autoscaler_version: int | None = None,
+    gcs_reconnect_timeout_s: int | None = None,
+    force: bool = False,
+    progress: Any = None,
 ) -> dict[str, Any]:
-    """Start (or reuse) an autoscaling Ray cluster.
+    """Start (or update) the user's one autoscaling Ray cluster.
 
-    Single source of truth shared by ``canfar lab cluster start`` and the
-    MCP ``cluster_start`` tool. Writes ``~/.config/canfar/lab/ray-manager.env``
-    so the manager head autoscales, creates the ray-manager session when none
-    is running, waits for /readyz, and returns the Jobs address + Dashboard
-    URL as a JSON-safe dict. Ray starts ``ray-as-*`` workers when a job needs
-    CPUs and idles them out later.
+    Shared by ``canfar lab cluster start`` and the MCP ``cluster_start`` tool.
+    Writes the cluster config (``~/.canfar/lab/ray/clusters/<name>/``), starts
+    the ray-manager session when none is running, waits for /readyz, and
+    returns the Jobs address + Dashboard URL as a JSON-safe dict.
 
-    Raises RuntimeError with a human-readable message when no manager can be
-    resolved or the manager is not ready.
+    ``min_workers``/``max_workers``/``cores``/``ram``/``gpus`` reshape the
+    ``cpu`` pool when given (None = leave the pools alone).
+
+    Pool changes on a running cluster apply live (Ray re-reads the config).
+    A manager is only replaced when its own settings change (image, mode,
+    name, autoscaler version), and never while jobs run unless ``force``.
+
+    The control lock covers the config write and the manager launch only:
+    waiting for a Pending manager can take longer than the lock's staleness
+    age, after which another session would break the lock and race this one.
     """
     with _cluster_control_lock():
-        return _cluster_start_locked(
+        started = _cluster_start_locked(
             address=address,
-            min_workers=min_workers,
-            max_workers=max_workers,
-            cores=cores,
-            ram=ram,
-            gpus=gpus,
+            legacy={
+                "min_workers": min_workers,
+                "max_workers": max_workers,
+                "cores": cores,
+                "ram": ram,
+                "gpus": gpus,
+            },
             idle_timeout_minutes=idle_timeout_minutes,
             timeout=timeout,
+            pools=pools,
+            pools_file=pools_file,
+            name=name,
+            mode=mode,
+            autoscaler_version=autoscaler_version,
+            gcs_reconnect_timeout_s=gcs_reconnect_timeout_s,
+            force=force,
         )
+    say = progress or (lambda _line: None)
+    if started["created_manager"]:
+        config = started["config"]
+        say(
+            f"started a {config.mode} ray-manager session ({_MANAGER_SESSION_NAME}); "
+            "a new session usually takes 1-3 minutes"
+        )
+    return _cluster_start_wait(address=address, timeout=timeout, progress=say, **started)
 
 
 def _cluster_start_locked(
     *,
     address: str | None,
-    min_workers: int,
-    max_workers: int,
-    cores: int,
-    ram: int,
-    gpus: int,
-    idle_timeout_minutes: int,
+    legacy: dict[str, int | None],
+    idle_timeout_minutes: int | None,
     timeout: int,
+    pools: list[str] | None,
+    pools_file: str | None,
+    name: str | None,
+    mode: str | None,
+    autoscaler_version: int | None,
+    gcs_reconnect_timeout_s: int | None,
+    force: bool,
 ) -> dict[str, Any]:
-    """Cluster start body — caller holds the control lock."""
-    from .autoscaler import (
-        destroy_autoscaler_workers,
-        manager_autoscaling_env_path,
-        read_manager_autoscaling_env,
-        write_manager_autoscaling_env,
-    )
-    from .dashboard import persist_connect_url, resolve_dashboard_url
+    """Write the config and launch/replace the manager — caller holds the lock."""
+    from .cluster_config import load_cluster_config, save_cluster_config
 
-    requested = {
-        "min_workers": int(min_workers),
-        "max_workers": int(max_workers),
-        "cores": int(cores),
-        "ram_gb": int(ram),
-        "gpus": int(gpus),
-        "idle_timeout_minutes": int(idle_timeout_minutes),
-    }
-    previous = read_manager_autoscaling_env()
-    write_manager_autoscaling_env(
-        min_workers=min_workers,
-        max_workers=max_workers,
-        cores=cores,
-        ram_gb=ram,
-        gpus=gpus,
+    previous = load_cluster_config()
+    config = _requested_config(
+        previous=previous,
+        name=name,
+        mode=mode,
+        pools=pools,
+        pools_file=pools_file,
+        legacy=legacy,
         idle_timeout_minutes=idle_timeout_minutes,
+        autoscaler_version=autoscaler_version,
+        gcs_reconnect_timeout_s=gcs_reconnect_timeout_s,
     )
 
-    recycled_manager = False
+    created_manager = False
+    replaced_manager = False
     existing_manager = False
+    if previous is not None:
+        live_changes, manager_changes = config_changes(previous, config)
+    else:
+        live_changes, manager_changes = [], ["no cluster config yet (an older manager)"]
     if not address:
         try:
             from .canfar_ops import CanfarOps
@@ -674,117 +864,319 @@ def _cluster_start_locked(
         ops = CanfarOps()
         manager = ops.find_manager()
         existing_manager = manager is not None
-        # Live manager sourced env at boot. Recycle when the requested shape
-        # differs from the last written env, OR when no previous env exists
-        # (cannot verify the live manager matches — common after hub starts).
-        needs_recycle = bool(
-            existing_manager
-            and (previous is None or any(previous.get(k) != requested[k] for k in requested))
-        )
-        if needs_recycle:
-            destroy_autoscaler_workers(ops)
+        # A manager that booted from an older CLI (no cluster.json) cannot
+        # read pools; one whose own settings changed must be replaced.
+        needs_new_manager = bool(existing_manager and manager_changes)
+        if needs_new_manager:
+            why = "; ".join(manager_changes)
+            if not force:
+                try:
+                    busy = _running_jobs(None)
+                except Exception as exc:  # noqa: BLE001 — unknown means "maybe busy"
+                    raise RuntimeError(
+                        f"This change needs a new ray-manager ({why}), and the running "
+                        f"one's jobs cannot be listed ({exc}). Stop it first (`canfar lab "
+                        "cluster stop`) or pass --force to replace it."
+                    ) from exc
+                if busy:
+                    raise RuntimeError(
+                        f"This change needs a new ray-manager ({why}), and the running "
+                        f"cluster has {len(busy)} active job(s) ({', '.join(busy[:5])}) "
+                        "that replacing it would kill. Wait for them, or pass --force. "
+                        "Pool and idle-timeout changes alone apply to the running cluster."
+                    )
+            from .autoscaler import destroy_autoscaler_workers
+            from .dashboard import clear_persisted_connect_urls
+
+            old_name = previous.name if previous is not None else None
+            # Manager first: while its autoscaler runs it replaces deleted workers.
             mid = str((manager or {}).get("id") or "").strip()
             if mid:
                 ops.destroy(mid)
-            # Clear stale discovery so we wait for the new manager.
-            from .dashboard import clear_persisted_connect_urls
-
+            destroy_autoscaler_workers(ops, cluster_name=old_name)
             clear_persisted_connect_urls()
-            ops.create_contributed(
-                name="raymgr",
-                image=_manager_image(),
-                cores=2,
-                ram=8,
-            )
-            recycled_manager = True
+            replaced_manager = True
             existing_manager = False
-        elif not existing_manager:
-            ops.create_contributed(
-                name="raymgr",
-                image=_manager_image(),
-                cores=2,
-                ram=8,
-            )
 
-    if address:
-        base = address.rstrip("/")
+        save_cluster_config(config)
+        if not existing_manager:
+            from .dashboard import forget_head_record
+
+            # The last manager's head.json would point clients at a dead pod
+            # IP until the new manager writes its own.
+            forget_head_record(config.name)
+            if previous is not None and previous.name != config.name:
+                forget_head_record(previous.name)
+            _launch_manager(ops, config)
+            created_manager = True
     else:
-        # Fresh manager is often Pending without a connect URL until the image
-        # pull finishes. Poll for the full caller timeout (default 1800s), not
-        # a 2-minute cap — Harbor pulls commonly exceed that.
+        save_cluster_config(config)
+    return {
+        "config": config,
+        "created_manager": created_manager,
+        "replaced_manager": replaced_manager,
+        "existing_manager": existing_manager,
+        "live_changes": live_changes if existing_manager else [],
+        "manager_changes": manager_changes if replaced_manager else [],
+    }
+
+
+def _cluster_start_wait(
+    *,
+    address: str | None,
+    timeout: int,
+    config: Any,
+    created_manager: bool,
+    replaced_manager: bool,
+    existing_manager: bool,
+    live_changes: list[str],
+    manager_changes: list[str],
+    progress: Any = None,
+) -> dict[str, Any]:
+    """Wait for the manager to answer and build the result (no lock held)."""
+    say = progress or (lambda _line: None)
+    from .dashboard import persist_connect_url, resolve_dashboard_url
+
+    found = address or ""
+    if not found:
+        # A fresh manager is Pending until its image is pulled, and a headless
+        # one has no address until it writes head.json. Poll for the caller's
+        # whole timeout.
         poll_s = 5
         max_polls = max(1, timeout // poll_s) if timeout else 12
-        base = ""
+        missing = 0
         for _ in range(max_polls):
-            jobs = resolve_dashboard_url()
-            base = (
-                jobs[: -len("/dashboard")] if jobs and jobs.endswith("/dashboard") else jobs or ""
-            )
-            if base:
+            found = resolve_dashboard_url() or ""
+            if found:
                 break
+            # A manager that failed (bad image, no resources) is not Running or
+            # Pending any more: say why instead of polling until the timeout.
+            missing = missing + 1 if _manager_gone() else 0
+            if missing >= 4:
+                raise RuntimeError(_manager_failed_message())
             time.sleep(poll_s)
-    if not base:
+    if not found:
         raise RuntimeError(
-            "No ray-manager found. Run `canfar lab cluster start` "
-            "or start one from the AstroAI hub (Start batch compute)."
+            f"The ray-manager did not get an address within {timeout}s. "
+            "`canfar ps` shows whether the raymgr session is still Pending; "
+            "`canfar logs <id>` shows why it is not starting."
+        )
+    # Contributed: https://<skaha>/session/contrib/<id> (+ /dashboard for Jobs).
+    # Headless: http://<head pod IP>:5000 (manager) and :8265 (Jobs/Dashboard).
+    base = _manager_base_url(found)
+    client = _manager_client(base)
+    if created_manager or replaced_manager:
+        say(f"manager session is up at {base}; waiting for Ray to start")
+    if not client.wait_ready(timeout_seconds=min(timeout, 600)):
+        raise RuntimeError(
+            f"The ray-manager at {base} did not become ready. "
+            "Its session log (`canfar logs <id>`) says why."
         )
 
-    client = _manager_client(base)
-    if not client.wait_ready(timeout_seconds=min(timeout, 600)):
-        raise RuntimeError(f"Manager not ready at {base} (check auth / preflight).")
-
-    manager_name = base.rstrip("/").rsplit("/", 1)[-1]
-    persist_connect_url(manager_name or "default", base)
+    if base.startswith("https://"):
+        manager_name = base.rstrip("/").rsplit("/", 1)[-1]
+        persist_connect_url(manager_name or "default", base)
 
     status = client.status()
-    jobs_url = base.rstrip("/") + "/dashboard"
+    jobs_url = _jobs_url_from_base(base)
     result: dict[str, Any] = {
+        "cluster": config.name,
+        "mode": config.mode,
         "manager_url": base,
         "jobs_address": jobs_url,
         "dashboard_url": jobs_url,
+        "dashboard_hint": dashboard_hint(jobs_url),
         "cluster_phase": (status.get("cluster") or {}).get("phase"),
         "joined_workers": status.get("joined_workers", 0),
         "autoscaling": True,
-        "autoscaling_env": str(manager_autoscaling_env_path()),
+        "pools": {
+            pool.name: {
+                "image": pool.image,
+                "shape": pool.shapes()[0].describe(),
+                "min_workers": pool.min_workers,
+                "max_workers": pool.max_workers,
+            }
+            for pool in config.pools.values()
+        },
+        "cluster_config": str(config.config_path),
     }
-    if recycled_manager:
-        result["recycled_manager"] = True
+    if replaced_manager:
+        result["replaced_manager"] = True
+        result["manager_changes"] = manager_changes
+    elif created_manager:
+        result["created_manager"] = True
     elif existing_manager:
-        result["restart_manager"] = True
+        result["reused_manager"] = True
+        result["live_changes"] = live_changes
+        result["pools_updated_live"] = any(c.startswith("pool ") for c in live_changes)
     return result
+
+
+def _manager_gone() -> bool:
+    """True when Skaha lists no Running or Pending ray-manager session."""
+    try:
+        from .canfar_ops import CanfarOps
+
+        return CanfarOps().find_manager() is None
+    except Exception:  # noqa: BLE001 — cannot tell: keep waiting
+        return False
+
+
+def _manager_failed_message() -> str:
+    """Why the ray-manager session ended before it was ready, as far as Skaha says."""
+    detail = ""
+    sid = ""
+    try:
+        from .canfar_ops import CanfarOps
+
+        ops = CanfarOps()
+        rows = [
+            r
+            for r in ops.list_sessions()
+            if str(r.get("name") or "") == _MANAGER_SESSION_NAME
+            and str(r.get("status") or "") not in {"Running", "Pending"}
+        ]
+        if rows:
+            row = rows[-1]
+            sid = str(row.get("id") or "")
+            for key in ("statusMessage", "message", "reason", "exitCode"):
+                if row.get(key) not in (None, ""):
+                    detail = f"{row.get('status')}: {row[key]}"
+                    break
+            if not detail and sid:
+                tail = (ops.session_logs(sid) or "").strip().splitlines()[-3:]
+                detail = f"{row.get('status')}: " + (" | ".join(tail) or "no log")
+    except Exception:  # noqa: BLE001 — the message is best effort
+        pass
+    where = f" `canfar logs {sid}` shows its log." if sid else ""
+    return (
+        "The ray-manager session stopped before it was ready"
+        + (f" ({detail})" if detail else "")
+        + f".{where} Fix the cause, then run `canfar lab cluster start` again."
+    )
+
+
+def dashboard_hint(url: str) -> str:
+    """Where a person can open the dashboard at *url*."""
+    if url.startswith("http://") and not url.startswith(("http://127.", "http://localhost")):
+        return (
+            "head pod address: open it from one of your CANFAR sessions "
+            "(token: ~/.ray/auth_token), or at <your CANFAR Studio URL>/ray/"
+        )
+    return "open in a browser (log in with the token in ~/.ray/auth_token)"
+
+
+def _jobs_url_from_base(base: str) -> str:
+    """Jobs/Dashboard URL for a manager base URL (ingress or pod IP)."""
+    base = base.rstrip("/")
+    if base.startswith("http://") and base.endswith(":5000"):
+        return base[: -len(":5000")] + ":8265"
+    return base + "/dashboard"
+
+
+def _launch_manager(ops: Any, config: Any) -> None:
+    """Create the ray-manager session: contributed (web UI) or headless."""
+    image = _manager_image(config)
+    flexible = getattr(config, "manager_flexible", True)
+    cores = None if flexible else config.manager_cores
+    ram = None if flexible else config.manager_ram_gb
+    if config.mode == "headless":
+        # Headless: no interactive slot, no ingress. Clients reach the head
+        # pod IP (head.json on /arc); Skaha passes env to headless sessions.
+        ops.create_headless(
+            name=_MANAGER_SESSION_NAME,
+            image=image,
+            cores=cores,
+            ram=ram,
+            cmd="/skaha/startup.sh",
+            env={"RAY_MANAGER_MODE": "headless", "RAY_CLUSTER_ID": config.name},
+        )
+        return
+    ops.create_contributed(name=_MANAGER_SESSION_NAME, image=image, cores=cores, ram=ram)
 
 
 @cluster_app.command("start")
 def cluster_cmd_start(
     ctx: typer.Context,
+    pools: Annotated[
+        list[str] | None,
+        typer.Option(
+            "--pool",
+            help="Worker pool (repeat): a built-in (cpu, cpu-io, mem-xl, gpu) or "
+            "NAME:cores=4,ram=16,max=8,image=ray-worker-improc,fixed. Replaces the "
+            "cluster's pools.",
+        ),
+    ] = None,
+    pools_file: Annotated[
+        Path | None,
+        typer.Option("--pools-file", help="YAML/JSON file of pools ({pools: {name: {...}}})."),
+    ] = None,
+    name: Annotated[
+        str | None, typer.Option("--name", help="Cluster name (one cluster per user).")
+    ] = None,
+    mode: Annotated[
+        str | None,
+        typer.Option(
+            "--mode",
+            help="headless (default: no interactive-session slot; your sessions "
+            "reach it by pod IP) or contributed (a Skaha URL and web UI, uses a slot).",
+        ),
+    ] = None,
+    force: Annotated[
+        bool,
+        typer.Option("--force", help="Replace a manager even if jobs are running."),
+    ] = False,
     address: Annotated[
         str | None,
         typer.Option("--address", help="Manager connect URL or Jobs API URL."),
     ] = None,
     min_workers: Annotated[
-        int, typer.Option("--min-workers", help="Workers kept alive even when idle.")
-    ] = 0,
-    max_workers: Annotated[int, typer.Option("--max-workers", help="Autoscaler ceiling.")] = 8,
-    cores: Annotated[int, typer.Option("--cores", help="CPUs per worker.")] = 1,
-    ram: Annotated[int, typer.Option("--ram", help="RAM GiB per worker.")] = 4,
-    gpus: Annotated[int, typer.Option("--gpus", help="GPUs per worker.")] = 0,
+        int | None,
+        typer.Option("--min-workers", help="`cpu` pool: workers kept even when idle (0)."),
+    ] = None,
+    max_workers: Annotated[
+        int | None, typer.Option("--max-workers", help="`cpu` pool: most workers (8).")
+    ] = None,
+    cores: Annotated[
+        int | None, typer.Option("--cores", help="`cpu` pool: CPUs per worker (2).")
+    ] = None,
+    ram: Annotated[
+        int | None, typer.Option("--ram", help="`cpu` pool: RAM GiB per worker (8).")
+    ] = None,
+    gpus: Annotated[
+        int | None, typer.Option("--gpus", help="`cpu` pool: GPUs per worker (0).")
+    ] = None,
     idle_timeout_minutes: Annotated[
-        int,
+        int | None,
         typer.Option(
             "--idle-timeout-minutes",
-            help="Terminate idle autoscaler workers after this many minutes.",
+            help="Delete idle workers after this many minutes (default 5).",
         ),
-    ] = 5,
+    ] = None,
+    autoscaler_version: Annotated[
+        int | None,
+        typer.Option("--autoscaler-version", help="Ray autoscaler: 1 (default) or 2."),
+    ] = None,
+    gcs_reconnect_timeout: Annotated[
+        int | None,
+        typer.Option(
+            "--gcs-reconnect-timeout",
+            help="Seconds workers survive a lost head before exiting (default 60).",
+        ),
+    ] = None,
     timeout: Annotated[int, typer.Option("--timeout", help="Wait timeout (seconds).")] = 1800,
     as_json: Annotated[bool, typer.Option("--json")] = False,
 ) -> None:
-    """Start the autoscaling Ray cluster. Safe to run if one is already up.
+    """Start your autoscaling Ray cluster, or change its pools.
 
-    Writes the manager env file, creates the ray-manager session if needed,
-    and lets Ray add `ray-as-*` workers on demand.
+    One cluster per user. Ray adds `ray-as-*` worker sessions per pool when
+    jobs need them and deletes them when idle. Running it again with new
+    pools updates the live cluster without restarting it.
 
-    Example:
-      canfar lab cluster start --max-workers 8 --cores 2 --ram 8
+    Examples:
+      canfar lab cluster start
+      canfar lab cluster start --pool cpu-io:image=ray-worker-improc,max=16 --pool mem-xl
+      canfar lab cluster start --pools-file pools.yaml --mode contributed
     """
     import httpx
 
@@ -801,31 +1193,120 @@ def cluster_cmd_start(
             gpus=gpus,
             idle_timeout_minutes=idle_timeout_minutes,
             timeout=timeout,
+            pools=pools,
+            pools_file=str(pools_file) if pools_file else None,
+            name=name,
+            mode=mode,
+            autoscaler_version=autoscaler_version,
+            gcs_reconnect_timeout_s=gcs_reconnect_timeout,
+            force=force,
+            progress=None
+            if as_json
+            else lambda line: print(
+                f"{time.strftime('%H:%M:%S')}  {line}", file=sys.stderr, flush=True
+            ),
         )
-    except (RuntimeError, ValueError, httpx.HTTPError) as exc:
+    except (RuntimeError, ValueError, OSError, httpx.HTTPError) as exc:
         _cli_fail(exc)
     if as_json:
         _print_json(result)
     else:
+        print(f"cluster:     {result['cluster']} ({result['mode']} manager)")
         print(f"manager:     {result['manager_url']}")
-        print(f"jobs/dash:   {result['jobs_address']}")
-        print(f"phase:       {result['cluster_phase']}  joined: {result['joined_workers']}")
-        print(f"autoscaling: on ({min_workers}–{max_workers} workers)")
-        if result.get("recycled_manager"):
-            print("manager recycled (autoscaler env changed)")
-        elif result.get("restart_manager"):
+        print(f"jobs:        {result['jobs_address']}")
+        print(f"dashboard:   {result['dashboard_url']}")
+        print(f"             {result['dashboard_hint']}")
+        for pool_name, pool in result["pools"].items():
             print(
-                "this manager was already running — stop it and re-run "
-                "`cluster start` if jobs do not scale"
+                f"pool {pool_name:<8} {pool['shape']:<18} "
+                f"{pool['min_workers']}-{pool['max_workers']} workers  {pool['image']}"
             )
+        if result.get("replaced_manager"):
+            print("manager replaced: " + "; ".join(result.get("manager_changes") or []))
+        elif result.get("reused_manager"):
+            changes = result.get("live_changes") or []
+            if changes:
+                print("applied to the running cluster (Ray picks it up within ~10 s):")
+                for change in changes:
+                    print(f"  {change}")
+            else:
+                print("no changes: the cluster is already running with these settings")
         # Hint for the caller's shell (a CLI cannot export into its parent).
         print(f"export CANFAR_RAY_JOBS_ADDRESS={shlex.quote(str(result['jobs_address']))}")
     raise typer.Exit(0)
 
 
 def cluster_status_payload(address: str | None = None) -> dict[str, Any]:
-    """Cluster status payload (manager /api/v1/status) — CLI + MCP shared."""
-    return _cluster_payload_from(address)
+    """Cluster status (manager /api/v1/status) — CLI + MCP shared.
+
+    Adds the provider's ``autoscaler-status.json`` from /arc when the manager
+    payload lacks it, so launch errors show even from an older manager.
+    """
+    from .cluster_config import load_cluster_config
+
+    payload = _cluster_payload_from(address)
+    config = None
+    try:
+        config = load_cluster_config()
+    except ValueError:
+        config = None
+    if config is not None:
+        payload.setdefault("cluster_name", config.name)
+        payload.setdefault("mode", config.mode)
+    if not (payload.get("autoscaler") or {}).get("pools"):
+        from .autoscaler import read_autoscaler_status
+
+        local = read_autoscaler_status(config) if config is not None else None
+        if local:
+            payload["autoscaler"] = local
+    return payload
+
+
+def _ago(ts: Any) -> str:
+    try:
+        seconds = max(0, int(time.time() - float(ts)))
+    except (TypeError, ValueError):
+        return ""
+    return f"{seconds}s" if seconds < 120 else f"{seconds // 60}m"
+
+
+def _print_autoscaler(auto: dict[str, Any]) -> None:
+    pools = auto.get("pools") or {}
+    if auto.get("list_error"):
+        print(f"autoscaler:   {auto['list_error']}")
+    for name, pool in pools.items():
+        ages = pool.get("pending_ages_s") or []
+        unsure = int(pool.get("unconfirmed") or 0)
+        notes = [f"oldest {max(ages) // 60}m"] if ages else []
+        if unsure:
+            notes.append(f"{unsure} unconfirmed")
+        pending = int(pool.get("pending") or 0) + unsure
+        print(
+            f"  pool {name:<8} {pool.get('shape', ''):<18} running {pool.get('running', 0)}"
+            f"  starting {pool.get('starting', 0)}  pending {pending}"
+            + (f" ({', '.join(notes)})" if notes else "")
+            + f"  max {pool.get('max_workers', '?')}"
+        )
+        counters = {
+            "launched": pool.get("launched_total", 0),
+            "failed": pool.get("failed_total", 0),
+            "refused": pool.get("launch_errors_total", 0),
+            "oom": pool.get("oom_kills", 0),
+        }
+        if any(counters.values()):
+            print("       " + "  ".join(f"{k} {v}" for k, v in counters.items()))
+        if pool.get("backoff_s"):
+            print(
+                f"       backing off {pool['backoff_s']}s after "
+                f"{pool.get('consecutive_failures', 0)} refused launch(es), "
+                f"{pool.get('failed_streak', 0)} failed worker(s)"
+            )
+        if pool.get("last_error"):
+            when = _ago(pool.get("last_error_at"))
+            print(f"       last error{f' ({when} ago)' if when else ''}: {pool['last_error']}")
+    for err in (auto.get("errors") or [])[-3:]:
+        if err.get("pool") not in pools:
+            print(f"  error: {err.get('error')}")
 
 
 @cluster_app.command("status")
@@ -834,7 +1315,7 @@ def cluster_cmd_status(
     address: Annotated[str | None, typer.Option("--address")] = None,
     as_json: Annotated[bool, typer.Option("--json")] = False,
 ) -> None:
-    """See if the cluster is up, and get the Ray Dashboard URL."""
+    """See if the cluster is up, its pools, launch errors, and the Dashboard URL."""
     import httpx
 
     as_json = as_json or _root_opts(ctx).json
@@ -846,14 +1327,32 @@ def cluster_cmd_status(
     if as_json:
         _print_json(payload)
         return
-    cluster = payload.get("cluster") or {}
-    print(f"phase:        {cluster.get('phase', 'Idle')}")
-    print(f"ray address:  {payload.get('ray_address')}")
-    print(f"ray nodes:    {payload.get('ray_nodes_alive')}")
-    print(f"joined:       {payload.get('joined_workers')} / {cluster.get('worker_count')}")
+    name = payload.get("cluster_name") or payload.get("cluster_id") or "?"
+    mode = payload.get("mode")
+    print(f"cluster:      {name}" + (f" ({mode} manager)" if mode else ""))
+    if payload.get("manager_url"):
+        print(f"manager:      {payload['manager_url']}")
+    if payload.get("dashboard_url"):
+        print(f"dashboard:    {payload['dashboard_url']}")
+        print(f"              {dashboard_hint(str(payload['dashboard_url']))}")
+    if payload.get("ray_address"):
+        print(f"ray address:  {payload['ray_address']}")
+    if payload.get("ray_nodes_error"):
+        print(f"ray nodes:    unknown: {payload['ray_nodes_error']}")
+    else:
+        print(f"ray nodes:    {payload.get('ray_nodes_alive', '?')} alive (head included)")
     auth = payload.get("auth") or {}
-    print(f"auth:         {'ok' if auth.get('authenticated') else 'missing'}")
-    print(f"dashboard:    {payload.get('dashboard_path')}")
+    if auth.get("authenticated"):
+        print("canfar login: ok (the manager can start workers)")
+    else:
+        why = auth.get("message") or "run `canfar login`"
+        print(f"canfar login: MISSING on the manager, so it cannot start workers: {why}")
+    phase = (payload.get("cluster") or {}).get("phase")
+    if phase and phase != "Idle":
+        print(f"phase:        {phase}")
+    if (payload.get("autoscaler") or {}).get("pools"):
+        print("pools:")
+        _print_autoscaler(payload["autoscaler"])
     for w in payload.get("workers") or []:
         print(
             f"  worker {w.get('name')}: {w.get('phase')} joined={w.get('ray_joined')} "
@@ -861,13 +1360,66 @@ def cluster_cmd_status(
         )
 
 
+def cluster_pools_payload() -> dict[str, Any]:
+    """Built-in pools and the active cluster's pools — CLI + MCP shared."""
+    from .cluster_config import load_cluster_config
+    from .pools import BUILTIN_POOLS, pool_resource_name
+
+    def row(pool: Any) -> dict[str, Any]:
+        return {
+            "image": pool.image,
+            "shapes": [s.describe() for s in pool.shapes()],
+            "gpus": pool.gpus,
+            "min_workers": pool.min_workers,
+            "max_workers": pool.max_workers,
+            "max_pending": pool.max_pending,
+            "pending_minutes": pool.pending_minutes,
+            "resource": pool_resource_name(pool.name),
+            "resources": dict(pool.resources),
+            "labels": pool.ray_labels(),
+        }
+
+    config = load_cluster_config()
+    return {
+        "builtin": {name: row(pool) for name, pool in BUILTIN_POOLS.items()},
+        "cluster": config.name if config else None,
+        "pools": {name: row(pool) for name, pool in config.pools.items()} if config else {},
+    }
+
+
+@cluster_app.command("pools")
+def cluster_cmd_pools(
+    ctx: typer.Context,
+    as_json: Annotated[bool, typer.Option("--json")] = False,
+) -> None:
+    """List built-in pools and your cluster's pools (how to target each one)."""
+    as_json = as_json or _root_opts(ctx).json
+    payload = cluster_pools_payload()
+    if as_json:
+        _print_json(payload)
+        return
+    for title, rows in (
+        ("cluster " + str(payload["cluster"]), payload["pools"]),
+        ("built-in", payload["builtin"]),
+    ):
+        if not rows:
+            continue
+        print(f"{title}:")
+        for pool_name, pool in rows.items():
+            print(
+                f"  {pool_name:<8} {' -> '.join(pool['shapes']):<40} "
+                f"{pool['min_workers']}-{pool['max_workers']}  {pool['image']}  "
+                f"resources={{'{pool['resource']}': 1}}"
+            )
+
+
 def cluster_stop_payload(*, address: str | None = None) -> dict[str, Any]:
     """Tear down the whole cluster — workers and manager — CLI + MCP shared.
 
-    Asks the manager to stop the Ray cluster (destroying every worker
-    session), then destroys the ray-manager session itself and clears the
-    persisted connect URLs so nothing keeps pointing at a dead manager.
-    Runs under the control lock so concurrent start/stop from another
+    Asks the manager to stop, deletes every ``ray-as-*`` worker session and
+    the ray-manager session, and clears the persisted connect URLs. The
+    cluster config (pools) stays, so the next ``cluster start`` reuses it.
+    Runs under the control lock so a concurrent start/stop from another
     session sharing this home cannot interleave. Returns a JSON-safe dict.
     """
     with _cluster_control_lock():
@@ -891,24 +1443,27 @@ def _cluster_stop_locked(*, address: str | None) -> dict[str, Any]:
         manager_error = str(exc)
 
     destroyed_manager = False
-    destroyed_autoscaler: list[str] = []
     try:
         from .canfar_ops import CanfarOps
     except ImportError as exc:
         raise RuntimeError("The canfar client is required to tear down the manager.") from exc
 
     ops = CanfarOps()
-    # Always reap ray-as-* even when the manager API is down — those sessions
-    # are owned by Ray's CanfarNodeProvider and are invisible to stop_cluster's
-    # state-store worker list.
-    destroyed_autoscaler = destroy_autoscaler_workers(ops)
+    # The manager goes first: its Ray autoscaler replaces worker sessions
+    # deleted while it runs (min_workers, queued tasks), and those would be
+    # orphaned. Then delete ray-as-* even when the manager API is down: they
+    # belong to Ray's autoscaler, not the manager's state store.
     manager = ops.find_manager()
     detail: str | None = None
     if manager and manager.get("id"):
         destroyed_manager = bool(ops.destroy(str(manager["id"])))
         if not destroyed_manager:
             detail = ops.session_failure_detail(str(manager["id"]))
+    destroyed_autoscaler = destroy_autoscaler_workers(ops)
     cleared = clear_persisted_connect_urls()
+    from .dashboard import forget_head_record
+
+    forget_head_record()
     return {
         "stopped_cluster": stopped_cluster,
         "manager_found": bool(manager),
@@ -943,15 +1498,14 @@ def cluster_cmd_stop(
     if as_json:
         _print_json(payload)
         return
+    workers = len(payload.get("destroyed_autoscaler_workers") or [])
     if not payload["manager_found"]:
-        print("no ray-manager found — cluster already down")
+        print("no ray-manager was running")
+        print(f"deleted {workers} leftover worker session(s)" if workers else "nothing to stop")
         raise typer.Exit(0)
-    if payload["stopped_cluster"]:
-        print("workers stopped")
-    elif payload["error"]:
-        print(f"worker stop skipped: {payload['error']}", file=sys.stderr)
     if payload["destroyed_manager"]:
-        print("manager destroyed")
+        print("deleted the ray-manager session")
+        print(f"deleted {workers} worker session(s)")
     else:
         print("could not destroy the manager session", file=sys.stderr)
         if payload.get("detail"):
@@ -962,6 +1516,38 @@ def cluster_cmd_stop(
 # =====================================================================
 # Autoscaler commands
 # =====================================================================
+
+
+@autoscaler_app.command("manager-env")
+def autoscaler_cmd_manager_env(
+    legacy_env: Annotated[
+        Path | None,
+        typer.Option("--legacy-env", help="Old ray-manager.env to convert when no config."),
+    ] = None,
+) -> None:
+    """Print KEY=VALUE lines for the manager startup (from the active cluster).
+
+    Writes the cluster's autoscaler YAML first, stamped with this image's Ray
+    version. Exits 1 when the user has no cluster config (and no legacy env).
+    """
+    from .cluster_config import (
+        legacy_env_config,
+        load_cluster_config,
+        manager_env_lines,
+        save_cluster_config,
+        write_autoscaling_yaml,
+    )
+    from .settings import _default_ray_version
+
+    config = load_cluster_config()
+    if config is None and legacy_env is not None and legacy_env.is_file():
+        config = legacy_env_config(legacy_env)
+        if config is not None:
+            save_cluster_config(config, ray_version=_default_ray_version())
+    if config is None:
+        raise typer.Exit(1)
+    write_autoscaling_yaml(config, ray_version=_default_ray_version())
+    print("\n".join(manager_env_lines(config)))
 
 
 @autoscaler_app.command("write-config")
@@ -986,12 +1572,15 @@ def autoscaler_cmd_write_config(
             "RAY_AUTOSCALING_IDLE_TIMEOUT_MINUTES or 5).",
         ),
     ] = None,
+    flexible: Annotated[
+        bool, typer.Option("--flexible", help="Flexible (not fixed) worker sessions.")
+    ] = False,
 ) -> None:
-    """Write YAML so Ray's own autoscaler can start and stop CANFAR workers.
+    """Write a one-pool autoscaler YAML (older managers without cluster.json).
 
     Feed the file to `ray start --head --autoscaling-config=<path>` on the
-    manager head. That is not `cluster start` and not `run`. Most users
-    should `cluster start` instead.
+    manager head. Most users should `cluster start` instead, which writes a
+    YAML per cluster with typed pools.
 
     Example:
       canfar-lab autoscaler write-config --path /tmp/autoscaling.yaml \\
@@ -1013,6 +1602,7 @@ def autoscaler_cmd_write_config(
         heartbeat_path=heartbeat_path,
         spill_dir=spill_dir,
         idle_timeout_minutes=idle_timeout_minutes,
+        flexible=flexible,
     )
     print(out)
 
@@ -1146,6 +1736,147 @@ jobs_app.command("cancel")(cmd_cancel)
 jobs_app.command("list")(cmd_list)
 
 
+def _fanout_setup(manifest_path: Path, ledger_dir: Path | None) -> tuple[Any, Any]:
+    from canfar_workload.fanout import Ledger, default_ledger_dir, load_manifest
+
+    try:
+        manifest = load_manifest(manifest_path)
+    except (OSError, ValueError, KeyError, TypeError) as exc:
+        print(f"Error: {exc}", file=sys.stderr)
+        raise typer.Exit(2) from exc
+    ledger = Ledger(ledger_dir or default_ledger_dir(manifest.name)).load()
+    return manifest, ledger
+
+
+def _fanout_line(counts: dict[str, int], total: int) -> str:
+    order = ("done", "running", "pending", "launching", "queued", "failed")
+    parts = [f"{k} {counts.get(k, 0)}" for k in order]
+    return f"{time.strftime('%H:%M:%S')}  " + "  ".join(parts) + f"  of {total}"
+
+
+@fanout_app.command("run")
+def fanout_cmd_run(
+    manifest_path: Annotated[Path, typer.Argument(help="Manifest YAML/JSON (units, image, args).")],
+    ledger: Annotated[
+        Path | None,
+        typer.Option("--ledger", help="Ledger dir (default ~/.canfar/lab/fanout/<name>)."),
+    ] = None,
+    max_active: Annotated[
+        int | None, typer.Option("--max-active", help="Override the manifest's max_active.")
+    ] = None,
+    once: Annotated[bool, typer.Option("--once", help="One supervisor step, then exit.")] = False,
+    poll: Annotated[float, typer.Option("--poll", help="Seconds between steps.")] = 30.0,
+    dry_run: Annotated[
+        bool, typer.Option("--dry-run", help="Print the session names and args; launch nothing.")
+    ] = False,
+) -> None:
+    """Launch and supervise one headless session per unit until all finish.
+
+    Safe to stop and run again: done units are skipped and live sessions are
+    re-attached from the ledger. One supervisor per ledger: a second
+    `fanout run` on it, from any session, is refused while the first runs.
+    """
+    from canfar_workload.fanout import FanoutBusy, Ledger, SupervisorLease, session_name
+
+    manifest, led = _fanout_setup(manifest_path, ledger)
+    if max_active:
+        manifest.max_active = max_active
+    if dry_run:
+        shape = manifest.shapes()[0].describe()
+        for unit in manifest.units:
+            st = led.units.get(unit.id)
+            if st and st.status == "done":
+                continue
+            print(
+                f"{session_name(manifest.name, unit.id, 1)}  {shape}  "
+                f"{manifest.cmd or ''} {manifest.unit_args(unit) or ''}".rstrip()
+            )
+        return
+    # One supervisor per ledger: a second one would launch every queued unit again.
+    lease = SupervisorLease(led.root, stale_after_s=max(300.0, 5 * poll))
+    try:
+        lease.acquire()
+        # Re-read: a supervisor that just stopped may have saved after we loaded.
+        _fanout_supervise(manifest, Ledger(led.root).load(), lease, once=once, poll=poll)
+    except FanoutBusy as exc:
+        print(f"Error: {exc}", file=sys.stderr)
+        raise typer.Exit(1) from exc
+    finally:
+        lease.release()
+
+
+def _fanout_supervise(manifest: Any, led: Any, lease: Any, *, once: bool, poll: float) -> None:
+    from canfar_workload.canfar_ops import CanfarOps
+    from canfar_workload.fanout import Fanout
+
+    if led.cancel_requested():
+        print(f"clearing the cancel request in {led.root}")
+        led.clear_cancel()
+    fan = Fanout(manifest, led, CanfarOps())
+    total = len(manifest.units)
+    print(
+        f"fanout {manifest.name}: {total} units, max {manifest.max_active} active, "
+        f"image {fan.image}, ledger {led.root}"
+    )
+    if once:
+        print(_fanout_line(fan.step(), total))
+        return
+    counts = fan.run(
+        poll_s=poll, on_step=lambda c: print(_fanout_line(c, total), flush=True), lease=lease
+    )
+    if fan.cancelled():
+        print("cancelled; run again to resume", file=sys.stderr)
+        raise typer.Exit(1)
+    if counts.get("failed"):
+        print(f"{counts['failed']} unit(s) failed; see {led.root}/ledger.json", file=sys.stderr)
+        raise typer.Exit(1)
+
+
+@fanout_app.command("status")
+def fanout_cmd_status(
+    manifest_path: Annotated[Path, typer.Argument(help="The manifest the run used.")],
+    ledger: Annotated[Path | None, typer.Option("--ledger")] = None,
+    as_json: Annotated[bool, typer.Option("--json")] = False,
+) -> None:
+    """Counts per state and the failed units with their last error."""
+    manifest, led = _fanout_setup(manifest_path, ledger)
+    if as_json:
+        from dataclasses import asdict
+
+        print(
+            json.dumps(
+                {
+                    "meta": led.meta,
+                    "counts": led.counts(),
+                    "units": {k: asdict(v) for k, v in led.units.items()},
+                },
+                indent=2,
+            )
+        )
+        return
+    print(_fanout_line(led.counts(), len(manifest.units)))
+    for uid, st in sorted(led.units.items()):
+        if st.status == "failed" or (st.last_error and st.status != "done"):
+            print(f"  {uid:<24} {st.status:<8} attempts {st.attempts}  {st.last_error or ''}")
+
+
+@fanout_app.command("cancel")
+def fanout_cmd_cancel(
+    manifest_path: Annotated[Path, typer.Argument(help="The manifest the run used.")],
+    ledger: Annotated[Path | None, typer.Option("--ledger")] = None,
+) -> None:
+    """Stop this fanout: delete its live sessions and stop a running supervisor.
+
+    Units go back to queued; `fanout run` resumes them.
+    """
+    from canfar_workload.canfar_ops import CanfarOps
+    from canfar_workload.fanout import Fanout
+
+    manifest, led = _fanout_setup(manifest_path, ledger)
+    deleted = Fanout(manifest, led, CanfarOps()).cancel()
+    print(f"deleted {len(deleted)} session(s)")
+
+
 def register(parent: typer.Typer, *, jobs_as: str = "jobs") -> None:
     """Mount cluster/job commands on the CLI.
 
@@ -1153,6 +1884,7 @@ def register(parent: typer.Typer, *, jobs_as: str = "jobs") -> None:
     ``run`` stays a top-level command.
     """
     parent.add_typer(cluster_app, name="cluster")
+    parent.add_typer(fanout_app, name="fanout")
     parent.add_typer(autoscaler_app, name="autoscaler", hidden=True)
     parent.add_typer(mcp_app, name="mcp", hidden=True)
     parent.command(
