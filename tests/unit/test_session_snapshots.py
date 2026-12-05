@@ -868,3 +868,22 @@ def test_saved_tabs_that_are_not_an_object_do_not_break_resume(scratch: Path) ->
     (Path(snap) / parts.TABS_FILE).write_text("[]", encoding="utf-8")
     out = snapshots.restore("t")
     assert out["ok"]
+
+
+def test_a_colleagues_private_snapshot_folder_does_not_break_listing(
+    scratch: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Python 3.11/3.12 raise PermissionError from is_file() in a 0700 folder."""
+    (scratch / "src" / "f.txt").write_text("x", encoding="utf-8")
+    snapshots.save("mine", include_dsh=False)
+    private = snapshots.snapshot_root() / "theirs"
+    private.mkdir()
+    real = Path.is_file
+
+    def _is_file(self: Path, *a: object, **k: object) -> bool:
+        if self.parent == private:
+            raise PermissionError(13, "Permission denied", str(self))
+        return real(self, *a, **k)
+
+    monkeypatch.setattr(Path, "is_file", _is_file)
+    assert [r["name"] for r in snapshots.list_snapshots()] == ["mine"]

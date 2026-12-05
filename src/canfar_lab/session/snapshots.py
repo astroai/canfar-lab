@@ -432,7 +432,12 @@ def list_snapshots(root: Path | None = None, *, everyone: bool = False) -> list[
     me = "" if everyone else _current_user()
     rows: list[dict[str, Any]] = []
     for entry in root.iterdir():
-        if entry.name.startswith(".") or not (entry / MANIFEST).is_file():
+        if entry.name.startswith("."):
+            continue
+        try:  # Python < 3.13 raises on a colleague's private (0700) folder
+            if not (entry / MANIFEST).is_file():
+                continue
+        except OSError:
             continue
         try:
             manifest = _read_manifest(entry)
