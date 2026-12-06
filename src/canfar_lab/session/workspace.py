@@ -427,6 +427,10 @@ def set_options(
                 hint="Pick a folder under /arc/projects, or reset to your home.",
             )
         target.mkdir(parents=True, exist_ok=True)
+        if on_arc(target):
+            # Snapshots hold unpushed code and agent chats: a new folder on a
+            # shared /arc project starts owner-only.
+            _ensure_private_new(target)
         settings.snapshot_dir = str(target)
     save(settings, home)
     return {"ok": True, **describe(home)}

@@ -942,3 +942,13 @@ def test_a_colleagues_private_snapshot_folder_does_not_break_listing(
 
     monkeypatch.setattr(Path, "is_file", _is_file)
     assert [r["name"] for r in snapshots.list_snapshots()] == ["mine"]
+
+
+def test_a_new_snapshot_root_is_owner_only(scratch: Path, tmp_path: Path) -> None:
+    import os
+    import stat
+
+    (scratch / "src" / "x").mkdir()
+    root = tmp_path / "project" / "snaps"
+    snapshots.save("p1", root=root, include_dsh=False)
+    assert stat.S_IMODE(os.stat(root).st_mode) == 0o700

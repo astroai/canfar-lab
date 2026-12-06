@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import time
 from collections.abc import Iterator
 from pathlib import Path
 from types import SimpleNamespace
@@ -129,3 +130,36 @@ def test_studio_status_text() -> None:
     )
     assert "limit not visible" in _scratch_text({"scratch_free_gb": None, "scratch_used_gb": 3.0})
     assert _scratch_text({}) == "unknown"
+
+
+def test_a_failed_measure_keeps_the_last_figure(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ss._forget()
+    values = iter([42, None])
+    monkeypatch.setattr(ss, "_du_bytes", lambda _p: next(values))
+    assert ss.used_bytes(tmp_path, wait_sec=5) == 42
+    monkeypatch.setattr(ss.time, "monotonic", lambda: 1e12)  # the figure is stale
+    ss._measure(str(tmp_path), tmp_path)  # du times out: None
+    assert ss._used[str(tmp_path)][1] == 42
+    ss._forget()
+
+
+def test_only_the_first_measure_is_waited_for(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ss._forget()
+    ss._used[str(tmp_path)] = (1.0, 7)  # an old figure exists
+    started = []
+
+    def slow(_p: Path) -> int:
+        started.append(1)
+        time.sleep(1.5)
+        return 9
+
+    monkeypatch.setattr(ss, "_du_bytes", slow)
+    t0 = time.monotonic()
+    assert ss.used_bytes(tmp_path, wait_sec=5) == 7
+    assert time.monotonic() - t0 < 1.0
+    ss._running.pop(str(tmp_path), None)
+    ss._forget()

@@ -601,7 +601,12 @@ def save(
     if not has_src and not dsh_members and not chats and not (tabs and tabs.get("tabs")):
         raise LabError(f"Nothing to save: no projects in {src}, no chats, no tabs.")
 
-    root.mkdir(parents=True, exist_ok=True)
+    if not root.exists():
+        root.mkdir(parents=True, exist_ok=True)
+        # Snapshots hold unpushed code and chats: a new root is owner-only,
+        # also when it is on a shared /arc project.
+        with contextlib.suppress(OSError):
+            os.chmod(root, 0o700)
     _assert_save_space(root)
     patterns = (() if include_envs else DEFAULT_EXCLUDES) + INTERNAL_EXCLUDES + tuple(excludes)
     mode = code

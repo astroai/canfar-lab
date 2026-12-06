@@ -26,6 +26,7 @@ from __future__ import annotations
 
 import os
 import re
+import shutil
 import subprocess
 import threading
 import time
@@ -34,8 +35,9 @@ from typing import Any
 
 LIMIT_ENV = "CANFAR_LAB_SCRATCH_LIMIT"
 #: How long a measured ``du`` total is reused before it is measured again.
+FAILED_RETRY_SEC = 30.0
 USED_TTL_SEC = 120.0
-DU_TIMEOUT_SEC = 60.0
+DU_TIMEOUT_SEC = 300.0  # runs in the background at idle priority
 
 _UNITS = {
     "": 1,
@@ -81,11 +83,21 @@ _used: dict[str, tuple[float, int | None]] = {}
 _running: dict[str, threading.Thread] = {}
 
 
+def _du_cmd(path: Path) -> list[str]:
+    """``du -sxk`` at idle I/O and CPU priority when ``ionice``/``nice`` exist."""
+    cmd = ["du", "-sxk", str(path)]
+    if shutil.which("nice"):
+        cmd = ["nice", "-n", "19", *cmd]
+    if shutil.which("ionice"):
+        cmd = ["ionice", "-c", "3", *cmd]
+    return cmd
+
+
 def _du_bytes(path: Path) -> int | None:
     """Disk use under *path* on its own filesystem, like the kubelet counts it."""
     try:
         proc = subprocess.run(
-            ["du", "-sxk", str(path)],
+            _du_cmd(path),
             capture_output=True,
             text=True,
             timeout=DU_TIMEOUT_SEC,
@@ -104,7 +116,13 @@ def _du_bytes(path: Path) -> int | None:
 def _measure(key: str, path: Path) -> None:
     used = _du_bytes(path)
     with _lock:
-        _used[key] = (time.monotonic(), used)
+        if used is None:
+            # Keep the last good figure; try again sooner than a full TTL.
+            stamp, last = _used.get(key, (0.0, None))
+            retry_at = time.monotonic() - USED_TTL_SEC + FAILED_RETRY_SEC
+            _used[key] = (retry_at if last is None else max(stamp, retry_at), last)
+        else:
+            _used[key] = (time.monotonic(), used)
         _running.pop(key, None)
 
 
@@ -126,7 +144,9 @@ def used_bytes(path: Path, *, wait_sec: float = 2.0) -> int | None:
             thread.start()
     if fresh:
         return value
-    if thread is not None and wait_sec > 0:
+    # Only the very first measure is worth waiting for: afterwards the last
+    # figure is shown while a new one runs, so no page request stalls.
+    if thread is not None and wait_sec > 0 and not stamp:
         thread.join(wait_sec)
     with _lock:
         return _used.get(key, (0.0, value))[1]

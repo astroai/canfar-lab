@@ -116,6 +116,12 @@ _CRASH_LOOP_AGE_S = 30 * 60
 _UNCONFIRMED_HOLD_S = 5 * 60
 # This many workers of a pool failing in a row with no log block the pool.
 _SILENT_FAILURES_BLOCK = 2
+# A block inferred from silent failures (no log) may be transient (an image
+# pull that failed twice): it lifts after this long, doubling each time it
+# comes back, up to _SOFT_BLOCK_MAX_S. A block with an explicit worker error
+# (Ray version mismatch) stays until the image or cluster.json changes.
+_SOFT_BLOCK_RETRY_S = 10 * 60
+_SOFT_BLOCK_MAX_S = 60 * 60
 
 
 def autoscaler_worker_prefix(cluster_name: str) -> str:
@@ -190,6 +196,11 @@ class PoolState:
     # Workers in a row that failed leaving no log at all (the container never
     # ran: typically no worker script in the image).
     silent_failures: int = 0
+    # A block from silent failures only: retried after a delay (see
+    # _SOFT_BLOCK_RETRY_S); soft_blocks counts how often it came back.
+    blocked_soft: bool = False
+    blocked_at: float | None = None
+    soft_blocks: int = 0
 
     def to_dict(self) -> dict[str, Any]:
         return dict(self.__dict__)
@@ -372,7 +383,10 @@ class PoolScaler:
                     if logged:
                         detail = f"{detail} | {logged}" if detail else logged
                     elif logged == "" and parsed and not detail:
-                        silent = True
+                        # Only a worker that never stayed up counts: healthy
+                        # workers lost to a node drain or eviction also
+                        # leave no log, and must not block the pool.
+                        silent = self._looks_like_crash_loop(sid, row)
                         detail = (
                             "no log: the image may not have "
                             f"{WORKER_ENTRYPOINT} (not a Ray worker image)"
@@ -385,15 +399,20 @@ class PoolScaler:
                 self.error(pool, message)
                 self.event(pool, "session_failed", message, session=sid)
                 why = not_a_worker_image(detail or "")
+                soft = False
                 if silent is not None:
                     st.silent_failures = st.silent_failures + 1 if silent else 0
                 if not why and st.silent_failures >= _SILENT_FAILURES_BLOCK:
+                    soft = True
                     why = (
                         f"{st.silent_failures} workers in a row failed without a log line, "
-                        f"so it most likely has no {WORKER_ENTRYPOINT}"
+                        f"so it most likely has no {WORKER_ENTRYPOINT} (or its image "
+                        "could not be pulled)"
                     )
                 if parsed and why:
-                    self._block(pool, why, session=sid, image=str(row.get("image") or ""))
+                    self._block(
+                        pool, why, session=sid, image=str(row.get("image") or ""), soft=soft
+                    )
                 if parsed and self._looks_like_crash_loop(sid, row):
                     st.failed_streak += 1
                     self._back_off(pool, st, self.clock(), st.failed_streak)
@@ -424,8 +443,11 @@ class PoolScaler:
             if st is not None and now - since >= _HEALTHY_AFTER_S:
                 st.failed_streak = 0
                 st.silent_failures = 0
+                st.soft_blocks = 0
 
-    def _block(self, pool_name: str, why: str, *, session: str = "", image: str = "") -> None:
+    def _block(
+        self, pool_name: str, why: str, *, session: str = "", image: str = "", soft: bool = False
+    ) -> None:
         """Stop launching *pool_name*: its image cannot be a Ray worker.
 
         *image* is the failed session's image (Skaha lists it): a worker of
@@ -439,29 +461,63 @@ class PoolScaler:
         if image and image != current:
             return
         image = current
+        retry = ""
+        if soft:
+            delay = self._soft_block_delay(st.soft_blocks + 1)
+            retry = f" Retrying in {delay // 60} min."
         message = (
             f"{image} cannot be a Ray worker: {why}. Launches of pool {pool_name} "
             "are paused: pick a Ray-ready image (ray-worker, improc, specproc) for it, "
-            "or fix the image and start the cluster again."
+            f"or fix the image and start the cluster again.{retry}"
         )
         if st.blocked == message and st.blocked_image == image:
             return
         st.blocked = message
         st.blocked_image = image
         st.blocked_config_at = self.config.updated_at
+        st.blocked_soft = soft
+        st.blocked_at = self.clock()
+        if soft:
+            st.soft_blocks += 1
         self.error(pool_name, message)
         self.event(pool_name, "blocked", message, session=session)
 
+    @staticmethod
+    def _soft_block_delay(count: int) -> int:
+        return int(min(_SOFT_BLOCK_MAX_S, _SOFT_BLOCK_RETRY_S * 2 ** max(count - 1, 0)))
+
     def _still_blocked(self, pool_name: str, pool: NodePool, st: PoolState) -> bool:
-        """True while the block stands; a new image or a re-saved config lifts it."""
+        """True while the block stands.
+
+        A new image or a re-saved config lifts any block. A block inferred
+        from silent failures also lifts after its retry delay; then one more
+        silent failure blocks again, for twice as long.
+        """
         if not st.blocked:
             return False
-        if (
+        same = (
             st.blocked_image == expand_image(pool.image)
             and st.blocked_config_at == self.config.updated_at
-        ):
+        )
+        retry_due = (
+            same
+            and st.blocked_soft
+            and st.blocked_at is not None
+            and self.clock() - st.blocked_at >= self._soft_block_delay(st.soft_blocks)
+        )
+        if retry_due:
+            st.blocked = st.blocked_image = st.blocked_config_at = None
+            st.blocked_soft, st.blocked_at = False, None
+            st.silent_failures = _SILENT_FAILURES_BLOCK - 1
+            st.failed_streak = 0
+            st.backoff_until = 0.0
+            self.event(pool_name, "unblocked", "retrying the pool after a silent-failure block")
+            return False
+        if same:
             return True
         st.blocked = st.blocked_image = st.blocked_config_at = None
+        st.blocked_soft, st.blocked_at = False, None
+        st.soft_blocks = 0
         st.failed_streak = 0
         st.silent_failures = 0
         st.consecutive_failures = 0

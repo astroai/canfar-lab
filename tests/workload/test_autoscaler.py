@@ -490,6 +490,71 @@ def test_workers_failing_without_any_log_block_after_two(autoscaler, home: Path)
     assert st.blocked and "without a log line" in st.blocked
 
 
+def test_healthy_workers_lost_without_a_log_do_not_block(autoscaler, home: Path) -> None:
+    """A node drain kills workers that ran fine: no log, but no block either."""
+    ops, clock = FakeOps(), Clock()
+    config = _config()
+    scaler = _scaler(autoscaler, config, ops, clock)
+    st = scaler.pool_state("cpu-io")
+    scaler.refresh()
+    sids = [scaler.launch("cpu-io", 1)[0] for _ in range(2)]
+    for i, sid in enumerate(sids):
+        ops.sessions[sid]["status"] = "Running"
+        (config.nodes_dir / f"{sid}.json").write_text(json.dumps({"ip": f"10.3.3.{i + 1}"}))
+    scaler.refresh()
+    clock.t += autoscaler._HEALTHY_AFTER_S + 1
+    scaler.refresh()
+    for sid in sids:
+        _fail(ops, sid, "")
+    scaler.refresh()
+    assert st.blocked is None and st.silent_failures == 0
+    assert len(scaler.launch("cpu-io", 1)) == 1
+
+
+def test_a_silent_failure_block_is_retried_later(autoscaler, home: Path) -> None:
+    """A no-log block may be a transient pull failure: it lifts, then doubles."""
+    ops, clock = FakeOps(), Clock()
+    scaler = _scaler(autoscaler, _config(), ops, clock)
+    st = scaler.pool_state("cpu-io")
+
+    def _silent_fail() -> None:
+        scaler.refresh()
+        clock.t = max(clock.t, st.backoff_until + 1)
+        [sid] = scaler.launch("cpu-io", 1)
+        _fail(ops, sid, "")
+        scaler.refresh()
+
+    _silent_fail()
+    _silent_fail()
+    assert st.blocked and st.blocked_soft and "Retrying in 10 min" in st.blocked
+    assert scaler.launch("cpu-io", 1) == []
+    clock.t += autoscaler._SOFT_BLOCK_RETRY_S + 1
+    scaler.refresh()
+    [sid] = scaler.launch("cpu-io", 1)  # the block lifted: launching again
+    assert st.blocked is None
+    # One more silent failure blocks again, for twice as long.
+    _fail(ops, sid, "")
+    scaler.refresh()
+    assert st.blocked and "Retrying in 20 min" in st.blocked
+    clock.t += autoscaler._SOFT_BLOCK_RETRY_S + 1
+    scaler.refresh()
+    assert scaler.launch("cpu-io", 1) == [] and st.blocked  # not yet: 20 min this time
+
+
+def test_an_explicit_worker_error_block_is_not_retried_by_time(autoscaler, home: Path) -> None:
+    ops, clock = FakeOps(), Clock()
+    scaler = _scaler(autoscaler, _config(), ops, clock)
+    st = scaler.pool_state("cpu-io")
+    scaler.refresh()
+    [sid] = scaler.launch("cpu-io", 1)
+    _fail(ops, sid, "ERROR: Ray version mismatch: installed=2.0.0 expected=2.61.0\n")
+    scaler.refresh()
+    assert st.blocked and not st.blocked_soft
+    clock.t += 24 * 3600
+    scaler.refresh()
+    assert st.blocked and scaler.launch("cpu-io", 1) == []
+
+
 def test_a_log_that_cannot_be_fetched_is_not_a_silent_failure(autoscaler, home: Path) -> None:
     ops, clock = FakeOps(), Clock()
     scaler = _scaler(autoscaler, _config(), ops, clock)
