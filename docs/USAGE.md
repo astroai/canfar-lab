@@ -235,12 +235,27 @@ names the setting and replaces it, but not while jobs are running unless
 Your workloads share the cluster through typed pools; each pool is a Ray node
 type with its own image, shape and maximum:
 
-| Pool | Shape | Max |
-|------|-------|-----|
-| `cpu` | flexible 2c/8G | 8 |
-| `cpu-io` | flexible 4c/16G | 8 |
-| `mem-xl` | fixed 8c/64G, flexible fallback | 2 |
-| `gpu` | fixed 4c/16G + 1 GPU | 1 |
+| Pool | Shape | Max | Image |
+|------|-------|-----|-------|
+| `cpu` | flexible 2c/8G | 8 | `ray-worker` |
+| `cpu-io` | flexible 4c/16G | 8 | `improc` |
+| `mem-xl` | fixed 8c/64G, flexible fallback | 2 | `ray-worker` |
+| `gpu` | fixed 4c/16G + 1 GPU | 1 | `ray-worker` |
+
+**Worker images.** Any Ray-ready image runs a pool: `ray-worker` (Ray
+only, the default), the science images `improc` and `specproc` (their venv
+carries the cluster's exact Ray), or your own image as a full reference
+(`image=images.canfar.net/<project>/<name>:<tag>`). Short names resolve to
+`images.canfar.net/astroai/<name>:<tag>` with the cluster's tag. Workers start
+with the command `/opt/astroai/bin/start-ray-worker.sh`, whatever the image's
+own entrypoint, so a custom image needs that script (from canfar-containers
+`ray/worker/start-worker.sh`), `ASTROAI_RAY_VENV` pointing at its Ray venv,
+and the cluster's Ray version. In Studio, Settings → Cluster picks the image
+for each pool and keeps it in the cluster's config, so **Start** reuses it.
+`ray-worker-improc` is retired: a pool naming it now runs `improc` (`start`
+says so). If a worker shows its image cannot run Ray (no worker script, no
+Ray, or another Ray version), the pool stops launching and `cluster status`
+says why; changing the pool's image or running `cluster start` again lifts it.
 
 Flexible pods start in under a minute on a full platform; fixed requests can
 wait for hours, so a fixed pool that stays Pending past its budget falls back
@@ -267,7 +282,7 @@ improc image), big-memory assembly on `mem-xl`; each pool's `max` is its
 quota, and each scales to zero when its workload is idle:
 
 ```bash
-canfar lab cluster start --pool cpu-io:image=ray-worker-improc,max=8 --pool mem-xl:max=2
+canfar lab cluster start --pool cpu-io:max=8 --pool mem-xl:max=2
 canfar lab run cfhtcast_fetch.py        # tasks pin pool_cpu_io
 canfar lab run pensus_assemble.py       # tasks pin pool_mem_xl
 ```

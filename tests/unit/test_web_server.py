@@ -562,3 +562,51 @@ def test_head_on_events_sends_no_body(lab: server_mod.LabServer) -> None:
 def test_tabs_with_an_unhashable_active_is_a_400(lab: server_mod.LabServer) -> None:
     status, body, _ = _req(lab, "POST", "/api/session/tabs", {"tabs": [], "active": []})
     assert status == 400 and "active" in body["error"]
+
+
+def test_cluster_worker_image_picker(
+    lab: server_mod.LabServer, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Settings → Cluster: choose the pools' worker image; junk is a 400."""
+    from canfar_lab.session import cluster
+
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("RAY_IMAGE_TAG", "26.12")
+    monkeypatch.setattr(cluster, "_older_manager_running", lambda: False)
+    monkeypatch.setattr(
+        cluster,
+        "status",
+        lambda address=None: {"ok": True, "running": False, "state": "none", "message": "none"},
+    )
+    _, state, _ = _req(lab, "GET", "/api/cluster")
+    pools = state["worker_pools"]
+    assert pools["pools"][0]["image"] == "ray-worker" and not pools["configured"]
+    status, body, _ = _req(lab, "POST", "/api/cluster/image", {"image": "specproc"})
+    assert status == 200 and body["changed"] == ["cpu"]
+    assert body["image_ref"] == "images.canfar.net/astroai/specproc:26.12"
+    _, state, _ = _req(lab, "GET", "/api/cluster")
+    assert state["worker_pools"]["pools"][0]["choice"] == "specproc"
+    assert state["worker_pools"]["configured"]
+    for bad in (
+        {"image": "not an image"},
+        {"image": "$(id)"},
+        {"image": ""},
+        {"image": 5},
+        {},
+        {"image": "improc", "pool": "nope"},
+        {"image": "improc", "pool": 3},
+    ):
+        status, body, _ = _req(lab, "POST", "/api/cluster/image", bad)
+        assert status == 400, bad
+    _, state, _ = _req(lab, "GET", "/api/cluster")
+    assert state["worker_pools"]["pools"][0]["image"] == "specproc"
+    # Writes need the header like every other write.
+    refused = _req(lab, "POST", "/api/cluster/image", {"image": "improc"}, write_header=False)
+    assert refused[0] == 403
+
+
+def test_page_has_the_worker_image_picker(lab: server_mod.LabServer) -> None:
+    _, page, _ = _req(lab, "GET", "/")
+    assert isinstance(page, str)
+    assert 'id="cluster-workers"' in page and 'api("POST", "cluster/image"' in page
+    assert "Custom image…" in page and 'aria-label="Custom worker image for pool' in page

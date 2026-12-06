@@ -3,8 +3,20 @@
 A pool is one Ray node type: which image the workers run, whether Skaha gives
 them fixed or flexible resources, what they advertise to Ray, and how many may
 exist. Workloads that share a user's cluster are kept apart by pools, not by
-separate clusters: cfhtcast on ``cpu-io`` (the ``ray-worker-improc`` image),
-pensus on ``mem-xl``, and each pool's ``max_workers`` acts as its quota.
+separate clusters: cfhtcast on ``cpu-io`` (the ``improc`` image), pensus on
+``mem-xl``, and each pool's ``max_workers`` acts as its quota.
+
+Worker images
+-------------
+Any Ray-ready image can run a pool: ``ray-worker`` (the default, Ray only),
+the science images ``improc`` and ``specproc`` (their venv carries the
+cluster's exact Ray pin), or a full reference to your own image. Short names
+resolve to ``images.canfar.net/astroai/<name>:<cluster tag>``
+(:func:`canfar_workload.cluster_config.expand_image`). Workers are launched
+with :data:`WORKER_ENTRYPOINT` as their command, so the image's own
+ENTRYPOINT/CMD (a session startup script, a shell) does not matter; the
+image needs that script and ``ASTROAI_RAY_VENV`` pointing at its Ray venv.
+``ray-worker-improc`` is retired: it is read as ``improc``.
 
 Each pool advertises a custom resource ``pool_<name>`` (dashes become
 underscores) with ``POOL_RESOURCE_UNITS`` units, so a task pins itself to a
@@ -30,9 +42,15 @@ flexible pod does not claim the node's whole RAM (review item F7).
 
 from __future__ import annotations
 
+import contextlib
+import logging
 import re
+from collections.abc import Iterator
+from contextvars import ContextVar
 from dataclasses import asdict, dataclass, field
 from typing import Any
+
+logger = logging.getLogger(__name__)
 
 GiB = 1024**3
 POOL_RESOURCE_UNITS = 1000
@@ -41,6 +59,92 @@ _NAME_RE = re.compile(r"^[a-z][a-z0-9-]{0,15}$")
 # rest is left for the raylet, agents and the OS.
 HEAP_FRACTION = 0.65
 OBJECT_STORE_FRACTION = 0.20
+
+# What every worker session runs (Skaha ``cmd`` = the container's command,
+# which replaces the image ENTRYPOINT and drops its CMD). Ray-ready images ship
+# it: ray-worker, improc and specproc (canfar-containers ray/worker).
+WORKER_ENTRYPOINT = "/opt/astroai/bin/start-ray-worker.sh"
+DEFAULT_WORKER_IMAGE = "ray-worker"
+# Short names the Settings page offers, in order, with what they hold.
+WORKER_IMAGES: dict[str, str] = {
+    "ray-worker": "Ray worker (Ray only)",
+    "improc": "improc (image processing)",
+    "specproc": "specproc (spectroscopy)",
+}
+# Retired short names and what they now mean.
+RETIRED_IMAGES: dict[str, str] = {"ray-worker-improc": "improc"}
+
+# Docker reference grammar (distribution/reference), without the 255-char
+# name limit's subtleties: [host[:port]/]path[/path...][:tag][@digest].
+_LABEL = r"[a-zA-Z0-9](?:[a-zA-Z0-9-]*[a-zA-Z0-9])?"
+# A first component is a registry host only with a "." or a port, or as
+# localhost (as Docker and canfar_ops.registry_host read it).
+_DOMAIN = rf"(?:{_LABEL}(?:\.{_LABEL})+(?::[0-9]+)?|{_LABEL}:[0-9]+|localhost)"
+_PATH = r"[a-z0-9]+(?:(?:[._]|__|-+)[a-z0-9]+)*"
+_TAG = r"[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}"
+_DIGEST = r"[A-Za-z][A-Za-z0-9]*(?:[-_+.][A-Za-z][A-Za-z0-9]*)*:[0-9a-fA-F]{32,}"
+_IMAGE_RE = re.compile(rf"^(?:{_DOMAIN}/)?{_PATH}(?:/{_PATH})*(?::{_TAG})?(?:@{_DIGEST})?$")
+# Notes for whoever is applying pools (retired image names): see image_notes().
+_NOTES: ContextVar[list[str] | None] = ContextVar("canfar_pool_notes", default=None)
+
+
+@contextlib.contextmanager
+def image_notes() -> Iterator[list[str]]:
+    """Collect messages about retired image names read inside this block."""
+    notes: list[str] = []
+    token = _NOTES.set(notes)
+    try:
+        yield notes
+    finally:
+        _NOTES.reset(token)
+
+
+_warned_retired: set[tuple[str, str]] = set()
+
+
+def normalize_worker_image(image: str, *, pool: str = "") -> str:
+    """*image* with a retired short name replaced (``ray-worker-improc`` -> ``improc``).
+
+    A tag is kept (``ray-worker-improc:26.12`` -> ``improc:26.12``). The
+    message goes to an active :func:`image_notes` block and, once per process,
+    to the log.
+    """
+    image = str(image).strip()
+    name, sep, tag = image.partition(":")
+    new = RETIRED_IMAGES.get(name) if "/" not in image else None
+    if new is None:
+        return image
+    replaced = new + sep + tag
+    where = f"pool {pool}: " if pool else ""
+    message = (
+        f"{where}worker image {image!r} is retired; using {replaced!r} (the {new} "
+        f"science image now carries Ray). Write image={replaced} to silence this."
+    )
+    notes = _NOTES.get()
+    if notes is not None and message not in notes:
+        notes.append(message)
+    if (pool, image) not in _warned_retired:
+        _warned_retired.add((pool, image))
+        logger.warning("%s", message)
+    return replaced
+
+
+def check_worker_image(image: str) -> str | None:
+    """Why *image* cannot name a worker image, or ``None`` when it can.
+
+    A short AstroAI name (``ray-worker``, ``improc``, ``specproc``, optionally
+    ``:tag``) or a full reference (``registry/project/name:tag``).
+    """
+    if not image:
+        return "the worker image is empty"
+    if len(image) > 255:
+        return "the worker image reference is longer than 255 characters"
+    if not _IMAGE_RE.match(image):
+        return (
+            f"{image!r} is not an image reference: use ray-worker, improc, specproc, "
+            "or a full reference such as images.canfar.net/PROJECT/NAME:TAG"
+        )
+    return None
 
 
 def pool_resource_name(pool: str) -> str:
@@ -73,7 +177,7 @@ class NodePool:
     """A Ray worker node type backed by CANFAR headless sessions."""
 
     name: str
-    image: str = "ray-worker"
+    image: str = DEFAULT_WORKER_IMAGE
     flexible: bool = True
     cores: int = 2
     ram_gb: int = 8
@@ -106,6 +210,9 @@ class NodePool:
         for key in self.resources:
             if key in {"CPU", "GPU", "memory", "object_store_memory"}:
                 raise ValueError(f"pool {self.name}: {key} is set by cores/gpus/ram")
+        problem = check_worker_image(self.image)
+        if problem:
+            raise ValueError(f"pool {self.name}: {problem}")
 
     def shapes(self) -> list[LaunchShape]:
         primary = LaunchShape(self.flexible, self.cores, self.ram_gb, self.pending_minutes)
@@ -162,6 +269,8 @@ class NodePool:
         if unknown and unknown_keys is not None:
             unknown_keys.extend(f"pools.{name}.{key}" for key in sorted(unknown))
             data = {k: v for k, v in data.items() if k in known}
+        if isinstance(data.get("image"), str):
+            data["image"] = normalize_worker_image(data["image"], pool=name)
         pool = cls(name=name, **data)
         pool.validate()
         return pool
@@ -176,8 +285,9 @@ def _builtin(name: str, **kw: Any) -> NodePool:
 BUILTIN_POOLS: dict[str, NodePool] = {
     # General CPU work.
     "cpu": _builtin("cpu", cores=2, ram_gb=8, max_workers=8),
-    # Download-heavy fan-out (cfhtcast archive pulls): many small flexible pods.
-    "cpu-io": _builtin("cpu-io", cores=4, ram_gb=16, max_workers=8, max_pending=4),
+    # Download-heavy fan-out (cfhtcast archive pulls): many small flexible pods
+    # running the improc science image (Ray in its venv).
+    "cpu-io": _builtin("cpu-io", image="improc", cores=4, ram_gb=16, max_workers=8, max_pending=4),
     # Big-memory reduce steps (pensus assemble): fixed first, flexible fallback.
     "mem-xl": _builtin(
         "mem-xl",
@@ -232,11 +342,12 @@ _BOOL = {"1": True, "true": True, "yes": True, "0": False, "false": False, "no":
 def parse_pool_spec(spec: str) -> NodePool:
     """Parse ``--pool`` values.
 
-    ``cpu-io`` (a built-in), ``cpu-io:max=16,image=ray-worker-improc``
+    ``cpu-io`` (a built-in), ``cpu-io:max=16,image=specproc``
     (a built-in with overrides), or ``mypool:cores=4,ram=16,max=8,flexible``
     (a new pool starting from the ``cpu`` defaults). Extra keys:
     ``fixed``/``flexible``, ``res.<name>=<n>`` (custom resource),
-    ``label.<k>=<v>``, ``pending=<minutes>``.
+    ``label.<k>=<v>``, ``pending=<minutes>``, ``image=<name or reference>``
+    (``ray-worker``, ``improc``, ``specproc`` or ``registry/project/name:tag``).
     """
     spec = spec.strip()
     name, _, rest = spec.partition(":")

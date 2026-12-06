@@ -8,6 +8,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from canfar_workload.canfar_ops import CanfarOps, parse_probe_logs
+from canfar_workload.pools import WORKER_ENTRYPOINT
 from canfar_workload.settings import ManagerSettings, manager_pod_ip, ray_probe_ports
 from canfar_workload.state_store import ClusterState, StateStore
 
@@ -78,6 +79,7 @@ def run_preflight(
     try:
         launches = canfar.create_headless(
             name=probe_name,
+            cmd=WORKER_ENTRYPOINT,
             image=settings.probe_image,
             cores=1,
             ram=2,

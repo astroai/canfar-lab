@@ -20,6 +20,11 @@ Design (see the review, items F5, F6, F7, F11, F13):
   back off exponentially and move to the next shape.
 * Failed/finished ``ray-as-*`` sessions are deleted (after keeping their error)
   so they do not pile up in ``canfar ps``.
+* Workers run :data:`~canfar_workload.pools.WORKER_ENTRYPOINT` as their
+  command, so any Ray-ready image works whatever its ENTRYPOINT. A worker that
+  says its image cannot be a Ray worker (no start script, wrong or no Ray)
+  *blocks* its pool: no more launches until the pool's image or the cluster
+  config changes, and the reason is in the status (no silent retries).
 * Registry: a public launch first, the Harbor credential only as a fallback
   (:meth:`CanfarOps.create_headless`); the credential never enters worker env.
 
@@ -45,7 +50,13 @@ from typing import Any
 
 from canfar_workload.canfar_ops import CanfarOps, LaunchError, row_failure_detail
 from canfar_workload.cluster_config import ClusterConfig, expand_image
-from canfar_workload.pools import LaunchShape, NodePool, pool_resource_name, ray_memory_split
+from canfar_workload.pools import (
+    WORKER_ENTRYPOINT,
+    LaunchShape,
+    NodePool,
+    pool_resource_name,
+    ray_memory_split,
+)
 from canfar_workload.ray_cluster import parse_worker_ip_from_logs
 from canfar_workload.settings import manager_pod_ip
 
@@ -103,6 +114,8 @@ _CRASH_LOOP_AGE_S = 30 * 60
 # did not find may still show up in Skaha's listing: it holds a slot of its
 # pool this long, so the next update does not launch a twin.
 _UNCONFIRMED_HOLD_S = 5 * 60
+# This many workers of a pool failing in a row with no log block the pool.
+_SILENT_FAILURES_BLOCK = 2
 
 
 def autoscaler_worker_prefix(cluster_name: str) -> str:
@@ -169,6 +182,14 @@ class PoolState:
     last_error: str | None = None
     last_error_at: float | None = None
     desired: int = 0
+    # Set when a worker showed the pool's image cannot run Ray: launches stop
+    # until the image (or cluster.json, by a new start) changes.
+    blocked: str | None = None
+    blocked_image: str | None = None
+    blocked_config_at: str | None = None
+    # Workers in a row that failed leaving no log at all (the container never
+    # ran: typically no worker script in the image).
+    silent_failures: int = 0
 
     def to_dict(self) -> dict[str, Any]:
         return dict(self.__dict__)
@@ -340,10 +361,22 @@ class PoolScaler:
             if status == "Terminating":
                 continue
             if status in FAILED_STATUSES and sid not in self._deleted:
+                silent: bool | None = None  # None: its log was not read
                 detail = row_failure_detail(row)
-                if not detail and lookups < 2:
+                # Skaha's row gives at most an exit code; the worker's own
+                # ERROR line (Ray version mismatch, missing env) is in its log.
+                if lookups < 2 and (not detail or detail.startswith("exitCode=")):
                     lookups += 1
-                    detail = self._failure_from_logs(sid)
+                    logged = self._failure_from_logs(sid)
+                    silent = None if logged is None else False
+                    if logged:
+                        detail = f"{detail} | {logged}" if detail else logged
+                    elif logged == "" and parsed and not detail:
+                        silent = True
+                        detail = (
+                            "no log: the image may not have "
+                            f"{WORKER_ENTRYPOINT} (not a Ray worker image)"
+                        )
                 st = self.pool_state(pool)
                 st.failed_total += 1
                 if detail and re.search(r"OOM|out of memory|memory", detail, re.IGNORECASE):
@@ -351,6 +384,16 @@ class PoolScaler:
                 message = f"worker {sid} {status}" + (f": {detail}" if detail else "")
                 self.error(pool, message)
                 self.event(pool, "session_failed", message, session=sid)
+                why = not_a_worker_image(detail or "")
+                if silent is not None:
+                    st.silent_failures = st.silent_failures + 1 if silent else 0
+                if not why and st.silent_failures >= _SILENT_FAILURES_BLOCK:
+                    why = (
+                        f"{st.silent_failures} workers in a row failed without a log line, "
+                        f"so it most likely has no {WORKER_ENTRYPOINT}"
+                    )
+                if parsed and why:
+                    self._block(pool, why, session=sid, image=str(row.get("image") or ""))
                 if parsed and self._looks_like_crash_loop(sid, row):
                     st.failed_streak += 1
                     self._back_off(pool, st, self.clock(), st.failed_streak)
@@ -378,8 +421,53 @@ class PoolScaler:
                 continue
             since = self._up_since.setdefault(sid, now)
             st = self.state.pools.get(worker.pool)
-            if st is not None and st.failed_streak and now - since >= _HEALTHY_AFTER_S:
+            if st is not None and now - since >= _HEALTHY_AFTER_S:
                 st.failed_streak = 0
+                st.silent_failures = 0
+
+    def _block(self, pool_name: str, why: str, *, session: str = "", image: str = "") -> None:
+        """Stop launching *pool_name*: its image cannot be a Ray worker.
+
+        *image* is the failed session's image (Skaha lists it): a worker of
+        the pool's previous image does not block the image it has now.
+        """
+        st = self.pool_state(pool_name)
+        pool = self.config.pools.get(pool_name)
+        if pool is None:
+            return
+        current = expand_image(pool.image)
+        if image and image != current:
+            return
+        image = current
+        message = (
+            f"{image} cannot be a Ray worker: {why}. Launches of pool {pool_name} "
+            "are paused: pick a Ray-ready image (ray-worker, improc, specproc) for it, "
+            "or fix the image and start the cluster again."
+        )
+        if st.blocked == message and st.blocked_image == image:
+            return
+        st.blocked = message
+        st.blocked_image = image
+        st.blocked_config_at = self.config.updated_at
+        self.error(pool_name, message)
+        self.event(pool_name, "blocked", message, session=session)
+
+    def _still_blocked(self, pool_name: str, pool: NodePool, st: PoolState) -> bool:
+        """True while the block stands; a new image or a re-saved config lifts it."""
+        if not st.blocked:
+            return False
+        if (
+            st.blocked_image == expand_image(pool.image)
+            and st.blocked_config_at == self.config.updated_at
+        ):
+            return True
+        st.blocked = st.blocked_image = st.blocked_config_at = None
+        st.failed_streak = 0
+        st.silent_failures = 0
+        st.consecutive_failures = 0
+        st.backoff_until = 0.0
+        self.event(pool_name, "unblocked", "pool image or cluster config changed; launching again")
+        return False
 
     def _back_off(self, pool_name: str, st: PoolState, now: float, failures: int) -> int:
         """Hold launches for 20 s, 40 s, ... (max 10 min); escalate the shape."""
@@ -395,14 +483,22 @@ class PoolScaler:
         return delay
 
     def _failure_from_logs(self, sid: str) -> str | None:
+        """The lines of *sid*'s log that say why it failed; ``""`` for no log.
+
+        ``None`` when the log could not be fetched.
+        """
         try:
             logs = self.ops.session_logs(sid)
         except Exception:  # noqa: BLE001
             return None
         lines = [ln for ln in (logs or "").splitlines() if ln.strip()]
-        picked = [ln for ln in lines if re.search(r"ERROR|Error|OOM|Killed|denied", ln)]
+        picked = [
+            ln
+            for ln in lines
+            if re.search(r"ERROR|Error|OOM|Killed|denied|no such file|not found", ln, re.I)
+        ]
         tail = (picked or lines)[-3:]
-        return " | ".join(tail)[-500:] or None
+        return " | ".join(tail)[-500:]
 
     def _resolve_ips(self, live: dict[str, WorkerSession]) -> None:
         lookups = 0
@@ -509,6 +605,8 @@ class PoolScaler:
                 return []
             now = self.clock()
             st = self.pool_state(pool_name)
+            if self._still_blocked(pool_name, pool, st):
+                return []
             if now < st.backoff_until:
                 if self._backoff_logged.get(pool_name) != st.backoff_until:
                     self._backoff_logged[pool_name] = st.backoff_until
@@ -546,6 +644,9 @@ class PoolScaler:
                     cores=None if shape.flexible else shape.cores,
                     ram=None if shape.flexible else shape.ram_gb,
                     gpu=pool.gpus or None,
+                    # Explicit: science images (improc, specproc) have another
+                    # ENTRYPOINT, or none; Skaha's cmd replaces it.
+                    cmd=WORKER_ENTRYPOINT,
                     env=self.worker_env(pool, shape),
                     replicas=count,
                     # One immediate look-up: this runs inside Ray's update loop.
@@ -672,6 +773,7 @@ class PoolScaler:
             pending = [w for w in mine if w.status == "Pending"]
             pools[name] = {
                 "image": expand_image(pool.image),
+                "image_name": pool.image,
                 "shape": shapes[min(st.level, len(shapes) - 1)].describe(),
                 "shapes": [s.describe() for s in shapes],
                 "resource": pool_resource_name(name),
@@ -714,6 +816,33 @@ class PoolScaler:
             self._last_written = (now, body)
         except OSError as exc:
             logger.warning("cannot write %s: %s", self.status_path, exc)
+
+
+_VERSION_MISMATCH = re.compile(
+    r"Ray version mismatch: installed=(?P<have>\S*) expected=(?P<want>\S+)"
+)
+_NO_ENTRYPOINT = re.compile(
+    re.escape(WORKER_ENTRYPOINT) + r".*(no such file|not found|permission denied)"
+    r"|(no such file|not found|permission denied).*" + re.escape(WORKER_ENTRYPOINT),
+    re.IGNORECASE,
+)
+
+
+def not_a_worker_image(detail: str) -> str | None:
+    """Why a failed worker's *detail* shows its image cannot run Ray, or ``None``.
+
+    Only failures that the same image repeats every time count: a missing
+    worker script, or Ray missing or at another version than the cluster's.
+    """
+    match = _VERSION_MISMATCH.search(detail)
+    if match:
+        have, want = match.group("have"), match.group("want")
+        if not have:
+            return f"Ray is not installed in its ASTROAI_RAY_VENV (the cluster runs Ray {want})"
+        return f"it has Ray {have} and the cluster runs Ray {want}"
+    if _NO_ENTRYPOINT.search(detail):
+        return f"it has no {WORKER_ENTRYPOINT}"
+    return None
 
 
 def _num(value: float) -> str:

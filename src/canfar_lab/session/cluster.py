@@ -247,3 +247,136 @@ def jobs(address: str | None = None, *, limit: int = 10) -> dict[str, Any]:
             for j in rows[: max(limit, 0)]
         ],
     }
+
+
+# --------------------------------------------------------------------------
+# Worker images (Settings → Cluster)
+# --------------------------------------------------------------------------
+
+_LIVE_KEYS = ("running", "starting", "pending", "last_error", "last_error_at", "blocked")
+
+
+def _status_file(config: Any) -> dict[str, Any]:
+    import json
+
+    try:
+        data = json.loads(config.status_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def pools(autoscaler: dict[str, Any] | None = None, *, live: bool = False) -> dict[str, Any]:
+    """The cluster's pools and their worker images, for the Settings picker.
+
+    From ``cluster.json`` (the built-in ``cpu`` pool when there is none yet).
+    With *live*, each pool also carries the autoscaler's counts, last error
+    and ``blocked`` reason (from *autoscaler*, or the provider's status file).
+    """
+    from canfar_workload.cluster_config import expand_image, load_cluster_config
+    from canfar_workload.pools import DEFAULT_WORKER_IMAGE, WORKER_IMAGES, default_pools
+
+    error = None
+    try:
+        config = load_cluster_config()
+    except ValueError as exc:  # a cluster.json this version cannot use
+        config, error = None, _message(exc)
+    configured = config.pools if config is not None else default_pools()
+    auto_pools: dict[str, Any] = {}
+    if live:
+        auto = autoscaler or (_status_file(config) if config is not None else {})
+        auto_pools = dict((auto or {}).get("pools") or {})
+    rows = []
+    for name, pool in configured.items():
+        row: dict[str, Any] = {
+            "name": name,
+            "image": pool.image,
+            "image_ref": expand_image(pool.image),
+            "choice": pool.image if pool.image in WORKER_IMAGES else "custom",
+            "shape": pool.shapes()[0].describe(),
+            "min_workers": pool.min_workers,
+            "max_workers": pool.max_workers,
+        }
+        state = auto_pools.get(name) or {}
+        row.update({k: state.get(k) for k in _LIVE_KEYS if k in state})
+        rows.append(row)
+    return {
+        "configured": config is not None,
+        "cluster": config.name if config is not None else None,
+        "error": error,
+        "pools": rows,
+        "images": [{"value": k, "label": v} for k, v in WORKER_IMAGES.items()],
+        "default_image": DEFAULT_WORKER_IMAGE,
+    }
+
+
+def _older_manager_running() -> bool:
+    """A ray-manager is up but there is no cluster.json: an older CLI started it."""
+    try:
+        from canfar_workload.canfar_ops import CanfarOps
+
+        return CanfarOps().find_manager() is not None
+    except Exception:  # noqa: BLE001 — cannot tell (no login): do not block the choice
+        return False
+
+
+def set_worker_image(image: str, pool: str | None = None) -> dict[str, Any]:
+    """Make *image* the worker image of *pool* (all pools when ``None``).
+
+    Saved in the cluster's ``cluster.json``, so **Start** reuses it and a
+    running cluster launches new workers with it (running ones keep theirs).
+    *image* is ``ray-worker``, ``improc``, ``specproc`` or a full reference.
+    """
+    from canfar_workload.cli import _cluster_control_lock
+    from canfar_workload.cluster_config import (
+        ClusterConfig,
+        expand_image,
+        load_cluster_config,
+        save_cluster_config,
+    )
+    from canfar_workload.pools import check_worker_image, image_notes, normalize_worker_image
+
+    with image_notes() as notes:
+        image = normalize_worker_image(str(image or "").strip())
+    problem = check_worker_image(image)
+    if problem:
+        raise LabError(problem[0].upper() + problem[1:] + ".")
+    try:
+        with _cluster_control_lock():
+            try:
+                config = load_cluster_config()
+            except ValueError as exc:
+                raise LabError(
+                    f"Your cluster config cannot be read: {_message(exc)}",
+                    hint="Fix or remove ~/.canfar/lab/ray/clusters/<name>/cluster.json.",
+                ) from exc
+            created = config is None
+            if config is None:
+                if _older_manager_running():
+                    raise LabError(
+                        "A cluster started by an older canfar-lab is running and has no "
+                        "pools to change.",
+                        hint="Stop it here, then choose the image and start the cluster.",
+                    )
+                config = ClusterConfig()
+            if pool is not None and pool not in config.pools:
+                raise LabError(
+                    f"The cluster has no pool {pool!r} (pools: {', '.join(config.pools)})."
+                )
+            targets = [pool] if pool is not None else list(config.pools)
+            changed = [name for name in targets if config.pools[name].image != image]
+            for name in targets:
+                config.pools[name].image = image
+            config.validate()
+            if changed or created:
+                save_cluster_config(config)
+    except RuntimeError as exc:  # the control lock is busy
+        raise LabError(_message(exc)) from exc
+    return {
+        "ok": True,
+        "image": image,
+        "image_ref": expand_image(image),
+        "pools": targets,
+        "changed": changed,
+        "notes": notes,
+    }

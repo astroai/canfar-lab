@@ -216,6 +216,8 @@ def test_launch_flexible_pool_env_contract(autoscaler, home: Path) -> None:
     call = ops.created[0]
     assert call["replicas"] == 2 and call["cores"] is None and call["ram"] is None
     assert call["image"] == "images.canfar.net/astroai/ray-worker:26.12"
+    # Ray starts explicitly, whatever the image's ENTRYPOINT (improc, specproc).
+    assert call["cmd"] == "/opt/astroai/bin/start-ray-worker.sh" and call.get("args") is None
     env = call["env"]
     assert env["RAY_AUTH_MODE"] == "token"
     assert env["RAY_AUTH_TOKEN_PATH"] == str(home / ".ray" / "auth_token")
@@ -342,6 +344,7 @@ def test_crash_looping_workers_back_off_exponentially(autoscaler, home: Path) ->
         scaler.refresh()
         [sid] = scaler.launch("cpu-io", 1)
         ops.sessions[sid]["status"] = "Failed"
+        ops.logs[sid] = "ERROR: cannot reach Ray head at 10.0.0.1:6379\n"
         scaler.refresh()
         holds.append(st.backoff_until - clock.t)
         assert scaler.launch("cpu-io", 1) == []  # held
@@ -357,6 +360,152 @@ def test_crash_looping_workers_back_off_exponentially(autoscaler, home: Path) ->
     clock.t += 121
     scaler.refresh()
     assert st.failed_streak == 0
+
+
+def _fail(ops: FakeOps, sid: str, log: str, image: str | None = None) -> None:
+    ops.sessions[sid]["status"] = "Failed"
+    ops.logs[sid] = log
+    if image:
+        ops.sessions[sid]["image"] = image
+
+
+def test_science_image_pool_launches_it_with_the_worker_script(autoscaler, home: Path) -> None:
+    ops, clock = FakeOps(), Clock()
+    config = _config(sp=NodePool("sp", image="specproc", max_workers=2))
+    scaler = _scaler(autoscaler, config, ops, clock)
+    scaler.refresh()
+    scaler.launch("sp", 1)
+    call = ops.created[0]
+    assert call["image"] == "images.canfar.net/astroai/specproc:26.12"
+    assert call["cmd"] == "/opt/astroai/bin/start-ray-worker.sh"
+    assert scaler.status_payload()["pools"]["sp"]["image_name"] == "specproc"
+
+
+@pytest.mark.parametrize(
+    ("log", "why"),
+    [
+        (
+            "ERROR: Ray version mismatch: installed=2.54.0 expected=2.60.1\n",
+            "it has Ray 2.54.0 and the cluster runs Ray 2.60.1",
+        ),
+        (
+            "ERROR: Ray version mismatch: installed= expected=2.60.1\n",
+            "Ray is not installed in its ASTROAI_RAY_VENV",
+        ),
+        (
+            'exec: "/opt/astroai/bin/start-ray-worker.sh": stat: no such file or directory\n',
+            "it has no /opt/astroai/bin/start-ray-worker.sh",
+        ),
+    ],
+)
+def test_a_worker_that_cannot_run_ray_blocks_its_pool(
+    autoscaler, home: Path, log: str, why: str
+) -> None:
+    """The first worker to show its image is not Ray-ready stops the pool's retries."""
+    ops, clock = FakeOps(), Clock()
+    config = _config()
+    scaler = _scaler(autoscaler, config, ops, clock)
+    scaler.refresh()
+    [sid] = scaler.launch("cpu-io", 1)
+    _fail(ops, sid, log)
+    scaler.refresh()
+    st = scaler.pool_state("cpu-io")
+    assert st.blocked and why in st.blocked
+    assert "images.canfar.net/astroai/ray-worker:26.12 cannot be a Ray worker" in st.blocked
+    clock.t = st.backoff_until + 3600  # backoff long over: still no launch
+    scaler.refresh()
+    assert scaler.launch("cpu-io", 1) == []
+    assert len(ops.created) == 1
+    status = json.loads(config.status_path.read_text())
+    assert status["pools"]["cpu-io"]["blocked"] == st.blocked
+    assert [e["kind"] for e in status["events"]].count("blocked") == 1
+
+
+def test_a_new_image_or_a_new_start_lifts_the_block(
+    autoscaler, home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ops, clock = FakeOps(), Clock()
+    config = _config()
+    scaler = _scaler(autoscaler, config, ops, clock)
+    scaler.refresh()
+    [sid] = scaler.launch("cpu-io", 1)
+    _fail(ops, sid, "ERROR: Ray version mismatch: installed=2.0.0 expected=2.60.1\n")
+    scaler.refresh()
+    assert scaler.pool_state("cpu-io").blocked
+    config.pools["cpu-io"].image = "improc"
+    save_cluster_config(config)
+    scaler.refresh()
+    assert len(scaler.launch("cpu-io", 1)) == 1
+    st = scaler.pool_state("cpu-io")
+    assert st.blocked is None and st.failed_streak == 0
+    assert ops.created[-1]["image"] == "images.canfar.net/astroai/improc:26.12"
+    # Same image, re-saved config (cluster start again after fixing the tag).
+    [sid] = [s for s, row in ops.sessions.items() if row["status"] == "Pending"]
+    _fail(ops, sid, "ERROR: Ray version mismatch: installed=2.0.0 expected=2.60.1\n")
+    scaler.refresh()
+    assert st.blocked
+    # updated_at has one-second resolution: a later save, without waiting.
+    import canfar_workload.cluster_config as cc
+
+    monkeypatch.setattr(cc, "_now", lambda: "2099-01-01T00:00:00+00:00")
+    save_cluster_config(config)
+    scaler.refresh()
+    assert len(scaler.launch("cpu-io", 1)) == 1
+
+
+def test_a_worker_of_the_previous_image_does_not_block_the_new_one(autoscaler, home: Path) -> None:
+    ops, clock = FakeOps(), Clock()
+    config = _config()
+    scaler = _scaler(autoscaler, config, ops, clock)
+    scaler.refresh()
+    [sid] = scaler.launch("cpu-io", 1)
+    config.pools["cpu-io"].image = "improc"
+    save_cluster_config(config)
+    _fail(
+        ops,
+        sid,
+        "ERROR: Ray version mismatch: installed=2.0.0 expected=2.60.1\n",
+        image="images.canfar.net/astroai/ray-worker:26.12",
+    )
+    scaler.refresh()
+    assert scaler.pool_state("cpu-io").blocked is None
+
+
+def test_workers_failing_without_any_log_block_after_two(autoscaler, home: Path) -> None:
+    """No log at all: the container never ran (no worker script in the image)."""
+    ops, clock = FakeOps(), Clock()
+    scaler = _scaler(autoscaler, _config(), ops, clock)
+    st = scaler.pool_state("cpu-io")
+    scaler.refresh()
+    [first] = scaler.launch("cpu-io", 1)
+    _fail(ops, first, "")
+    scaler.refresh()
+    assert st.blocked is None and st.silent_failures == 1
+    assert "may not have /opt/astroai/bin/start-ray-worker.sh" in (st.last_error or "")
+    clock.t = st.backoff_until + 1
+    scaler.refresh()
+    [second] = scaler.launch("cpu-io", 1)
+    _fail(ops, second, "")
+    scaler.refresh()
+    assert st.blocked and "without a log line" in st.blocked
+
+
+def test_a_log_that_cannot_be_fetched_is_not_a_silent_failure(autoscaler, home: Path) -> None:
+    ops, clock = FakeOps(), Clock()
+    scaler = _scaler(autoscaler, _config(), ops, clock)
+
+    def _down(sid: str) -> str:
+        raise RuntimeError("skaha logs 503")
+
+    ops.session_logs = _down  # type: ignore[method-assign]
+    st = scaler.pool_state("cpu-io")
+    for _ in range(3):
+        scaler.refresh()
+        [sid] = scaler.launch("cpu-io", 1)
+        _fail(ops, sid, "")
+        scaler.refresh()
+        clock.t = st.backoff_until + 1
+    assert st.blocked is None and st.silent_failures == 0
 
 
 def test_unknown_pool_workers_are_drained(autoscaler, home: Path) -> None:

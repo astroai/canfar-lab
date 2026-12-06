@@ -103,7 +103,7 @@ One Ray cluster per user. Workloads share it through typed node pools.
 
 | Option | Meaning |
 |--------|---------|
-| `--pool SPEC` (repeat) | `cpu-io`, `mem-xl`, `gpu`, `cpu` (built-ins), a built-in with overrides (`cpu-io:max=16,image=ray-worker-improc`), or a new pool (`mine:cores=4,ram=16,max=8,fixed`). Keys: `cores ram gpus min max max_pending pending image fixed flexible res.NAME=N label.K=V`. Replaces the cluster's pools |
+| `--pool SPEC` (repeat) | `cpu-io`, `mem-xl`, `gpu`, `cpu` (built-ins), a built-in with overrides (`cpu-io:max=16,image=specproc`), or a new pool (`mine:cores=4,ram=16,max=8,fixed`). Keys: `cores ram gpus min max max_pending pending image fixed flexible res.NAME=N label.K=V`. `image`: `ray-worker` (default), `improc`, `specproc` (resolved to `images.canfar.net/astroai/<name>:<cluster tag>`) or a full `registry/project/name:tag` with the cluster's Ray; `ray-worker-improc` is retired and read as `improc`. Replaces the cluster's pools |
 | `--pools-file FILE` | YAML/JSON `pools:` mapping (`from: <built-in>` to start from one) |
 | `--name` | Cluster name (default `default`) |
 | `--mode` | `headless` (default): the manager is a headless session, no interactive slot; clients use the head pod IP from `head.json`. `contributed`: a Skaha URL and web UI, uses a slot |
@@ -115,7 +115,8 @@ One Ray cluster per user. Workloads share it through typed node pools.
 
 ```bash
 canfar lab cluster start
-canfar lab cluster start --pool cpu-io:image=ray-worker-improc --pool mem-xl
+canfar lab cluster start --pool cpu-io --pool mem-xl     # cpu-io runs improc
+canfar lab cluster start --pool cpu:image=specproc,max=4
 canfar lab cluster pools
 canfar lab cluster status
 canfar lab cluster stop -y
@@ -383,7 +384,10 @@ each reads, CANFAR MCP + skills) and the provider API keys (by presence only;
 one list, so an agent's keys and the key list always agree). **Code** has
 where code lives, save/restore of the code folder and the Chat history
 to `/arc`, privacy of agent logins and the cache location; **Cluster** the Ray
-cluster. The header shows what the session wrote to `$SCRATCH`; on CANFAR the
+cluster: start/stop, recent jobs, and each pool's worker image (Ray worker,
+improc, specproc or a custom reference), saved with the pools in
+`cluster.json` so Start reuses it, with the reason when a pool stopped
+launching because its image cannot run Ray. The header shows what the session wrote to `$SCRATCH`; on CANFAR the
 free space there is shown only when `CANFAR_LAB_SCRATCH_LIMIT` gives the
 session's ephemeral-storage limit (statvfs reports the node's shared disk).
 The page opens on a short checklist that tells a new user what to install and a

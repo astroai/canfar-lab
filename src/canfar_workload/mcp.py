@@ -347,9 +347,13 @@ TOOLS: list[dict[str, Any]] = [
                     "type": "array",
                     "items": {"type": "string"},
                     "description": (
-                        "Worker pools, e.g. ['cpu-io:image=ray-worker-improc,max=16', "
-                        "'mem-xl']. Built-ins: cpu, cpu-io, mem-xl, gpu. Replaces the "
-                        "cluster's pools; cores/ram/gpus/min/max then do not apply."
+                        "Worker pools, e.g. ['cpu-io:max=16', 'cpu:image=specproc', "
+                        "'mem-xl']. Built-ins: cpu, cpu-io (improc image), mem-xl, gpu. "
+                        "image=: ray-worker (default), improc, specproc, or a full "
+                        "registry/project/name:tag of an image with the cluster's Ray "
+                        "and /opt/astroai/bin/start-ray-worker.sh (ray-worker-improc is "
+                        "retired and means improc). Replaces the cluster's pools; "
+                        "cores/ram/gpus/min/max then do not apply."
                     ),
                 },
                 "pools_file": {
@@ -393,8 +397,9 @@ TOOLS: list[dict[str, Any]] = [
         "name": "cluster_status",
         "description": (
             "See if the Ray cluster is up, per-pool worker counts (running, "
-            "pending and their ages, launches, failures, OOM kills), the last "
-            "launch errors with Skaha's text, and the Dashboard path."
+            "pending and their ages, launches, failures, OOM kills), each pool's "
+            "worker image, the last launch errors with Skaha's text, a pool's "
+            "`blocked` reason when its image cannot run Ray, and the Dashboard path."
         ),
         "inputSchema": {
             "type": "object",

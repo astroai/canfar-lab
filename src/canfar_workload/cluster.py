@@ -12,6 +12,7 @@ from dataclasses import dataclass
 from typing import Any, Literal
 
 from canfar_workload.canfar_ops import CanfarOps
+from canfar_workload.pools import WORKER_ENTRYPOINT
 from canfar_workload.ray_cluster import count_live_nodes, ray_address, wait_for_node_count
 from canfar_workload.reconcile import reconcile_cluster
 from canfar_workload.settings import ManagerSettings, manager_pod_ip
@@ -203,6 +204,7 @@ def _create_cluster_body(
 
     launches = canfar.create_headless(
         name=batch_name,
+        cmd=WORKER_ENTRYPOINT,
         image=settings.worker_image,
         cores=req.cores,
         ram=req.ram_gb,
@@ -395,6 +397,7 @@ def retry_worker(
     nodes_before = count_live_nodes()
     launch = canfar.create_headless(
         name=name,
+        cmd=WORKER_ENTRYPOINT,
         image=settings.worker_image,
         cores=worker.cores,
         ram=worker.ram_gb,

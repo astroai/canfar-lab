@@ -144,6 +144,10 @@
   .stats { display: flex; gap: 18px; flex-wrap: wrap; margin: 4px 0 12px; }
   .stat .v { font-size: 18px; font-weight: 600; }
   .stat .k { color: var(--muted); font-size: 12px; }
+  #cluster-workers { margin-top: 12px; }
+  .worker-form + .worker-form { margin-top: 12px; padding-top: 12px; border-top: 1px solid var(--line); }
+  .worker-form input[type=text] { width: min(26rem, 100%); }
+  .worker-form input[type=text][hidden] { display: none; }
 
   /* activity bar */
   #activity { position: fixed; left: 0; right: 0; bottom: 0; background: var(--panel); border-top: 1px solid var(--line);
@@ -253,6 +257,7 @@
 
   <section id="panel-cluster" data-panel="cluster" role="tabpanel" aria-labelledby="tab-cluster" hidden>
     <div id="cluster" class="muted">Checking…</div>
+    <div id="cluster-workers" class="card" data-editable hidden></div>
   </section>
 </main>
 
@@ -844,8 +849,10 @@ async function refreshCluster() {
            <div class="row"><button class="primary" data-op="cluster_start"${dis}>Start a cluster</button></div>`;
       el.innerHTML = `<div class="card"><h2>Ray cluster</h2>${why}
         ${c.detail && c.state !== "none" ? `<details class="small muted" style="margin-top:10px"><summary>Details</summary>${esc(c.detail)}</details>` : ""}</div>`;
+      renderWorkers(c.worker_pools, busy, false);
       return;
     }
+    const blocked = ((c.worker_pools && c.worker_pools.pools) || []).filter((p) => p.blocked);
     const jobs = c.jobs.length ? c.jobs.map((j) => `<div class="item small"><div class="item-head"><code>${esc(j.id)}</code>
         <span class="pill ${j.status === "SUCCEEDED" || j.status === "succeeded" ? "ok" : /fail/i.test(j.status) ? "bad" : "run"}">${esc(String(j.status).toLowerCase())}</span>
         <span class="grow muted">${esc(j.entrypoint)}</span>
@@ -859,9 +866,77 @@ async function refreshCluster() {
         <div class="stat"><div class="v">${esc(c.workers_joined ?? 0)}</div><div class="k">workers</div></div>
         <div class="stat"><div class="v">${esc(c.nodes_alive ?? "–")}</div><div class="k">Ray nodes</div></div>
       </div>
+      ${blocked.map((p) => `<div class="callout warn"><span class="grow">Pool <code>${esc(p.name)}</code> is not starting workers: ${esc(p.blocked)}</span></div>`).join("")}
       <h3>Recent jobs</h3><div class="list">${jobs}</div></div>`;
+    renderWorkers(c.worker_pools, busy, true);
   } catch (e) { el.innerHTML = `<div class="card"><h2>Ray cluster</h2><p>Could not check the cluster: ${esc(e.message)}</p></div>`; }
 }
+
+// ---- worker images (saved with the cluster's pools in cluster.json) ---------
+
+function renderWorkers(wp, busy, running) {
+  const box = $("#cluster-workers");
+  if (!wp || !(wp.pools || []).length) {
+    box.hidden = !(wp && wp.error);
+    if (!box.hidden) box.innerHTML = `<h2>Workers</h2><p>${esc(wp.error)}</p>`;
+    return;
+  }
+  box.hidden = false;
+  if (editing(box)) return;  // keep the user's unsaved choice
+  const dis = busy ? " disabled" : "";
+  const images = wp.images || [];
+  const forms = wp.pools.map((p) => {
+    const id = "wimg-" + p.name, custom = p.choice === "custom";
+    const opts = images.map((i) => `<option value="${esc(i.value)}"${p.choice === i.value ? " selected" : ""}>${esc(i.label)}${i.value === wp.default_image ? " (default)" : ""}</option>`).join("")
+      + `<option value="custom"${custom ? " selected" : ""}>Custom image…</option>`;
+    const counts = running && (p.running != null || p.pending != null)
+      ? ` · ${esc(p.running ?? 0)} running, ${esc((p.starting ?? 0) + (p.pending ?? 0))} starting` : "";
+    return `<form class="worker-form" data-pool="${esc(p.name)}">
+      <div class="row"><label for="${esc(id)}">Pool <code>${esc(p.name)}</code> runs</label>
+        <select id="${esc(id)}" name="choice">${opts}</select>
+        <input type="text" name="custom" value="${custom ? esc(p.image) : ""}" placeholder="images.canfar.net/PROJECT/NAME:TAG"
+          aria-label="Custom worker image for pool ${esc(p.name)}" spellcheck="false" autocomplete="off"${custom ? "" : " hidden"}>
+        <span class="grow"></span><button type="submit"${dis}>Apply</button></div>
+      <div class="muted small">Now <code>${esc(p.image_ref)}</code> · ${esc(p.shape)}, up to ${esc(plural(p.max_workers, "worker"))}${counts}</div>
+      ${p.blocked ? `<div class="callout warn"><span class="grow">${esc(p.blocked)}</span></div>`
+        : running && p.last_error ? `<details class="small muted"><summary>Last worker error${p.last_error_at ? " " + esc(ago(p.last_error_at)) : ""}</summary>${esc(p.last_error)}</details>` : ""}
+    </form>`;
+  }).join("");
+  box.innerHTML = `<h2>Workers</h2>
+    <p class="intro" style="margin:0 0 10px">The image your cluster's workers run. It is saved with the cluster, so
+      Start uses it; on a running cluster, new workers start with it and running ones keep theirs until they go idle.</p>
+    ${wp.error ? `<div class="callout warn"><span class="grow">${esc(wp.error)}</span></div>` : ""}
+    ${forms}
+    <p class="muted small" style="margin:10px 0 0">improc and specproc are the science images with Ray added. A custom image
+      needs the cluster's Ray version and <code>/opt/astroai/bin/start-ray-worker.sh</code>; if a worker shows its image
+      cannot run Ray, the pool stops starting workers and says why here.</p>`;
+}
+
+document.addEventListener("change", (ev) => {
+  const sel = ev.target.closest(".worker-form select[name=choice]");
+  if (!sel) return;
+  const input = $("input[name=custom]", sel.form);
+  input.hidden = sel.value !== "custom";
+  if (!input.hidden) input.focus();
+});
+document.addEventListener("submit", async (ev) => {
+  const form = ev.target.closest(".worker-form");
+  if (!form) return;
+  ev.preventDefault();
+  const choice = form.elements.choice.value;
+  const image = choice === "custom" ? form.elements.custom.value.trim() : choice;
+  if (!image) { toast("Type the image reference, for example images.canfar.net/PROJECT/NAME:TAG."); form.elements.custom.focus(); return; }
+  await pending($("button[type=submit]", form), async () => {
+    try {
+      const r = await api("POST", "cluster/image", { image, pool: form.dataset.pool });
+      delete $("#cluster-workers").dataset.dirty;
+      document.activeElement && document.activeElement.blur();
+      toast(r.changed.length ? `Pool ${form.dataset.pool} now runs ${r.image_ref}.` : `Pool ${form.dataset.pool} already runs ${r.image_ref}.`,
+        (r.notes || []).join(" ") || undefined);
+    } catch (e) { toast(e.message, e.hint); }
+  });
+  refreshCluster();
+});
 
 // ---- activity bar + log -----------------------------------------------------
 
