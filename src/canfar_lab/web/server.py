@@ -87,20 +87,26 @@ def _same(given: str, token: str) -> bool:
 
 
 def session_info() -> dict[str, Any]:
-    """Session id, $SCRATCH and its free space, for the page header."""
-    import shutil
+    """Session id and $SCRATCH space, for the page header.
 
+    ``scratch_free`` is only set when it is this session's: on CANFAR,
+    statvfs on ``/scratch`` is the node's disk (see
+    :mod:`canfar_lab.core.scratch_space`), so the header shows what the
+    session used instead, against ``scratch_limit`` when known.
+    """
+    from canfar_lab.core.scratch_space import scratch_space
     from canfar_lab.session import snapshots
 
     scratch = snapshots.scratch_dir()
-    free = None
-    if scratch is not None:
-        with contextlib.suppress(OSError):
-            free = shutil.disk_usage(scratch).free
+    space = scratch_space(scratch) or {}
     return {
         "id": (os.environ.get("skaha_sessionid") or "").strip() or None,  # noqa: SIM112
         "scratch": str(scratch) if scratch else None,
-        "scratch_free": free,
+        "scratch_free": space.get("free"),
+        "scratch_used": space.get("used"),
+        "scratch_limit": space.get("limit"),
+        "scratch_shared": bool(space.get("shared")),
+        "scratch_fs_free": space.get("fs_free"),
         "home": str(Path.home()),
     }
 

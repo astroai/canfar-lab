@@ -1,7 +1,10 @@
-"""The six Settings agents: status, install/update/remove, setup, keys, restore.
+"""The Settings agents: status, install/update/remove, setup, keys, restore.
 
 The list lives in ``data/agent/lab-agents.yaml``; install, config and verify
-details come from the agent registry (``data/agent/agents/*.yaml``).
+details come from the agent registry (``data/agent/agents/*.yaml``). Which
+provider keys an agent reads comes from one mapping,
+:func:`canfar_lab.agent.keys.agent_key_map`, and the provider rows from
+:func:`providers`: the AI Agents tab renders both from the same state.
 Binaries land on ``$SCRATCH`` and die with the session; the list of agents the
 user installed is remembered on ``$HOME`` so :func:`restore` can reinstall
 them at the next session start. Key values never leave
@@ -135,7 +138,7 @@ def scratch_root() -> Path | None:
 
 def lab_agents(root: Path | None = None) -> list[LabAgent]:
     """Load and check the Lab agent list against the registry and key catalog."""
-    from canfar_lab.agent.keys import catalog
+    from canfar_lab.agent.keys import agent_key_map, catalog
     from canfar_lab.agent.registry_store import registry_ids
 
     path = (root or bundle_root()) / SPEC_FILE
@@ -148,6 +151,7 @@ def lab_agents(root: Path | None = None) -> list[LabAgent]:
         raise LabError(f"Lab agent list {path} has no agents")
     known_ids = registry_ids(root)
     known_keys = {row["key"] for row in catalog()}
+    key_map = agent_key_map(root)
     agents: list[LabAgent] = []
     for entry in entries:
         if not isinstance(entry, dict) or not entry.get("id"):
@@ -155,10 +159,12 @@ def lab_agents(root: Path | None = None) -> list[LabAgent]:
         agent_id = str(entry["id"])
         if agent_id not in known_ids:
             raise LabError(f"Lab agent {agent_id!r} is not in the agent registry")
-        keys = tuple(str(k) for k in entry.get("keys") or ())
-        unknown = [k for k in keys if k not in known_keys]
+        listed = [str(k) for k in entry.get("keys") or ()]
+        unknown = [k for k in listed if k not in known_keys]
         if unknown:
             raise LabError(f"Lab agent {agent_id!r} lists unknown key(s): {', '.join(unknown)}")
+        # The listed keys, then any the registry wires into its config.
+        keys = tuple(k for k in key_map.get(agent_id, ("", listed))[1] if k in known_keys)
         agents.append(
             LabAgent(
                 id=agent_id,
@@ -175,6 +181,9 @@ def lab_agents(root: Path | None = None) -> list[LabAgent]:
 
 
 def get_lab_agent(agent_id: str) -> LabAgent:
+    from canfar_lab.agent.registry_store import resolve_agent_id
+
+    agent_id = resolve_agent_id(agent_id)  # grok-build -> cursor
     for agent in lab_agents():
         if agent.id == agent_id:
             return agent
@@ -189,13 +198,29 @@ def _home(home: Path | None) -> Path:
 
 
 def _key_rows(home: Path) -> dict[str, dict[str, Any]]:
+    """Catalog rows by key, with every label that key goes by.
+
+    The catalog repeats a key once per router that reads it (OpenCode Go and
+    OpenCode Zen share ``OPENCODE_API_KEY``): one row, both names.
+    """
     from canfar_lab.agent.keys import status
 
     rows: dict[str, dict[str, Any]] = {}
     for row in status(home):
-        # The catalog repeats a key once per router that reads it; keep the first.
-        rows.setdefault(row["key"], row)
+        first = rows.setdefault(row["key"], {**row, "labels": []})
+        if row["label"] not in first["labels"]:
+            first["labels"].append(row["label"])
     return rows
+
+
+def _provider_label(labels: list[str]) -> str:
+    """``OpenCode Go`` + ``OpenCode Zen`` -> ``OpenCode Go / Zen``."""
+    if len(labels) < 2:
+        return labels[0] if labels else ""
+    head = labels[0].split(" ")[0]
+    if all(lab.startswith(head + " ") for lab in labels):
+        return labels[0] + "".join(f" / {lab[len(head) + 1 :]}" for lab in labels[1:])
+    return " / ".join(labels)
 
 
 def studio_keys() -> list[str]:
@@ -206,25 +231,37 @@ def studio_keys() -> list[str]:
     return sorted(names, key=lambda k: k != "DEEPSEEK_API_KEY")
 
 
-def lab_keys(home: Path | None = None) -> list[dict[str, Any]]:
-    """Keys Chat or a Lab agent reads: name, label, signup URL, presence, sources."""
+def providers(home: Path | None = None) -> list[dict[str, Any]]:
+    """The provider API keys Settings manages: one row per key.
+
+    Chat's keys (``support.yaml`` routes dsh serves) first, then the keys the
+    Settings agents read (:func:`lab_agents`). Label and sign-up link come from
+    the key catalog; ``used_by`` from the same agent list the page shows.
+    Presence only, never a value.
+    """
     rows = _key_rows(_home(home))
     studio = studio_keys()
-    names = dict.fromkeys([*studio, *(k for agent in lab_agents() for k in agent.keys)])
+    agents = lab_agents()
+    names = dict.fromkeys([*studio, *(k for agent in agents for k in agent.keys)])
     return [
         {
             "key": name,
-            "label": rows[name]["label"],
+            "label": _provider_label(rows[name]["labels"]),
             "signup_url": rows[name].get("signup_url") or "",
             "present": bool(rows[name]["present"]),
             "sources": list(rows[name].get("sources") or []),
             "studio": name in studio,
             "used_by": (["Chat"] if name in studio else [])
-            + [a.label for a in lab_agents() if name in a.keys],
+            + [a.label for a in agents if name in a.keys],
+            "agents": [a.id for a in agents if name in a.keys],
         }
         for name in names
         if name in rows
     ]
+
+
+#: Older name of :func:`providers`.
+lab_keys = providers
 
 
 def status(home: Path | None = None, *, probe_version: bool = False) -> dict[str, Any]:
@@ -234,15 +271,22 @@ def status(home: Path | None = None, *, probe_version: bool = False) -> dict[str
     from canfar_lab.agent.setup_state import remembered_agents
 
     home = _home(home)
-    keys = _key_rows(home)
+    provider_rows = providers(home)
+    by_key = {row["key"]: row for row in provider_rows}
     remembered = set(remembered_agents(home))
     rows: list[dict[str, Any]] = []
     for agent in lab_agents():
         reg = get_registry_agent(agent.id)
         assert reg is not None  # lab_agents() checked the registry
         probe = registry_agent_status(reg, home, probe_ver=probe_version)
+        # The same rows as the provider list: one label, one presence.
         agent_keys = [
-            {"key": k, "present": bool(keys.get(k, {}).get("present"))} for k in agent.keys
+            {
+                "key": k,
+                "label": by_key[k]["label"] if k in by_key else k,
+                "present": bool(by_key.get(k, {}).get("present")),
+            }
+            for k in agent.keys
         ]
         login_ok = signed_in(agent, home)
         has_key = any(k["present"] for k in agent_keys)
@@ -275,7 +319,7 @@ def status(home: Path | None = None, *, probe_version: bool = False) -> dict[str
                 "ready": installed and (has_key or login_ok is True or login_ok is None),
             }
         )
-    return {"ok": True, "agents": rows, "keys": lab_keys(home)}
+    return {"ok": True, "agents": rows, "keys": provider_rows}
 
 
 def install(agent_id: str, *, setup: bool = True, dry_run: bool = False) -> dict[str, Any]:
@@ -286,7 +330,7 @@ def install(agent_id: str, *, setup: bool = True, dry_run: bool = False) -> dict
     )
     from canfar_lab.agent.setup_state import remember_agent
 
-    get_lab_agent(agent_id)
+    agent_id = get_lab_agent(agent_id).id  # an alias (grok-build) is stored by id
     install_registry_agent(agent_id, dry_run=dry_run)
     actions = [f"install:{agent_id}"]
     errors: list[str] = []
@@ -313,7 +357,7 @@ def update(agent_id: str, *, dry_run: bool = False) -> dict[str, Any]:
     from canfar_lab.agent.registry_lifecycle import update_registry_agent
     from canfar_lab.agent.setup_state import remember_agent
 
-    get_lab_agent(agent_id)
+    agent_id = get_lab_agent(agent_id).id  # an alias (grok-build) is stored by id
     result = update_registry_agent(agent_id, dry_run=dry_run)
     actions = [str(a) for a in result.get("actions") or []]
     if not dry_run and result.get("ok"):
@@ -332,7 +376,7 @@ def remove(agent_id: str, *, purge: bool = False, dry_run: bool = False) -> dict
     from canfar_lab.agent.registry_lifecycle import remove_registry_agent
     from canfar_lab.agent.setup_state import remember_agent
 
-    get_lab_agent(agent_id)
+    agent_id = get_lab_agent(agent_id).id  # an alias (grok-build) is stored by id
     results = remove_registry_agent(agent_id, purge=purge, dry_run=dry_run)
     if not dry_run:
         remember_agent(None, agent_id, installed=False)
@@ -344,7 +388,7 @@ def setup(agent_id: str, *, force: bool = False, dry_run: bool = False) -> dict[
     """Write CANFAR MCP, skills and config into one Lab agent (no install)."""
     from canfar_lab.agent.registry_lifecycle import setup_registry_agent
 
-    get_lab_agent(agent_id)
+    agent_id = get_lab_agent(agent_id).id  # an alias (grok-build) is stored by id
     result = setup_registry_agent(agent_id, force=force, dry_run=dry_run)
     errors = [str(e) for e in result.get("errors") or []]
     return {

@@ -37,6 +37,9 @@ class LabSettings(BaseSettings):
     work_dir: Path | None = None
     scratch_dir: Path | None = None
     save_dir: Path | None = Field(default=None)
+    # Session snapshots (`canfar lab save`, Settings): CANFAR_LAB_SNAPSHOTS_DIR
+    # or config.yaml snapshots_dir; see resolve_snapshots_dir for the order.
+    snapshots_dir: Path | None = None
     default_pm: Literal["pixi", "uv"] = "pixi"
     clone_from_env: str | None = None
 
@@ -115,6 +118,30 @@ class LabSettings(BaseSettings):
             return default
         return None
 
+    def resolve_snapshots_dir(self) -> Path:
+        """Where session snapshots live; see :meth:`snapshots_dir_origin`."""
+        return self.snapshots_dir_origin()[0]
+
+    def snapshots_dir_origin(self) -> tuple[Path, str]:
+        """The snapshot folder and what chose it.
+
+        Mirrors the source dir: ``CANFAR_LAB_SNAPSHOTS_DIR`` (or the older
+        ``CANFAR_LAB_SNAPSHOT_DIR``) wins, then the folder picked in Settings
+        (``workspace.json``, the supported control), then a ``config.yaml``
+        ``snapshots_dir``, then ``~/.canfar/lab/snapshots``. The second item is
+        the env var name, ``settings``, ``config`` or ``default``.
+        """
+        for name in SNAPSHOTS_DIR_ENV:
+            env = _env_path(name)
+            if env is not None:
+                return env.expanduser(), name
+        chosen = _saved_snapshot_dir()
+        if chosen is not None:
+            return chosen, "settings"
+        if self.snapshots_dir is not None:
+            return self.snapshots_dir.expanduser(), "config"
+        return config_dir() / "snapshots", "default"
+
     def resolve_save_dir(self) -> Path:
         if self.save_dir is not None:
             return self.save_dir
@@ -124,8 +151,23 @@ class LabSettings(BaseSettings):
         return saves_dir()
 
 
+#: Variables that set the snapshot folder, first wins. The singular one is
+#: what 0.10 and earlier documented; it stays an alias.
+SNAPSHOTS_DIR_ENV = ("CANFAR_LAB_SNAPSHOTS_DIR", "CANFAR_LAB_SNAPSHOT_DIR")
+
+
 def config_file_path() -> Path:
     return config_dir() / "config.yaml"
+
+
+def _saved_snapshot_dir() -> Path | None:
+    from canfar_lab.session.workspace import load
+
+    try:
+        chosen = load().snapshot_dir
+    except Exception:  # noqa: BLE001 — a bad settings file must not break path resolution
+        return None
+    return Path(chosen) if chosen else None
 
 
 def _saved_code_dir(scratch: Path | None) -> Path | None:
@@ -170,6 +212,8 @@ class _YamlSource(PydanticBaseSettingsSource):
         if "srcdir" in data:  # documented synonym of work_dir
             srcdir = data.pop("srcdir")
             data.setdefault("work_dir", srcdir)
+        if "snapshot_dir" in data:  # the Settings file's spelling
+            data.setdefault("snapshots_dir", data.pop("snapshot_dir"))
         return data
 
 

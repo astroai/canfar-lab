@@ -456,7 +456,7 @@ def doctor(
             else (
                 "API keys present but no provider ref in settings.yaml"
                 if available_keys
-                else "no API key yet: add one in Studio ⚙ Settings → Keys"
+                else "no API key yet: add one in Studio ⚙ Settings → AI Agents"
             ),
             hint="`canfar lab studio --prepare` seeds credential refs from support.yaml; "
             "pick the provider and model in Chat (its own settings → Models)",

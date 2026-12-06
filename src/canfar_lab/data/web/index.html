@@ -109,7 +109,11 @@
   .callout .grow { flex-basis: 260px; }
   .empty { padding: 14px; border-radius: 10px; border: 1px dashed var(--line); color: var(--muted); }
 
-  /* keys */
+  /* agents + keys */
+  .cfg { margin-top: 10px; padding-top: 10px; border-top: 1px solid var(--line); display: grid; gap: 8px; font-size: 13px; }
+  .cfg[hidden] { display: none; }
+  .cfg .k { color: var(--muted); font-size: 12px; font-weight: 600; text-transform: uppercase; letter-spacing: .04em; }
+  .chips { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; }
   .key-form { display: flex; gap: 6px; margin-left: auto; }
   .key-form input { width: 15rem; }
 
@@ -180,21 +184,19 @@
   </section>
 
   <nav class="tabs" role="tablist" aria-label="Settings sections">
-    <button role="tab" id="tab-keys" aria-controls="panel-keys" data-tab="keys" aria-selected="true">Keys</button>
-    <button role="tab" id="tab-agents" aria-controls="panel-agents" data-tab="agents" aria-selected="false">Agents<span class="attn" id="attn-agents"><span class="sr-only">needs attention</span></span></button>
+    <button role="tab" id="tab-ai" aria-controls="panel-ai" data-tab="ai" aria-selected="true">AI Agents<span class="attn" id="attn-ai"><span class="sr-only">needs attention</span></span></button>
     <button role="tab" id="tab-code" aria-controls="panel-code" data-tab="code" aria-selected="false">Code<span class="attn" id="attn-code"><span class="sr-only">needs attention</span></span></button>
     <button role="tab" id="tab-cluster" aria-controls="panel-cluster" data-tab="cluster" aria-selected="false">Cluster</button>
   </nav>
 
-  <section id="panel-agents" data-panel="agents" role="tabpanel" aria-labelledby="tab-agents" hidden>
-    <p class="intro">Coding agents for the Terminal tab. They install on <code>$SCRATCH</code> (wiped at
-      session end); the ones you installed come back at the latest version each session. Logins and settings
-      stay in your home.</p>
+  <section id="panel-ai" data-panel="ai" role="tabpanel" aria-labelledby="tab-ai" hidden>
+    <p class="intro">Coding agents for the Terminal tab, and the provider API keys they and Chat use.
+      Agents install on <code>$SCRATCH</code> (wiped at session end); the ones you installed come back at the
+      latest version each session. Logins, settings and keys stay in your home.</p>
+    <h3 id="agents-heading">Coding agents</h3>
     <div class="list" id="agents"></div>
-  </section>
-
-  <section id="panel-keys" data-panel="keys" role="tabpanel" aria-labelledby="tab-keys" hidden>
-    <p class="intro">Chat needs one of the keys “used by Chat”. Terminal agents use these too, or their own login.
+    <h3 id="keys-heading">Provider API keys</h3>
+    <p class="intro">Chat needs one of the keys marked “Chat”. Agents use these too, or their own sign-in.
       Stored owner-only in <code>~/.canfar/lab/.env</code> and <code>~/.dsh/.credentials.yaml</code>; a saved
       key is never shown again.</p>
     <div class="list" id="keys" data-editable></div>
@@ -304,6 +306,7 @@ function toast(msg, hint) {
 
 function size(n) {
   if (n == null) return "";
+  if (n === 0) return "0 B";
   return n >= 1e9 ? (n / 1e9).toFixed(1) + " GB" : n >= 1e6 ? (n / 1e6).toFixed(0) + " MB" : Math.max(1, Math.round(n / 1e3)) + " kB";
 }
 function ago(t) {
@@ -379,14 +382,26 @@ async function run(op, data = {}) {
   refresh();
 }
 
+// Tabs that were merged or renamed: saved choices and focus() callers
+// (the checklist's "keys" / "agents" actions) land on the tab that has them now.
+const TAB_ALIASES = { keys: "ai", agents: "ai", save: "code" };
+const TABS = ["ai", "code", "cluster"];
+const tabId = (tab) => TAB_ALIASES[tab] || tab;
+
 function focus(tab, id) {
-  selectTab(tab);
-  if (tab === "keys" && id && state) {  // an agent id: jump to its first missing key
-    const agent = state.agents.find((a) => a.id === id);
-    const key = agent && (agent.keys.find((k) => !k.present) || agent.keys[0]);
-    id = key ? key.key : null;
+  selectTab(tabId(tab));
+  if (tab === "keys" && state) {
+    const agent = id && state.agents.find((a) => a.id === id);
+    if (agent) {  // an agent id: jump to its first missing key
+      const key = agent.keys.find((k) => !k.present) || agent.keys[0];
+      id = key ? key.key : null;
+    } else if (!id) {  // no id: the first missing Chat key, else the first key
+      const key = state.keys.find((k) => k.studio && !k.present) || state.keys[0];
+      id = key ? key.key : null;
+    }
   }
-  const el = id && document.querySelector(`[data-item="${CSS.escape(id)}"]`);
+  // Buttons carry data-item too (checklist actions): the target is never one.
+  const el = id && document.querySelector(`[data-item="${CSS.escape(id)}"]:not(button)`);
   if (el) {
     el.classList.add("focus"); el.scrollIntoView({ block: "center", behavior: "smooth" });
     $("input", el)?.focus();
@@ -433,7 +448,16 @@ function renderHeader(st) {
   const bits = [];
   if (st.user) bits.push(esc(st.user));
   if (s.id) bits.push(`session <code>${esc(s.id)}</code>`);
-  if (s.scratch_free != null) bits.push(`${esc(size(s.scratch_free))} free on <code>${esc(s.scratch || "$SCRATCH")}</code>`);
+  const where = `<code>${esc(s.scratch || "$SCRATCH")}</code>`, of = s.scratch_limit ? ` of ${esc(size(s.scratch_limit))}` : "";
+  if (s.scratch_free != null) bits.push(`${esc(size(s.scratch_free))} free${of} on ${where}`);
+  else if (s.scratch_used != null) {
+    // On CANFAR the disk's own free space is the node's, shared with other sessions:
+    // show what this session wrote, not a number it cannot have.
+    const why = s.scratch_limit ? "" : "This session's disk limit is not visible from inside the session." +
+      (s.scratch_fs_free ? ` ${size(s.scratch_fs_free)} is free on the node's shared disk, not all of it yours.` : "");
+    bits.push(`<span${why ? ` title="${esc(why)}"` : ""}>${esc(size(s.scratch_used))} used${of} on ${where}` +
+      (why ? `<span class="sr-only"> (${esc(why)})</span>` : "") + "</span>");
+  }
   if (st.version) bits.push(`canfar-lab ${esc(st.version)}`);
   $("#session-meta").innerHTML = bits.join(" · ");
 }
@@ -465,6 +489,16 @@ function agentStatus(a) {
   return '<span class="pill">Not installed</span>';
 }
 
+// Agents whose Configure area is open (kept across the periodic refresh).
+const openCfg = new Set();
+
+function keyChips(a) {
+  if (!a.keys.length) return '<span class="muted">None: it signs in with its own account.</span>';
+  return a.keys.map((k) => `<span class="chips"><button class="link" data-focus="keys" data-item="${esc(k.key)}"
+      title="Go to the ${esc(k.label)} key (${esc(k.key)})">${esc(k.label)}</button>${k.present
+      ? '<span class="pill ok">Set</span>' : '<span class="pill">Not set</span>'}</span>`).join("");
+}
+
 function renderAgents(agents, busy) {
   const dis = busy ? " disabled" : "";
   $("#agents").innerHTML = agents.map((a) => {
@@ -472,14 +506,16 @@ function renderAgents(agents, busy) {
       `<button class="${cls}" data-op="agent" data-agent="${esc(a.id)}" data-verb="${verb}" data-label="${esc(a.label)}"${dis}>${label}</button>`;
     const copies = a.home_copies || [];
     const total = copies.reduce((n, c) => n + (c.bytes || 0), 0);
+    const open = openCfg.has(a.id), cfgId = `cfg-${esc(a.id)}`;
+    const configure = `<button data-cfg="${esc(a.id)}" aria-expanded="${open}" aria-controls="${cfgId}">Configure</button>`;
     // Not installed but copies in home: the installer refuses until they are gone,
     // so the one action is "move": remove them and install on $SCRATCH.
-    const acts = a.installed ? btn("update", "Update") + btn("remove", "Remove", "link danger")
-      : copies.length ? "" : btn("install", a.needs_restore ? "Get ready" : "Install", "primary");
-    const keyNames = a.keys.map((k) => `<code>${esc(k.key)}</code>`).join(" or ");
+    const acts = a.installed ? btn("update", "Update") + configure + btn("remove", "Remove", "link danger")
+      : (copies.length ? "" : btn("install", a.needs_restore ? "Get ready" : "Install", "primary")) + configure;
+    const keyNames = a.keys.map((k) => esc(k.label)).join(" or ");
     const signin = a.installed && !a.ready ? `
       <div class="callout info"><span class="grow">Run <code class="copy" tabindex="0" role="button" title="Click to copy">${esc(a.login)}</code>
-        in the Terminal tab and follow the sign-in link${a.keys.length ? `, or add ${keyNames}` : ""}.</span>
+        in the Terminal tab and follow the sign-in link${a.keys.length ? `, or add a ${keyNames} key` : ""}.</span>
         ${a.keys.length ? `<button data-focus="keys" data-agent="${esc(a.id)}">Add a key</button>` : ""}</div>` : "";
     const paths = copies.map((c) => `<code>${esc(c.path)}</code>`).join(", ");
     const home = !copies.length ? "" : a.installed ? `
@@ -492,14 +528,33 @@ function renderAgents(agents, busy) {
         home are slow and are not used.</span>
         <button class="primary" data-op="agent" data-agent="${esc(a.id)}" data-verb="rehome" data-label="${esc(a.label)}"
           data-paths="${esc(copies.map((c) => c.path).join("\n"))}"${dis}>Move to $SCRATCH</button></div>`;
+    const login = a.signed_in === true ? '<span class="pill ok">Signed in</span> '
+      : a.signed_in === false ? '<span class="pill">Not signed in</span> ' : "";
+    const cfg = `<div class="cfg" id="${cfgId}"${open ? "" : " hidden"}>
+        <div><div class="k">Sign in</div>${login}Run <code class="copy" tabindex="0" role="button" title="Click to copy">${esc(a.login)}</code>
+          in the Terminal tab and follow the link. Your login stays in your home.</div>
+        <div><div class="k">Provider keys it reads</div><div class="chips">${keyChips(a)}</div></div>
+        ${a.installed ? `<div><div class="k">CANFAR setup</div><div class="row"><span class="grow">CANFAR MCP server, skills and
+          settings${a.version ? ` · version ${esc(a.version)}` : ""}${a.binary_path ? ` · <code>${esc(a.binary_path)}</code>` : ""}</span>
+          ${btn("setup", "Set up again")}</div></div>` : ""}
+      </div>`;
     return `<div class="item" data-item="${esc(a.id)}">
       <div class="item-head"><span class="name">${esc(a.label)}</span>${agentStatus(a)}
         <span class="acts">${acts}</span></div>
       <div class="muted small">${esc(a.summary)}${safeUrl(a.homepage) ? ` · <a href="${esc(safeUrl(a.homepage))}" target="_blank" rel="noopener">docs ↗</a>` : ""}</div>
-      ${signin}${home}</div>`;
+      ${signin}${home}${cfg}</div>`;
   }).join("");
-  $("#attn-agents").classList.toggle("on", agents.some((a) => (a.installed && !a.ready) || a.needs_restore || (a.home_copies || []).length));
+  $("#attn-ai").classList.toggle("on", agents.some((a) => (a.installed && !a.ready) || a.needs_restore || (a.home_copies || []).length));
 }
+document.addEventListener("click", (ev) => {
+  const b = ev.target.closest("button[data-cfg]");
+  if (!b) return;
+  const id = b.dataset.cfg, open = !openCfg.has(id);
+  if (open) openCfg.add(id); else openCfg.delete(id);
+  b.setAttribute("aria-expanded", String(open));
+  const box = document.getElementById(b.getAttribute("aria-controls"));
+  if (box) box.hidden = !open;
+});
 
 function renderKeys(keys) {
   if (editing($("#keys"))) return;
@@ -507,12 +562,13 @@ function renderKeys(keys) {
     <div class="item" data-item="${esc(k.key)}">
       <div class="item-head"><span class="name">${esc(k.label)}</span>
         ${k.present ? '<span class="pill ok">Set</span>' : '<span class="pill">Not set</span>'}
+        ${k.studio ? '<span class="pill run" title="Chat can use this key">Chat</span>' : ""}
         <form class="key-form" data-key="${esc(k.key)}">
           <input type="password" autocomplete="off" placeholder="${k.present ? "Paste a new key to replace" : "Paste key"}" aria-label="${esc(k.label)} key (${esc(k.key)})">
           <button class="primary" type="submit">Save</button>
           ${k.present ? `<button class="link danger" type="button" data-clear="${esc(k.key)}">Clear</button>` : ""}
         </form></div>
-      <div class="muted small"><code>${esc(k.key)}</code> · used by ${esc(k.used_by.join(", "))}${safeUrl(k.signup_url) ? ` · <a href="${esc(safeUrl(k.signup_url))}" target="_blank" rel="noopener">get a key ↗</a>` : ""}${k.sources.includes("environment") ? " · also set in the environment" : ""}</div>
+      <div class="muted small"><code>${esc(k.key)}</code> · used by ${esc(k.used_by.join(", ") || "no agent here")}${safeUrl(k.signup_url) ? ` · <a href="${esc(safeUrl(k.signup_url))}" target="_blank" rel="noopener">get a key ↗</a>` : ""}${k.sources.includes("environment") ? " · also set in the environment" : ""}</div>
     </div>`).join("");
 }
 
@@ -647,9 +703,10 @@ function renderWorkspace(st, busy) {
             <option value="never"${w.restore_at_start === "never" ? " selected" : ""}>start empty</option>
           </select>
           <span class="grow"></span><button type="submit">Apply</button></div>
-        <div class="row"><span>Snapshots go to <code>${esc(w.snapshot_path || "~/.canfar/lab/snapshots")}</code>.</span>
-          <input type="text" name="snapshot_dir" placeholder="/arc/projects/GROUP/snapshots" aria-label="Another snapshot folder">
-          ${w.snapshot_dir ? '<button type="button" class="link" id="snapdir-reset">Back to my home</button>' : ""}</div>
+        <div class="row"><span>Snapshots go to <code>${esc(w.snapshot_path || "~/.canfar/lab/snapshots")}</code>${w.snapshot_env
+            ? ` (set by <code>${esc(w.snapshot_env)}</code>)` : w.snapshot_origin === "config" ? " (from <code>config.yaml</code>)" : ""}.</span>
+          ${w.snapshot_env ? "" : '<input type="text" name="snapshot_dir" placeholder="/arc/projects/GROUP/snapshots" aria-label="Another snapshot folder">'}
+          ${w.snapshot_dir && !w.snapshot_env ? '<button type="button" class="link" id="snapdir-reset">Back to the default</button>' : ""}</div>
       </form>
       <p class="muted small" style="margin:8px 0 0">Saves skip <code>.pixi</code> and <code>.venv</code>; Resume rebuilds them
         with <code>pixi install</code> or <code>uv sync</code>. A group project folder keeps big snapshots off your home quota.
@@ -659,10 +716,10 @@ function renderWorkspace(st, busy) {
   const storage = $("#storage-body");
   if (!editing(storage)) {
     const exposed = w.exposed_secrets || [];
-    const cache = w.cache_default
-      ? (w.cache_path ? `<code>${esc(w.cache_path)}</code> <span class="muted">(default: the session's fast disk)</span>`
-                      : '<span class="muted">the default folder</span>')
-      : `<code>${esc(w.cache_path)}</code>`;
+    // "(default)" only when no cache folder was chosen.
+    const cache = w.cache_path
+      ? `<code>${esc(w.cache_path)}</code>${w.cache_default ? " (default)" : ""}`
+      : "the default folder";
     storage.innerHTML = `
       <div class="row">${exposed.length
         ? `<span class="pill warn">Your agent logins or keys can be read by others</span>
@@ -670,7 +727,7 @@ function renderWorkspace(st, busy) {
            <details class="small"><summary>Which files?</summary>${exposed.map((p) => `<div><code>${esc(p)}</code></div>`).join("")}</details>`
         : '<span class="pill ok">Agent logins, keys and settings are private to you</span>'}</div>
       <form id="cache-form" class="row" style="margin-top:12px">
-        <span>Caches and agent working data (pip, uv, pixi, npm, agent sessions) go to ${cache}.</span>
+        <span>Package managers and coding agent cache data (pip, uv, pixi, npm, codex, claude...) go to ${cache}.</span>
         <input type="text" name="cache_dir" placeholder="/arc/projects/GROUP/cache" aria-label="Another cache folder">
         <button type="submit">Use folder</button>
         ${w.cache_default ? "" : '<button type="button" class="link" id="cache-reset">Back to the default</button>'}
@@ -766,7 +823,7 @@ document.addEventListener("click", async (ev) => {
   await pending(b, async () => {
     try {
       await api("POST", "workspace/options", snap ? { reset_snapshot_dir: true } : { reset_cache_dir: true });
-      toast(snap ? "Snapshots go to your home again." : "Caches go to the default folder again.");
+      toast(snap ? "Snapshots go to the default folder again." : "Caches go to the default folder again.");
     }
     catch (e) { toast(e.message, e.hint); }
   });
@@ -909,6 +966,7 @@ $("#job-close").addEventListener("click", () => {
 // ---- tabs + refresh ---------------------------------------------------------
 
 function selectTab(tab) {
+  tab = tabId(tab);
   $$("nav.tabs button").forEach((b) => {
     b.setAttribute("aria-selected", String(b.dataset.tab === tab));
     b.tabIndex = b.dataset.tab === tab ? 0 : -1;  // roving tabindex: arrows move between tabs
@@ -946,9 +1004,8 @@ async function refresh() {
   if (state.job) follow(state.job); else $("#activity").hidden = true;
 }
 
-let saved = store.get("lab.tab", "keys");
-if (saved === "save") saved = "code";  // renamed tab
-selectTab(["agents", "keys", "code", "cluster"].includes(saved) ? saved : "keys");
+const saved = tabId(store.get("lab.tab", "ai"));  // "keys" / "agents" / "save": older tabs
+selectTab(TABS.includes(saved) ? saved : "ai");
 refresh();
 setInterval(() => { if (!document.hidden && !streaming) refresh(); }, 15000);
 document.addEventListener("visibilitychange", () => { if (!document.hidden) refresh(); });

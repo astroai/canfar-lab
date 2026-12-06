@@ -377,11 +377,16 @@ pull manually.
 
 ### `canfar lab web`
 
-The ⚙ Settings tab of the `astroai/studio` image: coding agents
-(install, update, remove, CANFAR MCP + skills, API keys by presence only),
+The ⚙ Settings tab of the `astroai/studio` image. **AI Agents** lists the
+coding agents (install, update, remove, configure: sign-in, the provider keys
+each reads, CANFAR MCP + skills) and the provider API keys (by presence only;
+one list, so an agent's keys and the key list always agree). **Code** has
 where code lives, save/restore of the code folder and the Chat history
-to `/arc`, privacy of agent logins, cache location, and the Ray cluster. The
-page opens on a short checklist that tells a new user what to install and a
+to `/arc`, privacy of agent logins and the cache location; **Cluster** the Ray
+cluster. The header shows what the session wrote to `$SCRATCH`; on CANFAR the
+free space there is shown only when `CANFAR_LAB_SCRATCH_LIMIT` gives the
+session's ephemeral-storage limit (statvfs reports the node's shared disk).
+The page opens on a short checklist that tells a new user what to install and a
 returning user what to bring back. Loopback only; every request needs the
 per-process bearer token (`$CANFAR_LAB_WEB_TOKEN`, or generated and written
 to `--token-file`). The image proxy sends it for you.
@@ -402,7 +407,9 @@ While it runs, a code folder on `$SCRATCH` is snapshotted to `/arc`
 automatically (default every 30 min when something changed, keep the last 5
 automatic ones; manual snapshots are never pruned), and once more on SIGTERM
 within `CANFAR_LAB_EXIT_SAVE_SEC` (default 25 s). Snapshots go to
-`~/.canfar/lab/snapshots` unless `CANFAR_LAB_SNAPSHOT_DIR` is set. They
+`~/.canfar/lab/snapshots` unless `CANFAR_LAB_SNAPSHOTS_DIR`, the Settings
+snapshot folder or `snapshots_dir` in `config.yaml` says otherwise
+(see [config.md](config.md)). They
 exclude `.pixi`, `.venv` and tool caches (rebuilt from lockfiles). On a
 laptop, open the `?token=` URL printed at start once; it sets a cookie.
 
@@ -627,7 +634,8 @@ current dir under `/arc/projects` or set explicitly.
 | `NPM_CONFIG_PREFIX` | Fallback npm prefix when `CANFAR_LAB_NPM_PREFIX` is unset |
 | `CANFAR_LAB_CONFIG_DIR` | Workbench config dir (default: `~/.canfar/lab`; earlier releases used `~/.astroai/lab`, moved here on first run and left as a symlink, with `~/.astroai/ray` -> `~/.canfar/lab/ray`) |
 | `CANFAR_LAB_PYTHONPATH` | Extra `PYTHONPATH` entries (colon-separated) |
-| `CANFAR_LAB_SNAPSHOT_DIR` | Where `save` writes session snapshots (default: `~/.canfar/lab/snapshots`) |
+| `CANFAR_LAB_SCRATCH_LIMIT` | This session's scratch limit (`200Gi`, `200G` or bytes). On CANFAR `/scratch` is an `emptyDir` on the node's disk, so `df` shows the node's free space; without this, Settings shows only what the session used |
+| `CANFAR_LAB_SNAPSHOTS_DIR` | Where session snapshots live, for `save`, `resume`, automatic saves and Settings (default: `~/.canfar/lab/snapshots`; beats the Settings folder and `config.yaml` `snapshots_dir`). `CANFAR_LAB_SNAPSHOT_DIR` is the older name and still works |
 | `CANFAR_LAB_SESSION_BASE_URL` | Base URL `open` builds tab links on (default: from the Skaha session) |
 | `PYTHONPATH` | Existing entries are preserved and merged into the export |
 

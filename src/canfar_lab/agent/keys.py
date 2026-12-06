@@ -40,18 +40,54 @@ def credentials_path(home: Path) -> Path:
     return dsh_home(home) / ".credentials.yaml"
 
 
-def catalog() -> list[dict[str, Any]]:
-    """Every key the UI can manage, with the agents that read it."""
+def agent_key_map(root: Path | None = None) -> dict[str, tuple[str, list[str]]]:
+    """Agent id -> (display name, provider keys it reads). The one mapping.
+
+    A key counts when ``lab-agents.yaml`` lists it for the agent (Settings)
+    or the registry wires it into the agent's config (``config.provider_key``
+    / ``provider_keys``). The Settings agents, their key hints, the provider
+    list's "used by" and ``canfar lab agent keys list`` all read this, so they
+    cannot disagree. A Settings agent is named by its Settings label.
+    """
     from canfar_lab.agent.registry import load_registry
 
+    lab = _lab_agent_entries(root)
+    out: dict[str, tuple[str, list[str]]] = {}
+    for agent in load_registry(root):
+        config = agent.get("config") or {}
+        agent_id = str(agent["id"])
+        label, lab_keys = lab.get(agent_id, (str(agent.get("name") or agent_id), []))
+        wired = [config.get("provider_key"), *(config.get("provider_keys") or [])]
+        names = [*lab_keys, *(str(k) for k in wired if k)]
+        out[agent_id] = (label, list(dict.fromkeys(names)))
+    return out
+
+
+def _lab_agent_entries(root: Path | None = None) -> dict[str, tuple[str, list[str]]]:
+    """``lab-agents.yaml`` as id -> (label, keys), unvalidated (see session.agents)."""
+    from canfar_lab.agent.bundle_path import bundle_root
+
+    try:
+        raw = yaml.safe_load(((root or bundle_root()) / "lab-agents.yaml").read_text("utf-8"))
+    except (OSError, yaml.YAMLError):
+        return {}
+    entries = raw.get("agents") if isinstance(raw, dict) else None
+    out: dict[str, tuple[str, list[str]]] = {}
+    for entry in entries if isinstance(entries, list) else []:
+        if isinstance(entry, dict) and entry.get("id"):
+            agent_id = str(entry["id"])
+            keys = [str(k) for k in entry.get("keys") or ()]
+            out[agent_id] = (str(entry.get("label") or agent_id), keys)
+    return out
+
+
+def catalog() -> list[dict[str, Any]]:
+    """Every key the UI can manage, with the agents that read it."""
     support = load_support()
     used_by: dict[str, list[str]] = {}
     labels: dict[str, str] = {}
-    for agent in load_registry():
-        config = agent.get("config") or {}
-        name = str(agent.get("name") or agent["id"])
-        agent_keys = [config.get("provider_key"), *(config.get("provider_keys") or [])]
-        for key in dict.fromkeys(str(k) for k in agent_keys if k):
+    for name, agent_keys in agent_key_map().values():
+        for key in agent_keys:
             used_by.setdefault(key, []).append(name)
             labels.setdefault(key, name)
 

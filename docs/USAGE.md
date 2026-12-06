@@ -163,9 +163,10 @@ In Studio, **⚙ Settings** saves automatically every 30 minutes and when the
 session ends, and a new session starts with **Pick up where you left off**:
 one click resumes the newest snapshot (or, with "bring back my latest save",
 it happens at start). Settings → Code → Snapshots also picks the snapshot
-folder (or `CANFAR_LAB_SNAPSHOT_DIR`).
+folder (or set `CANFAR_LAB_SNAPSHOTS_DIR`, or `snapshots_dir` in
+`~/.canfar/lab/config.yaml`; see [config.md](config.md)).
 
-Snapshots live in `~/.canfar/lab/snapshots/<name>/`. A save that would not fit
+Snapshots live in `~/.canfar/lab/snapshots/<name>/` by default. A save that would not fit
 keeps branches and unpushed work instead of a full copy, and says so. Saves
 after the first hard-link unchanged parts, so the save at session end is
 usually quick. Automatic saves beyond the last 5 are pruned; yours never are.

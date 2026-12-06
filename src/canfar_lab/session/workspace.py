@@ -74,7 +74,8 @@ class WorkspaceSettings:
     cache_dir: str | None = None
     autosave: Autosave = field(default_factory=Autosave)
     restore_at_start: str = "latest"
-    #: Where session snapshots go (None: ``~/.canfar/lab/snapshots``).
+    #: Where session snapshots go (None: ``config.yaml`` ``snapshots_dir``, else
+    #: ``~/.canfar/lab/snapshots``). ``CANFAR_LAB_SNAPSHOTS_DIR`` beats it.
     snapshot_dir: str | None = None
     configured: bool = False  # False: no settings file yet (defaults apply)
 
@@ -330,14 +331,21 @@ def describe(home: Path | None = None) -> dict[str, Any]:
         "cache_default": base is None,
         "scratch": str(scratch) if scratch else None,
         "privacy": privacy(current) if current.exists() and on_arc(current) else None,
-        "snapshot_path": str(_snapshot_root()),
+        **_snapshot_state(),
     }
 
 
-def _snapshot_root() -> Path:
-    from canfar_lab.session.snapshots import snapshot_root
+def _snapshot_state() -> dict[str, Any]:
+    """The resolved snapshot folder, and the variable that pins it (if any)."""
+    from canfar_lab.session.snapshots import snapshot_root_origin
 
-    return snapshot_root()
+    root, origin = snapshot_root_origin()
+    return {
+        "snapshot_path": str(root),
+        "snapshot_origin": origin,
+        # Set by the environment: a folder picked here would not be used.
+        "snapshot_env": origin if origin.startswith("CANFAR_LAB_") else None,
+    }
 
 
 def live_code_dir() -> str:

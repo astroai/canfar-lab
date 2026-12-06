@@ -461,6 +461,61 @@ def test_snapshot_dir_setting(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -
     assert snapshots.snapshot_root() == tmp_path / "env"
 
 
+def test_snapshots_dir_precedence(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Env (new name, then the old one) > Settings page > config.yaml > default."""
+    from canfar_lab.config.settings import config_file_path, get_settings
+
+    monkeypatch.delenv("CANFAR_LAB_SNAPSHOT_DIR", raising=False)
+    monkeypatch.delenv("SCRATCH", raising=False)
+    default = Path.home() / ".canfar" / "lab" / "snapshots"
+    assert snapshots.snapshot_root_origin() == (default, "default")
+
+    yaml_dir = tmp_path / "from-yaml"
+    config_file_path().parent.mkdir(parents=True, exist_ok=True)
+    config_file_path().write_text(f"snapshots_dir: {yaml_dir}\n", encoding="utf-8")
+    get_settings.cache_clear()
+    assert snapshots.snapshot_root_origin() == (yaml_dir, "config")
+    assert workspace.describe()["snapshot_origin"] == "config"
+
+    picked = tmp_path / "projects" / "group" / "snaps"
+    workspace.set_options(snapshot_dir=str(picked))
+    assert snapshots.snapshot_root_origin() == (picked, "settings")
+
+    monkeypatch.setenv("CANFAR_LAB_SNAPSHOT_DIR", str(tmp_path / "old-env"))
+    assert snapshots.snapshot_root() == tmp_path / "old-env"
+    monkeypatch.setenv("CANFAR_LAB_SNAPSHOTS_DIR", str(tmp_path / "new-env"))
+    assert snapshots.snapshot_root_origin() == (tmp_path / "new-env", "CANFAR_LAB_SNAPSHOTS_DIR")
+    state = workspace.describe()
+    assert state["snapshot_env"] == "CANFAR_LAB_SNAPSHOTS_DIR"
+    assert state["snapshot_path"] == str(tmp_path / "new-env")
+
+    # Every reader uses it: a save lands there, list finds it.
+    monkeypatch.delenv("CANFAR_LAB_SNAPSHOTS_DIR")
+    monkeypatch.delenv("CANFAR_LAB_SNAPSHOT_DIR")
+    workspace.set_options(reset_snapshot_dir=True)
+    assert snapshots.snapshot_root() == yaml_dir
+
+
+def test_snapshots_dir_survives_bad_config(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from canfar_lab.config.settings import config_file_path, get_settings
+
+    monkeypatch.delenv("CANFAR_LAB_SNAPSHOT_DIR", raising=False)
+    config_file_path().parent.mkdir(parents=True, exist_ok=True)
+    config_file_path().write_text("snapshots_dir: [not, a, path\n", encoding="utf-8")
+    get_settings.cache_clear()
+    assert snapshots.snapshot_root() == Path.home() / ".canfar" / "lab" / "snapshots"
+
+
+def test_snapshot_dir_yaml_synonym(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from canfar_lab.config.settings import config_file_path, get_settings
+
+    monkeypatch.delenv("CANFAR_LAB_SNAPSHOT_DIR", raising=False)
+    config_file_path().parent.mkdir(parents=True, exist_ok=True)
+    config_file_path().write_text(f"snapshot_dir: {tmp_path / 's'}\n", encoding="utf-8")
+    get_settings.cache_clear()
+    assert get_settings().resolve_snapshots_dir() == tmp_path / "s"
+
+
 def test_snapshot_dir_refuses_scratch(scratch: Path) -> None:
     with pytest.raises(LabError, match="wiped"):
         workspace.set_options(snapshot_dir=str(scratch / "snaps"))

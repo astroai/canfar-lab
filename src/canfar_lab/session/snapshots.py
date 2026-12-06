@@ -82,22 +82,28 @@ def _quiet(_line: str) -> None:
 
 
 def snapshot_root() -> Path:
-    """Where snapshots live.
+    """Where snapshots live: the one resolved snapshot folder.
 
-    ``$CANFAR_LAB_SNAPSHOT_DIR``, else the folder chosen in Settings (e.g. on
-    ``/arc/projects``), else ``~/.canfar/lab/snapshots``.
+    ``$CANFAR_LAB_SNAPSHOTS_DIR`` (or ``$CANFAR_LAB_SNAPSHOT_DIR``), else the
+    folder chosen in Settings (e.g. on ``/arc/projects``), else
+    ``snapshots_dir`` in ``config.yaml``, else ``~/.canfar/lab/snapshots``
+    (:meth:`LabSettings.snapshots_dir_origin`). Every reader and writer of
+    snapshots goes through here.
     """
-    override = os.environ.get("CANFAR_LAB_SNAPSHOT_DIR", "").strip()
-    if override:
-        return Path(override).expanduser()
-    from canfar_lab.session import workspace
+    return snapshot_root_origin()[0]
 
-    chosen = workspace.load().snapshot_dir
-    if chosen:
-        return Path(chosen)
-    from canfar_lab import config_dir
 
-    return config_dir() / "snapshots"
+def snapshot_root_origin() -> tuple[Path, str]:
+    """:func:`snapshot_root` and what chose it (env var name, settings, config, default)."""
+    from canfar_lab.config.settings import LabSettings, get_settings
+
+    try:
+        settings = get_settings()
+    except LabError:
+        # A malformed config.yaml must not stop saves: the env, Settings and
+        # the default still apply.
+        settings = LabSettings.model_construct()
+    return settings.snapshots_dir_origin()
 
 
 def scratch_dir() -> Path | None:

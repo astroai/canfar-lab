@@ -52,6 +52,7 @@ def show_cmd(
         ui.print_hint(f"  automatic saves: {saves if auto['enabled'] else 'off'}")
         ui.print_hint(f"  restore at start: {state['restore_at_start']}")
     ui.print_hint(f"  caches: {state['cache_path'] or '-'}")
+    ui.print_hint(f"  snapshots: {state['snapshot_path']} ({state['snapshot_origin']})")
     if state["restart_needed"]:
         ui.print_warn(f"  tools still run in {state['live_code_path']}: restart them to switch")
 

@@ -143,7 +143,17 @@ def collect_resources() -> ResourceSnapshot:
         if du is not None:
             scratch_info = du.to_dict()
             if du.source == "statvfs":
-                notes.append("scratch usage from filesystem (session-private volume)")
+                from canfar_lab.core.scratch_space import scratch_limit
+                from canfar_lab.studio import detect_profile
+
+                if detect_profile() == "canfar" and scratch_limit() is None:
+                    # Skaha's /scratch is an emptyDir on the node disk.
+                    notes.append(
+                        "scratch figures are the node's disk, not this session's "
+                        "ephemeral-storage limit (not visible in the session)"
+                    )
+                else:
+                    notes.append("scratch usage from filesystem")
     home_du = disk_usage(paths.home)
     home_info = home_du.to_dict() if home_du else None
     if home_du and home_du.source == "ceph-xattr":
