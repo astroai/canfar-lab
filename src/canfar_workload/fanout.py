@@ -1,10 +1,14 @@
-"""Fan a manifest of independent units out as CANFAR headless sessions.
+"""Job arrays: one manifest of independent units, run as sessions, Ray tasks or a batch.
 
-``canfar lab fanout`` is the no-Ray path for embarrassingly parallel work
-(cfhtcast archive pulls, per-tile reductions): one headless session per unit,
+``canfar lab array run MANIFEST --on sessions|ray|batch`` (``fanout`` is the
+old name, kept one release as a hidden alias). This module holds the
+manifest and the ``--on sessions`` backend: one headless session per unit,
 at most ``max_active`` at once, retries, and a ledger on /arc so a run can be
 stopped and resumed from any session. It generalises cfhtcast's
-``archive_supervisor.py``.
+``archive_supervisor.py``. ``--on ray`` is :mod:`canfar_workload.array_ray`,
+``--on batch`` is :mod:`canfar_workload.array_batch`; both keep an
+append-only ledger (:mod:`canfar_workload.array_ledger`) that stays cheap
+past 100k units.
 
 Manifest (YAML or JSON)::
 
@@ -18,8 +22,26 @@ Manifest (YAML or JSON)::
     retries: 2
     done_marker: /arc/projects/cfht/out/{unit}/DONE   # optional
     units: [w3-001, w3-002, {id: w3-003, args: /arc/.../special.sh w3-003}]
+    # or generated:   units: {count: 100000, format: "t{:06d}"}   (start: 0)
+    # or from a file: units_file: units.txt   (one id per line; relative to the manifest)
+
+    ray:                         # --on ray only (all optional)
+      num_cpus: 1                # per unit
+      memory_gb: 2               # per unit, reserved in Ray
+      max_in_flight: 1000        # tasks submitted at once; the rest wait in the driver
+      lost_retries: 3            # reruns after a lost worker; apart from `retries`
+      resources: {pool_cpu_io: 1}
+      timeout_s: 600
+    batch:                       # --on batch only (all optional)
+      replicas: 16               # 1-256 replicas in one batch session
+      maxfail: 0.25              # stop the batch when this fraction of replicas failed
+      parallel: 4                # units run at once in each replica
+      timeout_s: 3600
 
 ``{unit}`` is replaced in ``args``, ``env`` values and ``done_marker``.
+``image`` and ``shape`` apply to sessions and batch replicas; Ray tasks run
+on the cluster's workers (``canfar lab cluster start``, pool images).
+``max_active`` is for sessions only. Ray and batch need ``cmd``.
 
 A session that leaves Skaha's listing between polls is looked up by ID; a
 unit whose session Skaha no longer knows at all is retried after
@@ -40,15 +62,15 @@ A unit is saved as ``launching`` (with its session name) before Skaha is
 asked, so a supervisor killed mid-launch is resolved by name on resume instead
 of launching the unit twice.
 
-One supervisor per ledger: ``fanout run`` holds ``<ledger>/supervisor.lock``
+One supervisor per ledger: ``array run`` holds ``<ledger>/supervisor.lock``
 (:class:`SupervisorLease`: host, PID and a timestamp renewed every step and
 between Skaha calls of a long one) and a
-second ``fanout run`` on the same ledger, from any session, is refused until
+second ``array run`` on the same ledger, from any session, is refused until
 the first one exits or stops renewing it.
 
 ``cancel`` writes ``<ledger>/CANCEL``, deletes every live ``fo-<name>-*``
 session (tracked or not) and requeues the units; a supervisor still running
-sees the flag, deletes what it launched and stops. ``fanout run`` clears it.
+sees the flag, deletes what it launched and stops. ``array run`` clears it.
 """
 
 from __future__ import annotations
@@ -71,6 +93,7 @@ from canfar_workload.pools import LaunchShape, NodePool
 logger = logging.getLogger(__name__)
 
 SESSION_PREFIX = "fo-"
+BACKENDS = ("sessions", "ray", "batch")
 SUCCESS = {"Succeeded", "Completed"}
 FAILURE = {"Failed", "Error"}
 _UNIT_RE = re.compile(r"[^a-z0-9-]+")
@@ -105,11 +128,16 @@ class Manifest:
     max_active: int = 4
     retries: int = 1
     done_marker: str | None = None
+    ray: dict[str, Any] = field(default_factory=dict)
+    batch: dict[str, Any] = field(default_factory=dict)
 
-    def validate(self) -> None:
+    def validate(self, on: str = "sessions") -> None:
+        """Check the manifest for backend *on* (``sessions``, ``ray`` or ``batch``)."""
+        if on not in BACKENDS:
+            raise ValueError(f"--on {on}: one of {', '.join(BACKENDS)}")
         if not _JOB_RE.match(self.name):
             raise ValueError(
-                f"fanout name {self.name!r}: 1-24 lowercase letters or digits, "
+                f"array name {self.name!r}: 1-24 lowercase letters or digits, "
                 "starting with a letter"
             )
         if self.max_active < 1 or self.retries < 0:
@@ -117,14 +145,13 @@ class Manifest:
         ids = [u.id for u in self.units]
         if len(ids) != len(set(ids)):
             raise ValueError("unit ids must be unique")
-        names: dict[str, str] = {}
-        for uid in ids:
-            other = names.setdefault(session_name(self.name, uid, 1), uid)
-            if other != uid:
-                raise ValueError(
-                    f"units {other!r} and {uid!r} get the same session name; "
-                    "make unit ids differ in their first 28 letters/digits"
-                )
+        if on == "ray":
+            self._validate_ray()
+            return
+        if on == "batch":
+            self._validate_batch()
+        else:
+            self._validate_sessions(ids)
         for unit in self.units:
             args = self.unit_args(unit) or ""
             if "$" in args or any("$" in v for v in self.unit_env(unit).values()):
@@ -133,6 +160,38 @@ class Manifest:
                     "(HTTP 400 'Illegal group reference'); use a script on /arc"
                 )
         self.pool().validate()
+
+    def _validate_ray(self) -> None:
+        from canfar_workload.array_ray import RayArrayOptions
+
+        if not self.cmd:
+            raise ValueError("--on ray runs `cmd args` per unit: the manifest needs cmd")
+        RayArrayOptions.from_spec({"ray": self.ray, "retries": self.retries})
+
+    def _validate_batch(self) -> None:
+        if not self.cmd:
+            raise ValueError("--on batch runs `cmd args` per unit: the manifest needs cmd")
+        unknown = set(self.batch) - {"replicas", "maxfail", "parallel", "timeout_s"}
+        if unknown:
+            raise ValueError(f"unknown keys in batch: {sorted(unknown)}")
+        replicas = int(self.batch.get("replicas", 1))
+        if not 1 <= replicas <= 256:
+            raise ValueError("batch.replicas must be 1 to 256")
+        maxfail = self.batch.get("maxfail")
+        if maxfail is not None and not 0 <= float(maxfail) <= 1:
+            raise ValueError("batch.maxfail must be 0 to 1")
+        if int(self.batch.get("parallel", 1)) < 1:
+            raise ValueError("batch.parallel must be >= 1")
+
+    def _validate_sessions(self, ids: list[str]) -> None:
+        names: dict[str, str] = {}
+        for uid in ids:
+            other = names.setdefault(session_name(self.name, uid, 1), uid)
+            if other != uid:
+                raise ValueError(
+                    f"units {other!r} and {uid!r} get the same session name; "
+                    "make unit ids differ in their first 28 letters/digits"
+                )
 
     def pool(self) -> NodePool:
         data = {"max_workers": self.max_active, **self.shape}
@@ -153,18 +212,38 @@ class Manifest:
         return Path(self.done_marker.replace("{unit}", unit.id)) if self.done_marker else None
 
 
-def load_manifest(path: Path) -> Manifest:
+def _generated_units(path: Path, spec: Any, units_file: Any) -> list[Any]:
+    if units_file is not None:
+        if spec:
+            raise ValueError(f"{path}: give units or units_file, not both")
+        file = Path(str(units_file)).expanduser()
+        if not file.is_absolute():
+            file = path.parent / file
+        return [ln.strip() for ln in file.read_text(encoding="utf-8").splitlines() if ln.strip()]
+    if isinstance(spec, dict):
+        extra = set(spec) - {"count", "format", "start"}
+        if extra or "count" not in spec:
+            raise ValueError(f"{path}: units as a mapping takes count, format, start")
+        fmt = str(spec.get("format") or "u{}")
+        start = int(spec.get("start", 0))
+        return [fmt.format(i) for i in range(start, start + int(spec["count"]))]
+    return list(spec or [])
+
+
+def load_manifest(path: Path, on: str = "sessions") -> Manifest:
+    """Read and validate a manifest for backend *on* (see the module docstring)."""
     import yaml
 
     data = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
     if not isinstance(data, dict):
         raise ValueError(f"{path}: expected a mapping")
-    known = set(Manifest.__dataclass_fields__)
+    known = set(Manifest.__dataclass_fields__) | {"units_file"}
     unknown = set(data) - known
     if unknown:
         raise ValueError(f"{path}: unknown keys {sorted(unknown)}")
     units: list[Unit] = []
-    for item in data.pop("units", None) or []:
+    raw_units = _generated_units(path, data.pop("units", None), data.pop("units_file", None))
+    for item in raw_units:
         if isinstance(item, dict):
             units.append(
                 Unit(
@@ -180,7 +259,9 @@ def load_manifest(path: Path) -> Manifest:
     data.setdefault("name", path.stem.lower())
     manifest = Manifest(units=units, **data)
     manifest.env = {k: str(v) for k, v in manifest.env.items()}
-    manifest.validate()
+    manifest.ray = dict(manifest.ray or {})
+    manifest.batch = dict(manifest.batch or {})
+    manifest.validate(on)
     return manifest
 
 
@@ -432,7 +513,7 @@ class SupervisorLease:
                 holder = holder or {}
                 age = int(time.time() - float(holder.get("ts") or time.time()))
                 raise FanoutBusy(
-                    f"another `fanout run` is already supervising {self.path.parent} "
+                    f"another `array run` is already supervising {self.path.parent} "
                     f"({holder.get('host', '?')} pid {holder.get('pid', '?')}, "
                     f"seen {age}s ago). Stop it first, or wait {int(self.stale_after_s)}s "
                     "after it stopped."
@@ -648,7 +729,7 @@ class Fanout:
 
         Deletes every live ``fo-<name>-*`` session, including ones a running
         supervisor launched but has not saved yet. That supervisor sees the
-        flag on its next step and stops; ``fanout run`` clears the flag.
+        flag on its next step and stops; ``array run`` clears the flag.
         """
         self.ledger.request_cancel()
         deleted = self._stop_for_cancel()
@@ -812,5 +893,16 @@ class Fanout:
             logger.warning("fanout: delete %s failed: %s", sid, exc)
 
 
-def default_ledger_dir(name: str) -> Path:
-    return Path.home() / ".canfar" / "lab" / "fanout" / name
+def default_ledger_dir(name: str, on: str = "sessions") -> Path:
+    """``~/.canfar/lab/array/<name>`` (``.../<name>-<on>`` for ray and batch).
+
+    A sessions run started under the old ``fanout`` name keeps its ledger in
+    ``~/.canfar/lab/fanout/<name>``; that one is used while it exists.
+    """
+    base = Path.home() / ".canfar" / "lab"
+    if on != "sessions":
+        return base / "array" / f"{name}-{on}"
+    legacy = base / "fanout" / name
+    if (legacy / "ledger.json").exists() and not (base / "array" / name).exists():
+        return legacy
+    return base / "array" / name

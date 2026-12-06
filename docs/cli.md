@@ -155,45 +155,108 @@ refuses carries Skaha's text and a hint: the Harbor `headless` (or
 `contributed`) label on the image tag, `canfar registry login
 images.canfar.net` for a private image, or `canfar login`.
 
-### `canfar lab fanout`
+### `canfar lab array`
 
-Many independent units as headless sessions, without Ray: at most N at once,
-flexible first, retries, and a resumable ledger.
+One manifest of independent units, run three ways. Every backend keeps a
+resumable ledger on `/arc`: run the same manifest again and done units are
+skipped.
 
 | Command | What it does |
 |---------|----------------|
-| `fanout run MANIFEST` | Launch and supervise until every unit is done or failed (`--once` for one step, `--dry-run` (or `canfar lab --dry-run`), `--max-active`, `--ledger DIR`, `--poll S`) |
-| `fanout status MANIFEST` | Counts per state; failed units with Skaha's or the log's last error (`--json`) |
-| `fanout cancel MANIFEST` | Stop a fanout: delete its live sessions (tracked or not) and stop a running supervisor; units go back to queued |
+| `array run MANIFEST [--on sessions\|ray\|batch]` | Run every unit and follow until done or failed (`--dry-run`, `--ledger DIR`, `--retry-failed`, `--poll S`; sessions: `--max-active`, `--once`; ray: `--max-in-flight`, `--local`, `--detach`, `--address`; batch: `--replicas`, `--detach`) |
+| `array status [MANIFEST] [--on ...] [--ledger DIR]` | Counts per state; failed units with their last error (`--json`, ray/batch: `--watch`). `--ledger` alone reads any ray/batch ledger, including one from the Python API |
+| `array cancel [MANIFEST] [--on ...]` | Stop the run; units go back to queued. sessions: delete its live sessions; ray: stop the driver (its tasks are cancelled); batch: delete the batch session |
 
 ```yaml
-name: cfhtw3
-image: improc
+name: cfhtw3                 # letters/digits; sessions are fo-<name>-<unit>-a<n>
+image: improc                # sessions and batch replicas (Ray tasks run on the cluster's workers)
 cmd: bash
-args: /arc/projects/cfht/run_unit.sh {unit}   # no `$`; Skaha splits on spaces
-shape: {flexible: true, cores: 4, ram_gb: 16}
-max_active: 8
-retries: 2
+args: /arc/projects/cfht/run_unit.sh {unit}   # no `$` for sessions/batch; Skaha splits on spaces
+env: {OMP_NUM_THREADS: "4"}
+shape: {flexible: true, cores: 4, ram_gb: 16} # sessions and batch replicas
+max_active: 8                # sessions at once
+retries: 2                   # reruns of a failed command
 done_marker: /arc/projects/cfht/out/{unit}/DONE
 units: [w3-001, w3-002, w3-003]
+# units: {count: 100000, format: "t{:06d}"}   or   units_file: ids.txt
+ray: {num_cpus: 1, memory_gb: 2, max_in_flight: 1000, lost_retries: 3, timeout_s: 600}
+batch: {replicas: 16, maxfail: 0.25, parallel: 4, timeout_s: 3600}
 ```
 
-Sessions are `fo-<name>-<unit>-a<attempt>`. The ledger
-(`~/.canfar/lab/fanout/<name>/ledger.json` and `events.jsonl`) lives on
-`/arc`: stop `fanout run` and start it again from any session to resume.
+**Which backend.**
+
+| | `--on sessions` | `--on ray` | `--on batch` |
+|---|---|---|---|
+| A unit is | one headless session | one Ray task (`cmd args` in a subprocess) | one command in a replica's stripe |
+| Start-up per unit | a session (tens of seconds) | milliseconds (a process start for command units) | none after the replica starts |
+| Good for | few, long, heavy units; any image | many short units; Python functions | many units, no cluster to run |
+| Needs | nothing | `canfar lab cluster start` | Skaha batch sessions (opencadc/science-platform#1261) and a canfar client with them (opencadc/canfar#376) |
+| Resume | ledger.json (rewritten each step) | append-only events + snapshots | append-only events per replica |
+
+**sessions.** At most `max_active` sessions, flexible first; a fixed shape
+that stays Pending past `pending_minutes` is relaunched with the next shape.
 Each launch is written to the ledger before Skaha is asked, so a supervisor
 killed mid-launch does not run that unit twice. One supervisor per ledger:
-`fanout run` holds `<ledger>/supervisor.lock` and a second one is refused
+`array run` holds `<ledger>/supervisor.lock` and a second one is refused
 while the first runs. The holder renews it every step and between Skaha calls
 of a long step; another supervisor takes it over only after it has gone
 unrenewed for the stale age (at least 300 s, 5 polls). Renewal never writes
 over another supervisor's lock (it is moved aside and checked, then replaced
 by a hard link that fails if a new lock exists), so a supervisor that lost it
 stops at its next renew. One limit: a supervisor frozen past the stale age
-(a suspended pod) finishes the one Skaha call it woke up in before it stops. A session that leaves Skaha's listing between polls is
-looked up by ID; one Skaha has no record of is retried after two minutes,
-since nothing says whether it finished: set `done_marker` when a unit must
-not run twice.
+(a suspended pod) finishes the one Skaha call it woke up in before it stops.
+A session that leaves Skaha's listing between polls is looked up by ID; one
+Skaha has no record of is retried after two minutes, since nothing says
+whether it finished: set `done_marker` when a unit must not run twice.
+Ledger: `~/.canfar/lab/array/<name>/` (a run started as `fanout` keeps
+`~/.canfar/lab/fanout/<name>/`).
+
+**ray.** The client writes the manifest as `<ledger>/spec.json`, copies the
+driver code next to it, and submits the driver as a Ray job on the head
+(`entrypoint_num_cpus=0`), so neither the head nor the workers need this
+canfar-lab version. Ctrl-C stops following, not the driver; `--detach`
+returns at once. At most `max_in_flight` tasks are submitted at a time; the
+autoscaler sees their demand and adds workers. A command that exits non-zero
+is retried up to `retries`; a task lost with its worker (node died, worker
+crashed, OOM-killed) is retried from `lost_retries`, a separate budget.
+`--local` runs the driver in this process (`ray.init()`). The ledger must be
+on `/arc` (the head writes it); default `~/.canfar/lab/array/<name>-ray/`.
+Ledger files: `events-driver.jsonl` (append-only), `snapshot.json` (folded
+state + the byte offset it covers, every 30 s), `metrics.jsonl` (nodes, CPUs,
+in flight, every 5 s), `driver.json` (heartbeat). 100k units: 14 MB of
+events, a 6 MB snapshot, 0.3 s to read. Command units pay a process start
+each (about a second with astropy imported); for sub-second work prefer the
+Python API:
+
+```python
+from canfar_workload.array_ray import ray_array, results
+
+ray_array(
+    measure,
+    ccd_ids,
+    ledger="/arc/projects/me/runs/seeing",
+    num_cpus=1,
+    max_in_flight=500,
+    retries=2,
+)
+results("/arc/projects/me/runs/seeing")  # {unit: what measure returned}
+```
+
+**batch.** One batch session, `replicas` (1-256) replicas, each with
+`CANFAR_REPLICA_INDEX`/`CANFAR_REPLICA_COUNT`. Replicas run
+`python3 -m canfar_workload.array_worker` from a copy next to the ledger
+(any image with `python3` works) on their stripe of the units not done at
+launch, `parallel` at a time, retrying a failed command up to `retries`,
+and append to their own `events-r<index>-*.jsonl`. Batch has `maxfail` but
+no per-replica retry, and replicas are preemptible: a preempted replica
+records its running units as `lost`; units a failed replica never reached
+stay queued, and `array run --on batch` again launches a new batch over them.
+Before launching, `array run --on batch` checks both the client and Skaha
+(a `replicas=0` probe that every Skaha refuses, by its error) and stops with
+a clear message when either lacks batch.
+
+`canfar lab fanout run|status|cancel` is the old name of `array ... --on
+sessions` and prints a notice; it goes away in the next release.
 
 ### `canfar lab jobs`
 

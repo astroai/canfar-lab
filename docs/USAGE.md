@@ -338,13 +338,29 @@ Do not use `ray job submit`. The job command is `canfar lab run`.
 Shared data on `/arc`; `/scratch` is per-pod.
 More: [containers RAY.md](https://github.com/astroai/canfar-containers/blob/main/docs/RAY.md).
 
-### Many independent jobs without Ray
+### Many independent jobs: `canfar lab array`
 
-`canfar lab fanout run manifest.yaml` launches one headless session per unit
-(flexible first, at most `max_active` at once, retries) and keeps a ledger on
-`/arc`, so you can stop it and resume from another session. One supervisor
-runs a ledger at a time. Set `done_marker` when a unit must not run twice.
-Manifest format: [cli.md](cli.md#canfar-lab-fanout).
+One manifest of independent units, three ways to run it:
+
+```bash
+canfar lab array run manifest.yaml                 # --on sessions: one headless session per unit
+canfar lab array run manifest.yaml --on ray        # one Ray task per unit on your cluster
+canfar lab array run manifest.yaml --on batch      # one CANFAR batch session (when CANFAR has batch)
+canfar lab array status manifest.yaml
+canfar lab array cancel manifest.yaml
+```
+
+Each keeps a ledger on `/arc`, so you can stop it and resume from another
+session: done units are skipped. Set `done_marker` when a unit must not run
+twice. `--on ray` runs its driver on the cluster as a Ray job, so it keeps
+going after your session closes, and its ledger stays cheap past 100k units.
+From Python, `canfar_workload.array_ray.ray_array(fn, units, ledger=...)`
+does the same for any function. Which to use, and the manifest format:
+[cli.md](cli.md#canfar-lab-array). A measured comparison:
+[examples/ray-demo](../examples/ray-demo/README.md).
+
+`canfar lab fanout` is the old name of `array --on sessions`; it still works
+for this release and prints a notice.
 
 ---
 
@@ -380,7 +396,7 @@ vls vos:…
 | Is the cluster up? | `canfar lab cluster status` |
 | Run a job | `canfar lab run SCRIPT` |
 | Cluster pools | `canfar lab cluster pools` |
-| Many headless jobs | `canfar lab fanout run MANIFEST` |
+| Many independent jobs | `canfar lab array run MANIFEST [--on sessions\|ray\|batch]` |
 | Studio tab URL | `canfar lab open [chat\|terminal\|jupyter\|marimo\|vscode\|settings\|FILE]` |
 | Studio on a laptop | `canfar lab studio` |
 | Agents | `canfar lab agent setup` / `install` / `verify` |

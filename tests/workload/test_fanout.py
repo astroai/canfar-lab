@@ -190,7 +190,7 @@ def test_load_manifest(tmp_path: Path) -> None:
         ("image: x\nargs: echo $HOME\nunits: [a]\n", "Illegal group reference"),
         ("image: x\nunits: [a, a]\n", "unique"),
         ("image: x\nbogus: 1\nunits: [a]\n", "unknown keys"),
-        ("name: Bad_Name\nimage: x\nunits: [a]\n", "fanout name"),
+        ("name: Bad_Name\nimage: x\nunits: [a]\n", "array name"),
     ],
 )
 def test_manifest_rejects(tmp_path: Path, body: str, msg: str) -> None:
@@ -328,7 +328,7 @@ def test_a_refused_image_neither_floods_skaha_nor_runs_forever(
 @pytest.mark.parametrize("name", ["a-b", "cfht-2026", "-x", "X"])
 def test_fanout_names_cannot_prefix_another_fanout(name: str) -> None:
     # "fo-a-" would also match fanout "a-b"'s sessions (cancel would delete them).
-    with pytest.raises(ValueError, match="fanout name"):
+    with pytest.raises(ValueError, match="array name"):
         Manifest(name=name, image="x", units=[Unit("u")]).validate()
     Manifest(name="ab2026", image="x", units=[Unit("u")]).validate()
 

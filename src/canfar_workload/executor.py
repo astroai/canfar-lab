@@ -143,6 +143,14 @@ class RayExecutor:
             submit_kwargs["entrypoint_memory"] = spec.resources.memory_bytes
         return str(self._client.submit_job(**submit_kwargs))
 
+    def submit_raw(self, **kwargs: Any) -> str:
+        """``JobSubmissionClient.submit_job`` with the caller's own arguments.
+
+        For drivers that need more than :class:`RunSpec` says (a
+        ``runtime_env`` with a staged working_dir, ``entrypoint_num_cpus=0``).
+        """
+        return str(self._client.submit_job(**kwargs))
+
     def status(self, run_id: str) -> RunStatus:
         raw = self._client.get_job_status(run_id)
         value = str(getattr(raw, "value", raw)).lower()
