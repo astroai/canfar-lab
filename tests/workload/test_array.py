@@ -1,20 +1,16 @@
-"""canfar lab array: ledger fold, manifest backends, batch replicas, batch support, CLI."""
+"""canfar lab array: ledger fold, the manifest for Ray, staging, CLI."""
 
 from __future__ import annotations
 
 import json
-import threading
 from pathlib import Path
-from typing import Any
 
 import pytest
 from typer.testing import CliRunner
 
-from canfar_workload import array_batch
 from canfar_workload.array_ledger import EventLedger, unit_argv
-from canfar_workload.array_runtime import manifest_spec, stage, write_plan
-from canfar_workload.array_worker import run_stripe, stripe
-from canfar_workload.fanout import default_ledger_dir, load_manifest
+from canfar_workload.array_runtime import manifest_spec, stage
+from canfar_workload.fanout import default_array_dir, default_ledger_dir, load_manifest
 
 # -- ledger ---------------------------------------------------------------------------
 
@@ -101,207 +97,63 @@ def test_generated_units_and_units_file(tmp_path: Path) -> None:
     )
     assert [u.id for u in m.units] == ["t005", "t006", "t007"]
     (tmp_path / "ids.txt").write_text("a\n\nb\n")
-    m = load_manifest(_manifest(tmp_path, BASE + "units_file: ids.txt\n"), "ray")
+    m = load_manifest(_manifest(tmp_path, BASE + "units_file: ids.txt\n"), ray=True)
     assert [u.id for u in m.units] == ["a", "b"]
 
 
-def test_backend_validation(tmp_path: Path) -> None:
+def test_manifest_for_ray_and_for_fanout(tmp_path: Path) -> None:
     no_cmd = "name: demo\nimage: improc\nunits: [a]\n"
-    load_manifest(_manifest(tmp_path, no_cmd))  # sessions may use the image's own command
+    load_manifest(_manifest(tmp_path, no_cmd))  # fanout may use the image's own command
     with pytest.raises(ValueError, match="needs cmd"):
-        load_manifest(_manifest(tmp_path, no_cmd), "ray")
+        load_manifest(_manifest(tmp_path, no_cmd), ray=True)
     with pytest.raises(ValueError, match="unknown keys in ray"):
-        load_manifest(_manifest(tmp_path, BASE + "units: [a]\nray: {cpus: 2}\n"), "ray")
-    with pytest.raises(ValueError, match="replicas"):
-        load_manifest(_manifest(tmp_path, BASE + "units: [a]\nbatch: {replicas: 300}\n"), "batch")
-    # `$` is a Skaha rule: Ray takes it, batch and sessions do not.
+        load_manifest(_manifest(tmp_path, BASE + "units: [a]\nray: {cpus: 2}\n"), ray=True)
+    # `$` is a Skaha rule: Ray takes it, fanout (sessions) does not.
     dollar = BASE.replace("{unit}", "$HOME/{unit}") + "units: [a]\n"
-    load_manifest(_manifest(tmp_path, dollar), "ray")
+    load_manifest(_manifest(tmp_path, dollar), ray=True)
     with pytest.raises(ValueError, match=r"\$"):
-        load_manifest(_manifest(tmp_path, dollar), "batch")
+        load_manifest(_manifest(tmp_path, dollar))
+    # A fanout manifest with a ray: block still runs as sessions.
+    load_manifest(_manifest(tmp_path, BASE + "units: [a]\nray: {num_cpus: 2}\n"))
 
 
 def test_spec_round_trip(tmp_path: Path) -> None:
     body = BASE + 'env: {U: "{unit}"}\nunits: [a, {id: b, args: "-c \'echo b\'"}]\n'
-    m = load_manifest(_manifest(tmp_path, body), "ray")
+    m = load_manifest(_manifest(tmp_path, body), ray=True)
     spec = manifest_spec(m)
     assert spec["units"][0] == "a"
     assert unit_argv(spec, {"id": "a"}) == ["bash", "/arc/x/run.sh", "a"]
     assert unit_argv(spec, spec["units"][1]) == ["bash", "-c", "echo b"]
     runtime = stage(tmp_path / "led", m)
-    assert (runtime / "canfar_workload" / "array_worker.py").exists()
+    assert (runtime / "canfar_workload" / "array_ray.py").exists()
     assert json.loads((tmp_path / "led" / "spec.json").read_text())["name"] == "demo"
 
 
-def test_default_ledger_keeps_old_fanout_dir(
+def test_array_and_fanout_ledgers_live_apart(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setenv("HOME", str(tmp_path))
-    assert default_ledger_dir("job").name == "job"
-    assert default_ledger_dir("job", "ray").name == "job-ray"
-    old = tmp_path / ".canfar/lab/fanout/job"
-    old.mkdir(parents=True)
-    (old / "ledger.json").write_text("{}")
-    assert default_ledger_dir("job") == old
-
-
-# -- batch replicas -------------------------------------------------------------------
-
-
-def _batch_run(tmp_path: Path, n: int = 9, script: str | None = None) -> tuple[Path, list[str]]:
-    out = tmp_path / "out"
-    script = script or f"mkdir -p {out} && touch {out}/{{unit}}"
-    body = (
-        f"name: demo\nimage: improc\ncmd: bash\nargs: -c '{script}'\n"
-        f"done_marker: {out}/{{unit}}\nretries: 1\nunits: {{count: {n}}}\n"
-    )
-    m = load_manifest(_manifest(tmp_path, body), "batch")
-    root = tmp_path / "led"
-    stage(root, m)
-    ids = [u.id for u in m.units]
-    write_plan(root, "r1", ids)
-    return root, ids
-
-
-def test_stripes_cover_the_plan_once() -> None:
-    plan = [f"u{i}" for i in range(10)]
-    parts = [stripe(plan, i, 3) for i in range(3)]
-    assert sorted(sum(parts, [])) == sorted(plan)
-    with pytest.raises(ValueError):
-        stripe(plan, 3, 3)
-
-
-def test_replicas_run_their_stripes(tmp_path: Path) -> None:
-    root, ids = _batch_run(tmp_path)
-    for i in range(3):
-        counts = run_stripe(root, ids, index=i, count=3, parallel=2)
-        assert counts["done"] == 3
-    led = EventLedger(root).load(ids)
-    assert led.counts() == {"done": 9}
-    assert len(list(root.glob("events-r*.jsonl"))) == 3
-    # A rerun of replica 0 (preemption restart) skips what is done.
-    assert run_stripe(root, ids, index=0, count=3)["skipped"] == 3
-
-
-def test_replica_retries_then_fails(tmp_path: Path) -> None:
-    root, ids = _batch_run(tmp_path, n=2, script="exit 3")
-    counts = run_stripe(root, ids, index=0, count=1)
-    assert counts["failed"] == 2
-    led = EventLedger(root).load(ids)
-    assert all(r.attempts == 2 and r.error.startswith("rc 3") for r in led.units.values())
-
-
-def test_stopped_replica_records_lost(tmp_path: Path) -> None:
-    root, ids = _batch_run(tmp_path, n=1, script="sleep 30")
-    stop = threading.Event()
-    timer = threading.Timer(
-        0.5,
-        lambda: (
-            stop.set(),
-            __import__("canfar_workload.array_ledger", fromlist=["stop_live"]).stop_live(),
-        ),
-    )
-    timer.start()
-    counts = run_stripe(root, ids, index=0, count=1, stop=stop)
-    assert counts["lost"] == 1
-    rec = EventLedger(root).load(ids).units[ids[0]]
-    assert (rec.status, rec.attempts, rec.lost) == ("queued", 0, 1)
-
-
-# -- batch support and launch ---------------------------------------------------------
-
-
-class _Resp:
-    def __init__(self, status: int, text: str, ctype: str) -> None:
-        self.status_code, self.text, self.headers = status, text, {"content-type": ctype}
-
-
-class _HTTPError(Exception):
-    def __init__(self, response: _Resp) -> None:
-        super().__init__(f"HTTP {response.status_code}")
-        self.response = response
-
-
-class _Client:
-    def __init__(self, response: _Resp) -> None:
-        self.response = response
-        self.calls: list[dict[str, Any]] = []
-
-    def post(self, *, url: str, params: dict[str, str]) -> _Resp:
-        self.calls.append(params)
-        if self.response.status_code >= 400:
-            raise _HTTPError(self.response)
-        return self.response
-
-
-class _Session:
-    def __init__(self, response: _Resp | None = None) -> None:
-        self.client = _Client(response or _Resp(200, "abc", "text/plain"))
-        self.created: list[dict[str, Any]] = []
-        self.destroyed: list[str] = []
-
-    def create(self, **kw: Any) -> list[str]:
-        self.created.append(kw)
-        return ["b1"]
-
-    def destroy(self, ids: str, errors: str | None = None) -> None:
-        self.destroyed.append(ids)
-
-
-def test_server_probe_tells_old_from_new_skaha() -> None:
-    new = _Session(
-        _Resp(400, '{"kind":"Status","message":"replicas: 1 to 256"}', "application/json")
-    )
-    assert array_batch.server_batch_support(new, "img") is None
-    assert new.client.calls[0]["replicas"] == "0"
-    old = _Session(_Resp(400, "invalid session type: batch", "text/plain"))
-    why = array_batch.server_batch_support(old, "img")
-    assert why and "science-platform#1261" in why and "invalid session type" in why
-    odd = _Session(_Resp(200, "sid9", "text/plain"))
-    assert array_batch.server_batch_support(odd, "img") is None
-    assert odd.destroyed == ["sid9"]
-
-
-def test_client_support_names_the_branch(monkeypatch: pytest.MonkeyPatch) -> None:
-    import canfar.models.types as types
-
-    monkeypatch.setattr(types, "Kind", __import__("typing").Literal["headless"])
-    why = array_batch.client_batch_support()
-    assert why and "canfar#376" in why and "feat/canfar-batch" in why
-
-
-def test_launch_one_batch_over_what_is_left(tmp_path: Path) -> None:
-    root, ids = _batch_run(tmp_path, n=5)
-    w = _writer(root, "old")
-    w.write(ids[0], "done")
-    m = load_manifest(tmp_path / "m.yaml", "batch")
-    m.batch["replicas"] = 16
-    session = _Session()
-    run = array_batch.launch(
-        m, root, session=session, image="images.canfar.net/astroai/improc:26.12"
-    )
-    kw = session.created[0]
-    assert kw["kind"] == "batch" and kw["replicas"] == 4 and kw["cmd"] == "python3"
-    assert "canfar_workload.array_worker" in kw["args"]
-    assert kw["env"]["PYTHONPATH"].endswith("_runtime")
-    assert not any(k.startswith("CANFAR_") for k in kw["env"])
-    plan = json.loads((root / f"plan-{run.run}.json").read_text())["units"]
-    assert plan == ids[1:]
-    assert array_batch.BatchRun.load(root).session_id == "b1"
+    assert default_ledger_dir("job") == tmp_path / ".canfar/lab/fanout/job"
+    assert default_array_dir("job") == tmp_path / ".canfar/lab/array/job"
 
 
 # -- CLI ------------------------------------------------------------------------------
 
 
-def test_fanout_alias_prints_notice(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_same_manifest_runs_on_fanout_and_array(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     from canfar_lab.cli.main import app
 
     monkeypatch.setenv("HOME", str(tmp_path))
     path = _manifest(tmp_path, BASE + "units: [a, b]\n")
-    result = CliRunner().invoke(app, ["fanout", "run", str(path), "--dry-run"])
+    runner = CliRunner()
+    result = runner.invoke(app, ["fanout", "run", str(path), "--dry-run"])
     assert result.exit_code == 0, result.output
     assert "fo-demo-a-a1" in result.output
-    assert "now `canfar lab array`" in result.output
+    result = runner.invoke(app, ["array", "run", str(path), "--dry-run"])
+    assert result.exit_code == 0, result.output
+    assert "a: bash /arc/x/run.sh a" in result.output
 
 
 def test_array_dry_run_and_status(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -310,14 +162,14 @@ def test_array_dry_run_and_status(tmp_path: Path, monkeypatch: pytest.MonkeyPatc
     monkeypatch.setenv("HOME", str(tmp_path))
     path = _manifest(tmp_path, BASE + "units: {count: 30}\n")
     runner = CliRunner()
-    result = runner.invoke(app, ["array", "run", str(path), "--on", "ray", "--dry-run"])
+    result = runner.invoke(app, ["array", "run", str(path), "--dry-run"])
     assert result.exit_code == 0, result.output
     assert "30 of 30 units" in result.output and "... 10 more" in result.output
-    led = _writer(default_ledger_dir("demo", "ray"), "driver")
+    led = _writer(default_array_dir("demo"), "driver")
     led.write("u1", "failed", x="rc 1: nope")
     led.snapshot()
     result = runner.invoke(app, ["--json", "array", "status", str(path)])
     assert result.exit_code == 0, result.output
     body = json.loads(result.output)
-    assert body["on"] == "ray" and body["counts"]["failed"] == 1
+    assert body["counts"]["failed"] == 1
     assert body["failed"]["u1"]["error"] == "rc 1: nope"

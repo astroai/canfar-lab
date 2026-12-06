@@ -11,7 +11,7 @@ worker, and node/throughput samples in ``<ledger>/metrics.jsonl``.
 The CLI does the same from a manifest, with the driver as a Ray job
 (``python prepare.py`` writes the manifests)::
 
-    canfar lab array run runs/t1-ray.yaml --on ray
+    canfar lab array run runs/t1-ray.yaml
 """
 
 from __future__ import annotations

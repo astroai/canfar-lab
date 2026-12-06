@@ -8,11 +8,12 @@ per unit, so ``<root>`` must be a path every worker sees: /arc on CANFAR.
 
 Writes:
 
-- ``t1-ray.yaml``: 100k units (400 small) for ``--on ray``;
-- ``t1-sessions.yaml``: the same work cut to 1k units (40 small) for
-  ``--on sessions``, the head-to-head on per-task overhead;
-- ``t1-batch.yaml``: 10k units (200 small) for ``--on batch``, once CANFAR runs
-  batch sessions.
+- ``t1-ray.yaml``: 100k units (400 small) for ``canfar lab array``: the scale run;
+- ``t1-h2h-ray.yaml`` and ``t1-h2h-sessions.yaml``: the head-to-head. The
+  same 1000 units (40 small), at most 50 running at once, as Ray tasks
+  (``canfar lab array``) and as one headless session per unit, the way
+  cloud_scheduler and condor-on-CANFAR run jobs (``canfar lab fanout``).
+  Two names only so each writes its own outputs (``done_marker``).
 """
 
 from __future__ import annotations
@@ -39,28 +40,29 @@ def main() -> None:
     root = common.root_dir(args)
     big = args.canfar
     shutil.copyfile(Path(__file__).with_name("work.py"), root / "work.py")
+    h2h = args.n or (1000 if big else 40)
     files = {
         "t1-ray.yaml": TEMPLATE.format(
-            what="One Ray task per unit on your cluster.",
+            what="One Ray task per unit on your cluster (canfar lab array).",
             name="t1ray",
             root=root,
             n=args.n or (100_000 if big else 400),
             extra="ray: {num_cpus: 1, max_in_flight: 2000, lost_retries: 3}\n",
         ),
-        "t1-sessions.yaml": TEMPLATE.format(
-            what="One headless session per unit (the same work, fewer units).",
-            name="t1sessions",
+        "t1-h2h-ray.yaml": TEMPLATE.format(
+            what="Head-to-head: Ray tasks, at most 50 at once (canfar lab array).",
+            name="t1h2hray",
             root=root,
-            n=1000 if big else 40,
-            extra="shape: {flexible: true}\nmax_active: 50\n",
+            n=h2h,
+            extra="ray: {num_cpus: 1, max_in_flight: 50}\n",
         ),
-        "t1-batch.yaml": TEMPLATE.format(
-            what="One batch session; replicas share the units.",
-            name="t1batch",
+        "t1-h2h-sessions.yaml": TEMPLATE.format(
+            what="Head-to-head: one headless session per unit, at most 50 at once "
+            "(canfar lab fanout).",
+            name="t1h2hsess",
             root=root,
-            n=10_000 if big else 200,
-            extra="shape: {flexible: false, cores: 4, ram_gb: 8}\n"
-            "batch: {replicas: 20, parallel: 4}\n",
+            n=h2h,
+            extra="shape: {flexible: true}\nmax_active: 50\n",
         ),
     }
     for name, text in files.items():

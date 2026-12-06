@@ -1,16 +1,14 @@
-"""Client side of ``canfar lab array --on ray|batch``: stage a run in its ledger dir.
+"""Client side of ``canfar lab array``: stage a run in its ledger dir.
 
-The Ray driver and the batch replicas do not import the manifest loader or
-anything else from canfar-lab: the client writes what they need next to the
-ledger, so the cluster's heads, workers and batch images may carry another
-canfar-lab version, or none.
+The Ray driver does not import the manifest loader or anything else from
+canfar-lab: the client writes what it needs next to the ledger, so the
+cluster's head and workers may carry another canfar-lab version, or none.
 
 - ``spec.json``: the manifest normalised to JSON (units, cmd, args, env,
-  done_marker, retries, ``ray:`` and ``batch:`` blocks);
-- ``_runtime/canfar_workload/``: copies of :mod:`array_ledger`,
-  :mod:`array_ray` and :mod:`array_worker` (standard library only, plus Ray
-  for the driver). A Ray job ships it as its working_dir; batch replicas run
-  ``python3 -m canfar_workload.array_worker`` with ``PYTHONPATH`` on it.
+  done_marker, retries and the ``ray:`` block);
+- ``_runtime/canfar_workload/``: copies of :mod:`array_ledger` and
+  :mod:`array_ray` (standard library only, plus Ray). The Ray job ships it
+  as its working_dir.
 """
 
 from __future__ import annotations
@@ -25,11 +23,11 @@ from canfar_workload.array_ledger import atomic_write_text
 from canfar_workload.fanout import Manifest
 
 RUNTIME_DIR = "_runtime"
-_RUNTIME_MODULES = ("array_ledger.py", "array_ray.py", "array_worker.py")
+_RUNTIME_MODULES = ("array_ledger.py", "array_ray.py")
 
 
 def manifest_spec(manifest: Manifest) -> dict[str, Any]:
-    """The manifest as the plain JSON the driver and the replicas read."""
+    """The manifest as the plain JSON the driver reads."""
     units: list[Any] = []
     for unit in manifest.units:
         if unit.args is None and not unit.env:
@@ -45,7 +43,6 @@ def manifest_spec(manifest: Manifest) -> dict[str, Any]:
         "done_marker": manifest.done_marker,
         "retries": manifest.retries,
         "ray": dict(manifest.ray),
-        "batch": dict(manifest.batch),
         "units": units,
     }
 
@@ -65,10 +62,3 @@ def stage(root: Path, manifest: Manifest) -> Path:
     for name in _RUNTIME_MODULES:
         shutil.copyfile(here / name, pkg / name)
     return runtime
-
-
-def write_plan(root: Path, run_id: str, units: list[str]) -> Path:
-    """Freeze the units a batch will run, in order, so replicas agree on stripes."""
-    path = root / f"plan-{run_id}.json"
-    atomic_write_text(path, json.dumps({"run": run_id, "units": units}))
-    return path

@@ -237,10 +237,19 @@ type with its own image, shape and maximum:
 
 | Pool | Shape | Max | Image |
 |------|-------|-----|-------|
-| `cpu` | flexible 2c/8G | 8 | `ray-worker` |
-| `cpu-io` | flexible 4c/16G | 8 | `improc` |
+| `cpu` | flexible 2c/8G | auto | `ray-worker` |
+| `cpu-io` | flexible 4c/16G | auto | `improc` |
 | `mem-xl` | fixed 8c/64G, flexible fallback | 2 | `ray-worker` |
 | `gpu` | fixed 4c/16G + 1 GPU | 1 | `ray-worker` |
+
+**No maximum to choose.** `auto` (the default for `cpu`, `cpu-io` and new
+pools) means the pool has no ceiling of its own: workers are added while
+tasks are waiting, a few at a time (`max_pending`), and removed when idle,
+down to zero. CANFAR is the limit: a launch it refuses, or one that stays
+Pending past the pool's budget, makes the pool back off and try again later.
+Say what one task needs (`num_cpus`, `memory`), not how many machines. Give
+`max=N` when you want a ceiling (a quota between your own workloads, or a
+demo you want to keep small); `mem-xl` and `gpu` keep theirs.
 
 **Worker images.** Any Ray-ready image runs a pool: `ray-worker` (Ray
 only, the default), the science images `improc` and `specproc` (their venv
@@ -278,8 +287,8 @@ def assemble(tile: str) -> str: ...
 ```
 
 **cfhtcast and pensus on one cluster.** Downloads on `cpu-io` (with the
-improc image), big-memory assembly on `mem-xl`; each pool's `max` is its
-quota, and each scales to zero when its workload is idle:
+improc image), big-memory assembly on `mem-xl`; a pool's `max` is its quota
+when you set one, and each scales to zero when its workload is idle:
 
 ```bash
 canfar lab cluster start --pool cpu-io:max=8 --pool mem-xl:max=2
@@ -340,27 +349,24 @@ More: [containers RAY.md](https://github.com/astroai/canfar-containers/blob/main
 
 ### Many independent jobs: `canfar lab array`
 
-One manifest of independent units, three ways to run it:
+`canfar lab array run manifest.yaml` runs one Ray task per unit on your
+cluster. The driver is a Ray job, so it keeps going after your session
+closes; at most `max_in_flight` tasks are submitted at once and the pools
+scale up to the work and back to zero. The ledger on `/arc` is append-only
+(cheap past 100k units): run the same command again to resume, `status` to
+look, `cancel` to stop. A unit lost with its worker runs again on its own
+budget, apart from `retries`. From Python, `ray_array(fn, units, ledger=...)`
+(`canfar_workload.array_ray`) does the same for any function. Details:
+[cli.md](cli.md#canfar-lab-array).
 
-```bash
-canfar lab array run manifest.yaml                 # --on sessions: one headless session per unit
-canfar lab array run manifest.yaml --on ray        # one Ray task per unit on your cluster
-canfar lab array run manifest.yaml --on batch      # one CANFAR batch session (when CANFAR has batch)
-canfar lab array status manifest.yaml
-canfar lab array cancel manifest.yaml
-```
+### Many independent jobs without Ray
 
-Each keeps a ledger on `/arc`, so you can stop it and resume from another
-session: done units are skipped. Set `done_marker` when a unit must not run
-twice. `--on ray` runs its driver on the cluster as a Ray job, so it keeps
-going after your session closes, and its ledger stays cheap past 100k units.
-From Python, `canfar_workload.array_ray.ray_array(fn, units, ledger=...)`
-does the same for any function. Which to use, and the manifest format:
-[cli.md](cli.md#canfar-lab-array). A measured comparison:
-[examples/ray-demo](../examples/ray-demo/README.md).
-
-`canfar lab fanout` is the old name of `array --on sessions`; it still works
-for this release and prints a notice.
+`canfar lab fanout run manifest.yaml` launches one headless session per unit
+(flexible first, at most `max_active` at once, retries) and keeps a ledger on
+`/arc`, so you can stop it and resume from another session. One supervisor
+runs a ledger at a time. Set `done_marker` when a unit must not run twice.
+The manifest is the one `canfar lab array` takes. Format:
+[cli.md](cli.md#canfar-lab-fanout).
 
 ---
 
@@ -396,7 +402,8 @@ vls vos:…
 | Is the cluster up? | `canfar lab cluster status` |
 | Run a job | `canfar lab run SCRIPT` |
 | Cluster pools | `canfar lab cluster pools` |
-| Many independent jobs | `canfar lab array run MANIFEST [--on sessions\|ray\|batch]` |
+| Many independent jobs (Ray) | `canfar lab array run MANIFEST` |
+| Many headless jobs | `canfar lab fanout run MANIFEST` |
 | Studio tab URL | `canfar lab open [chat\|terminal\|jupyter\|marimo\|vscode\|settings\|FILE]` |
 | Studio on a laptop | `canfar lab studio` |
 | Agents | `canfar lab agent setup` / `install` / `verify` |

@@ -71,8 +71,18 @@ mcp_app = typer.Typer(
     no_args_is_help=True,
     add_completion=False,
 )
+fanout_app = typer.Typer(
+    name="fanout",
+    help=(
+        "Run a manifest of independent units as headless sessions (no Ray): "
+        "at most N at once, retries, flexible first, resumable ledger on /arc."
+    ),
+    no_args_is_help=True,
+    add_completion=False,
+)
 cluster_app.add_typer(dashboard_app)
 app.add_typer(cluster_app)
+app.add_typer(fanout_app)
 app.add_typer(autoscaler_app, hidden=True)
 app.add_typer(mcp_app, hidden=True)
 
@@ -737,8 +747,10 @@ def config_changes(previous: Any, config: Any) -> tuple[list[str], list[str]]:
         elif name not in new_pools:
             live.append(f"pool {name} removed (its workers are deleted)")
         else:
+            shown = {"max_workers": _max_label}
             diffs = [
-                f"{key} {show(old_pools[name][key])} -> {show(value)}"
+                f"{key} {shown.get(key, show)(old_pools[name][key])} -> "
+                f"{shown.get(key, show)(value)}"
                 for key, value in new_pools[name].items()
                 if old_pools[name].get(key) != value
             ]
@@ -1280,7 +1292,7 @@ def cluster_cmd_start(
         for pool_name, pool in result["pools"].items():
             print(
                 f"pool {pool_name:<8} {pool['shape']:<18} "
-                f"{pool['min_workers']}-{pool['max_workers']} workers  {pool['image']}"
+                f"{pool['min_workers']}-{_max_label(pool['max_workers'])} workers  {pool['image']}"
             )
         if result.get("replaced_manager"):
             print("manager replaced: " + "; ".join(result.get("manager_changes") or []))
@@ -1346,7 +1358,7 @@ def _print_autoscaler(auto: dict[str, Any]) -> None:
             f"  pool {name:<8} {pool.get('shape', ''):<18} running {pool.get('running', 0)}"
             f"  starting {pool.get('starting', 0)}  pending {pending}"
             + (f" ({', '.join(notes)})" if notes else "")
-            + f"  max {pool.get('max_workers', '?')}"
+            + f"  max {_max_label(pool.get('max_workers', '?'))}"
         )
         counters = {
             "launched": pool.get("launched_total", 0),
@@ -1474,7 +1486,7 @@ def cluster_cmd_pools(
         for pool_name, pool in rows.items():
             print(
                 f"  {pool_name:<8} {' -> '.join(pool['shapes']):<40} "
-                f"{pool['min_workers']}-{pool['max_workers']}  {pool['image']}  "
+                f"{pool['min_workers']}-{_max_label(pool['max_workers'])}  {pool['image']}  "
                 f"resources={{'{pool['resource']}': 1}}"
             )
 
@@ -1853,10 +1865,81 @@ jobs_app.command("cancel")(cmd_cancel)
 jobs_app.command("list")(cmd_list)
 
 
+def _fanout_setup(manifest_path: Path, ledger_dir: Path | None) -> tuple[Any, Any]:
+    from canfar_workload.fanout import Ledger, default_ledger_dir, load_manifest
+
+    try:
+        manifest = load_manifest(manifest_path)
+    except (OSError, ValueError, KeyError, TypeError) as exc:
+        print(f"Error: {exc}", file=sys.stderr)
+        raise typer.Exit(2) from exc
+    ledger = Ledger(ledger_dir or default_ledger_dir(manifest.name)).load()
+    return manifest, ledger
+
+
+def _max_label(value: Any) -> str:
+    from .pools import max_label
+
+    return max_label(value)
+
+
 def _fanout_line(counts: dict[str, int], total: int) -> str:
     order = ("done", "running", "pending", "launching", "queued", "failed")
     parts = [f"{k} {counts.get(k, 0)}" for k in order]
     return f"{time.strftime('%H:%M:%S')}  " + "  ".join(parts) + f"  of {total}"
+
+
+@fanout_app.command("run")
+def fanout_cmd_run(
+    ctx: typer.Context,
+    manifest_path: Annotated[Path, typer.Argument(help="Manifest YAML/JSON (units, image, args).")],
+    ledger: Annotated[
+        Path | None,
+        typer.Option("--ledger", help="Ledger dir (default ~/.canfar/lab/fanout/<name>)."),
+    ] = None,
+    max_active: Annotated[
+        int | None,
+        typer.Option("--max-active", min=1, help="Override the manifest's max_active."),
+    ] = None,
+    once: Annotated[bool, typer.Option("--once", help="One supervisor step, then exit.")] = False,
+    poll: Annotated[float, typer.Option("--poll", help="Seconds between steps.")] = 30.0,
+    dry_run: Annotated[
+        bool, typer.Option("--dry-run", help="Print the session names and args; launch nothing.")
+    ] = False,
+) -> None:
+    """Launch and supervise one headless session per unit until all finish.
+
+    Safe to stop and run again: done units are skipped and live sessions are
+    re-attached from the ledger. One supervisor per ledger: a second
+    `fanout run` on it, from any session, is refused while the first runs.
+    """
+    from canfar_workload.fanout import FanoutBusy, Ledger, SupervisorLease, session_name
+
+    manifest, led = _fanout_setup(manifest_path, ledger)
+    if max_active:
+        manifest.max_active = max_active
+    if dry_run or _root_opts(ctx).dry_run:
+        shape = manifest.shapes()[0].describe()
+        for unit in manifest.units:
+            st = led.units.get(unit.id)
+            if st and st.status == "done":
+                continue
+            print(
+                f"{session_name(manifest.name, unit.id, 1)}  {shape}  "
+                f"{manifest.cmd or ''} {manifest.unit_args(unit) or ''}".rstrip()
+            )
+        return
+    # One supervisor per ledger: a second one would launch every queued unit again.
+    lease = SupervisorLease(led.root, stale_after_s=max(300.0, 5 * poll))
+    try:
+        lease.acquire()
+        # Re-read: a supervisor that just stopped may have saved after we loaded.
+        _fanout_supervise(manifest, Ledger(led.root).load(), lease, once=once, poll=poll)
+    except FanoutBusy as exc:
+        print(f"Error: {exc}", file=sys.stderr)
+        raise typer.Exit(1) from exc
+    finally:
+        lease.release()
 
 
 def _fanout_supervise(manifest: Any, led: Any, lease: Any, *, once: bool, poll: float) -> None:
@@ -1886,17 +1969,63 @@ def _fanout_supervise(manifest: Any, led: Any, lease: Any, *, once: bool, poll: 
         raise typer.Exit(1)
 
 
+@fanout_app.command("status")
+def fanout_cmd_status(
+    ctx: typer.Context,
+    manifest_path: Annotated[Path, typer.Argument(help="The manifest the run used.")],
+    ledger: Annotated[Path | None, typer.Option("--ledger")] = None,
+    as_json: Annotated[bool, typer.Option("--json")] = False,
+) -> None:
+    """Counts per state and the failed units with their last error."""
+    manifest, led = _fanout_setup(manifest_path, ledger)
+    if as_json or _root_opts(ctx).json:
+        from dataclasses import asdict
+
+        _print_json(
+            {
+                "meta": led.meta,
+                "counts": led.counts(),
+                "units": {k: asdict(v) for k, v in led.units.items()},
+            }
+        )
+        return
+    print(_fanout_line(led.counts(), len(manifest.units)))
+    for uid, st in sorted(led.units.items()):
+        if st.status == "failed" or (st.last_error and st.status != "done"):
+            print(f"  {uid:<24} {st.status:<8} attempts {st.attempts}  {st.last_error or ''}")
+
+
+@fanout_app.command("cancel")
+def fanout_cmd_cancel(
+    ctx: typer.Context,
+    manifest_path: Annotated[Path, typer.Argument(help="The manifest the run used.")],
+    ledger: Annotated[Path | None, typer.Option("--ledger")] = None,
+) -> None:
+    """Stop this fanout: delete its live sessions and stop a running supervisor.
+
+    Units go back to queued; `fanout run` resumes them.
+    """
+    from canfar_workload.canfar_ops import CanfarOps
+    from canfar_workload.fanout import Fanout
+
+    manifest, led = _fanout_setup(manifest_path, ledger)
+    if _root_opts(ctx).dry_run:
+        _dry_run(
+            f"cancel fanout {manifest.name}: delete its live fo-{manifest.name}-* sessions", False
+        )
+    deleted = Fanout(manifest, led, CanfarOps()).cancel()
+    print(f"deleted {len(deleted)} session(s)")
+
+
 def register(parent: typer.Typer, *, jobs_as: str = "jobs") -> None:
     """Mount cluster/job commands on the CLI.
 
     Job verbs that would collide with session ``status`` go under ``jobs_as``.
     ``run`` stays a top-level command.
     """
-    from .array_cli import array_app, fanout_app
-
     parent.add_typer(cluster_app, name="cluster")
-    parent.add_typer(array_app, name="array")
-    parent.add_typer(fanout_app, name="fanout", hidden=True)
+    parent.add_typer(fanout_app, name="fanout")
+    parent.add_typer(_array_app(), name="array")
     parent.add_typer(autoscaler_app, name="autoscaler", hidden=True)
     parent.add_typer(mcp_app, name="mcp", hidden=True)
     parent.command(
@@ -1906,14 +2035,14 @@ def register(parent: typer.Typer, *, jobs_as: str = "jobs") -> None:
     parent.add_typer(jobs_app, name=jobs_as)
 
 
-def _mount_array(target: typer.Typer) -> None:
-    from .array_cli import array_app, fanout_app
+def _array_app() -> typer.Typer:
+    # Imported here: array_cli imports this module back (lazily) for shared helpers.
+    from .array_cli import array_app
 
-    target.add_typer(array_app, name="array")
-    target.add_typer(fanout_app, name="fanout", hidden=True)
+    return array_app
 
 
-_mount_array(app)
+app.add_typer(_array_app(), name="array")
 
 if __name__ == "__main__":
     app()

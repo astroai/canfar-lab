@@ -1,4 +1,4 @@
-"""canfar lab array --on ray against a real local Ray (scripts/ci-ray.sh runs these)."""
+"""canfar lab array against a real local Ray (scripts/ci-ray.sh runs these)."""
 
 from __future__ import annotations
 

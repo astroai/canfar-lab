@@ -1,25 +1,26 @@
 """A unit ledger that stays cheap past 100k units: append-only events + snapshots.
 
-``canfar lab array --on ray`` and ``--on batch`` keep their progress here.
-(``--on sessions`` keeps the per-session :class:`canfar_workload.fanout.Ledger`,
-which it rewrites every step; that is fine for the hundreds of sessions Skaha
-will run at once, not for 100k Ray tasks.)
+``canfar lab array`` and :func:`canfar_workload.array_ray.ray_array` keep
+their progress here. (``canfar lab fanout`` keeps the per-session
+:class:`canfar_workload.fanout.Ledger`, which it rewrites every step; that is
+fine for the hundreds of sessions Skaha will run at once, not for 100k Ray
+tasks.)
 
 Layout of ``<root>``::
 
-    manifest.yaml           the manifest the run uses (workers read this copy)
+    spec.json               the manifest the run uses, as JSON (the driver reads this copy)
     snapshot.json           folded unit states + the byte offset it covers per events file
     events-<writer>.jsonl   one JSON line per unit transition, appended by one writer
     metrics.jsonl           driver samples (nodes, CPUs, in flight), optional
     CANCEL                  stop flag
 
-Every writer (the Ray driver, each batch replica) appends to its own events
-file, so writers never contend for a file and no step rewrites anything
+Every writer (a Ray driver; a later driver resuming the run) appends to its
+own events file, so writers never contend for a file and no step rewrites anything
 large. A reader folds ``snapshot.json`` and then every events file from the
 offset the snapshot recorded for it. Only whole lines are read: a line still
 being appended (or torn by a killed writer) is picked up on the next read.
 
-Folding rules, so several writers can be merged in any order:
+Folding rules, so the events files can be merged in any order:
 
 - ``done`` is final: nothing moves a unit out of it;
 - ``failed`` is final for this run, except that :meth:`EventLedger.requeue_failed`
@@ -28,7 +29,7 @@ Folding rules, so several writers can be merged in any order:
 
 Event line: ``{"t": 1733500000.1, "u": "<unit>", "e": "<event>", ...}`` where
 ``e`` is ``start``, ``done``, ``fail`` (a failed attempt; the unit may run
-again), ``failed`` (out of retries), ``lost`` (a Ray worker or batch replica
+again), ``failed`` (out of retries), ``lost`` (the Ray worker or node
 died under it; separate budget from ``retries``), ``cancel`` (stopped by
 ``array cancel``; the attempt is given back) or ``skip`` (done marker
 present). Optional fields: ``a`` attempt, ``l`` lost count, ``n`` node,
@@ -50,8 +51,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-# Stdlib only: this module is shipped to Ray workers and batch replicas that
-# may not have canfar-lab installed (see canfar_workload.array_runtime).
+# Stdlib only: this module is shipped to a Ray head and workers that may not
+# have canfar-lab installed (see canfar_workload.array_runtime).
 
 SNAPSHOT = "snapshot.json"
 _EVENTS_RE = re.compile(r"^events-([A-Za-z0-9_.-]+)\.jsonl$")
@@ -75,7 +76,7 @@ class UnitRecord:
 
     status: str = "queued"  # queued | running | done | failed
     attempts: int = 0  # command attempts that started
-    lost: int = 0  # attempts lost to a dead worker or replica
+    lost: int = 0  # attempts lost to a dead worker
     t: float = 0.0  # time of the event that set ``status``
     error: str | None = None
     node: str | None = None
@@ -151,10 +152,6 @@ def unit_marker(spec: dict[str, Any], unit: dict[str, Any]) -> Path | None:
     return Path(str(marker).replace("{unit}", unit["id"])) if marker else None
 
 
-# Commands running in this process, so a preempted replica can stop them.
-LIVE: set[Any] = set()
-
-
 def run_command(
     argv: list[str], env: dict[str, str], timeout: float | None = None
 ) -> dict[str, Any]:
@@ -171,7 +168,6 @@ def run_command(
         )
     except OSError as exc:
         return {"rc": 127, "t0": t0, "t1": time.time(), "tail": str(exc)[-500:]}
-    LIVE.add(proc)
     try:
         out, _ = proc.communicate(timeout=timeout)
         rc = proc.returncode
@@ -179,17 +175,8 @@ def run_command(
         proc.kill()
         out, _ = proc.communicate()
         rc, out = -9, (out or b"") + f"\ntimed out after {timeout}s".encode()
-    finally:
-        LIVE.discard(proc)
     tail = (out or b"").decode("utf-8", "replace").strip().splitlines()[-5:]
     return {"rc": rc, "t0": t0, "t1": time.time(), "tail": " | ".join(tail)[-500:]}
-
-
-def stop_live() -> None:
-    """Terminate every command :func:`run_command` is running in this process."""
-    for proc in list(LIVE):
-        with contextlib.suppress(OSError):
-            proc.terminate()
 
 
 def writer_id(prefix: str) -> str:

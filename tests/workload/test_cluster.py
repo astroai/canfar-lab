@@ -1208,7 +1208,7 @@ def test_start_on_a_running_manager_reports_live_changes(
     out = runner.invoke(app, ["cluster", "start", "--pool", "cpu:max=2", "--pool", "mem-xl"])
     assert out.exit_code == 0, out.output
     assert "applied to the running cluster" in out.output
-    assert "pool mem-xl added" in out.output and "pool cpu: max_workers 8 -> 2" in out.output
+    assert "pool mem-xl added" in out.output and "pool cpu: max_workers auto -> 2" in out.output
     assert ops.destroyed == []
     out = runner.invoke(app, ["cluster", "start", "--pool", "cpu:max=2", "--pool", "mem-xl"])
     assert "no changes" in out.output

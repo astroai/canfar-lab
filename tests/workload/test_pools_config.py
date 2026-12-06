@@ -12,6 +12,7 @@ import yaml
 
 from canfar_workload import cluster_config as cc
 from canfar_workload.pools import (
+    AUTO_MAX_WORKERS,
     BUILTIN_POOLS,
     NodePool,
     check_worker_image,
@@ -76,7 +77,9 @@ def test_ray_resources_and_memory_split() -> None:
 @pytest.mark.parametrize(
     ("spec", "check"),
     [
-        ("cpu-io", lambda p: p.max_workers == 8 and p.flexible),
+        ("cpu-io", lambda p: p.max_workers == AUTO_MAX_WORKERS and p.flexible),
+        ("cpu:max=auto", lambda p: p.max_workers == AUTO_MAX_WORKERS),
+        ("cpu:max=20", lambda p: p.max_workers == 20),
         ("cpu-io:max=16", lambda p: p.max_workers == 16 and p.image == "improc"),
         ("cpu:image=specproc", lambda p: p.image == "specproc"),
         (
@@ -130,7 +133,7 @@ def test_save_and_load_cluster_config(home: Path) -> None:
     loaded = cc.load_cluster_config()
     assert loaded is not None and set(loaded.pools) == {"cpu-io", "mem-xl"}
     doc = yaml.safe_load(config.yaml_path.read_text())
-    assert doc["max_workers"] == 8 + 2
+    assert doc["max_workers"] == AUTO_MAX_WORKERS + 2  # cpu-io: auto; mem-xl: 2
     assert set(doc["available_node_types"]) == {"ray.head.default", "cpu-io", "mem-xl"}
     mem = doc["available_node_types"]["mem-xl"]
     assert mem["resources"]["CPU"] == 8 and mem["labels"]["astroai.pool"] == "mem-xl"

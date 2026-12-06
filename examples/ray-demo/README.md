@@ -1,14 +1,15 @@
 # Ray on CANFAR: a measured demo
 
-Four tests that compare a per-user, autoscaled Ray cluster on CANFAR with one
-headless session per job (and, once CANFAR has them, batch sessions). Every
-script runs small on a laptop or a session (a local Ray) and full size on
-CANFAR with `--canfar`. `collect.py` turns the outputs into JSON, CSV, plots
-and a report page.
+Four tests that compare a per-user, autoscaled Ray cluster on CANFAR with
+the way cloud_scheduler and condor run work there: one container per job.
+The number that matters most is **how long the whole job takes**, first
+submit to last result. Every script runs small on a laptop or a session (a
+local Ray) and full size on CANFAR with `--canfar`. `collect.py` turns the
+outputs into JSON, CSV, plots and a report page.
 
 | Test | What it shows | Small (local) | Full (`--canfar`) |
 |---|---|---|---|
-| 1. Many small tasks | time to first result, tasks/s, nodes over time, per-task overhead; `@ray.remote`, `ray_array`, `array --on ray`, `array --on sessions` | 400 tasks | 100k tasks (1k as sessions) |
+| 1. Many small tasks | total time, time to first result, tasks/s, nodes over time, per-task overhead: the same 1000 tasks as Ray tasks and as one session each; 100k tasks on Ray | 400 tasks | 1000 head-to-head, 100k on Ray |
 | 2. MegaCam per CCD | real image processing, one task per CCD, data fetched per extension | 2 exposures × 6 CCDs | 10 exposures × 36 CCDs |
 | 3. Crossmatch (xmatcher) | HEALPix-partitioned crossmatch: MegaCam × Gaia DR3, and synthetic N × N | 10⁶ × 10⁶ | 10⁸ × 10⁸ |
 | 4. Faults | a worker deleted mid-run; its tasks rerun; the cluster scales to 0 | node removed from a 3-node local Ray | a `ray-as-*` worker session deleted |
@@ -16,19 +17,25 @@ and a report page.
 Only public data, read anonymously: CADC (TAP and the data service) and the
 ESA Gaia archive.
 
-## Where condor or batch is still the better tool
+## What Ray adds over one container per job
 
-The point is to measure, not to sell. Ray is not the answer when:
+- **Total time.** A task starts in a fraction of a second on a warm worker;
+  a session per job pays scheduling and container start every time. For
+  tasks of seconds, that start-up is most of the job.
+- **No maximum to choose.** Pools scale with the queue (`max=auto`): workers
+  are added while tasks wait and removed when idle, down to zero.
+- **Python, not just commands.** `@ray.remote` or `ray_array(fn, units)`
+  calls a function and gets its result back; tasks share data through
+  Ray's object store instead of files.
+- **Failures handled for you.** A task lost with its worker runs again on
+  its own budget, apart from the job's `retries`; the ledger on `/arc`
+  resumes a stopped run.
+- **Same manifest.** `canfar lab array` (Ray) and `canfar lab fanout` (one
+  session per unit) run the same YAML file, so trying Ray costs nothing.
 
-- the workflow already speaks HTCondor, PanDA or Parsl (Rubin BPS does; Ray is
-  not one of its back ends);
-- each job is one hour-long executable: start-up is noise next to an hour,
-  and a session or batch replica per job is simpler;
-- the jobs need different software stacks: every Ray node of a cluster must
-  run the same Ray and Python versions.
-
-`canfar lab array` runs one manifest either way (`--on sessions|ray|batch`),
-so the choice can follow the work.
+One session per job is still fine for a workflow that already speaks
+HTCondor, PanDA or Parsl (Rubin BPS), or for hour-long jobs whose start-up
+is noise. A Ray cluster needs the same Ray and Python on every node.
 
 ## Run it small (local Ray)
 
@@ -39,7 +46,7 @@ cd examples/ray-demo
 python t1_remote.py                  # 1a: @ray.remote with a bounded window
 python t1_array.py                   # 1b: the same through ray_array (ledger, retries)
 python prepare.py                    # manifests for the CLI, in ./runs
-canfar lab array run runs/t1-ray.yaml --on ray --local     # 1c: the CLI
+canfar lab array run runs/t1-ray.yaml --local --ledger runs/t1-cli   # 1c: the CLI
 python t2_megacam.py                 # 2: needs network (CADC)
 python t3_xmatch.py gaia             # 3a: after test 2 (ESA Gaia archive)
 python t3_xmatch.py synthetic        # 3b
@@ -59,7 +66,8 @@ git clone https://github.com/astroai/canfar-lab "$DEMO/src"     # or canfar lab 
 cd "$DEMO/src/examples/ray-demo"
 
 # One pool of improc workers (Ray 2.61, astropy, sep, astroscrappy, healpy),
-# 0 to 20 nodes, deleted after 3 idle minutes.
+# from 0 workers, deleted after 3 idle minutes. Pools need no maximum
+# (max=auto); this demo keeps one (max=20) so it stays a demo.
 canfar lab cluster start --pool demo:cores=8,ram=32,max=20,image=improc --idle-timeout-minutes 3
 canfar lab cluster status
 
@@ -67,8 +75,10 @@ canfar lab cluster status
 canfar lab run t1_remote.py -- --canfar --root "$DEMO"
 canfar lab run t1_array.py  -- --canfar --root "$DEMO"
 python prepare.py --canfar --root "$DEMO"
-canfar lab array run "$DEMO/t1-ray.yaml" --on ray --ledger "$DEMO/t1-cli"
-canfar lab array run "$DEMO/t1-sessions.yaml" --ledger "$DEMO/t1-sessions" --poll 10
+canfar lab array run "$DEMO/t1-ray.yaml" --ledger "$DEMO/t1-cli"              # 100k
+# the head-to-head: the same 1000 tasks, at most 50 at once, both ways
+canfar lab array run "$DEMO/t1-h2h-ray.yaml" --ledger "$DEMO/t1-h2h-ray"
+canfar lab fanout run "$DEMO/t1-h2h-sessions.yaml" --ledger "$DEMO/t1-h2h-sessions" --poll 10
 
 # 2. MegaCam: 10 random public exposures (seed 2026), one task per CCD
 canfar lab run t2_megacam.py -- --canfar --root "$DEMO"
@@ -87,17 +97,10 @@ python collect.py --root "$DEMO"     # $DEMO/results/
 canfar lab cluster stop
 ```
 
-When CANFAR runs batch sessions (opencadc/science-platform#1261 deployed, and a
-canfar client with opencadc/canfar#376):
-
-```bash
-canfar lab array run "$DEMO/t1-batch.yaml" --on batch --ledger "$DEMO/t1-batch"
-```
-
-Until then it stops at once with a message saying which side is missing.
-
 ## What each number means
 
+- **total time** (wall): first submit until the last task's result is back.
+  The headline number: shorter is better.
 - **time to first result**: first submit until the first task's result is
   back at the driver (includes adding the first worker on CANFAR).
 - **tasks/s**: units finished per second over the whole run, and per time bin
@@ -118,7 +121,7 @@ Until then it stops at once with a message saying which side is missing.
 | `work.py` | the 0.5-2 s numpy/astropy unit of test 1 (function and command) |
 | `t1_remote.py` | `@ray.remote` with a bounded window: the short Python example |
 | `t1_array.py` | the same through `canfar_workload.array_ray.ray_array` |
-| `prepare.py` | manifests for `canfar lab array` (`--on ray`, `--on sessions`, `--on batch`) |
+| `prepare.py` | manifests: the 100k Ray run and the same-work head-to-head (`array` and `fanout`) |
 | `t2_megacam.py` | TAP selection (seeded), per-CCD cutouts, astroscrappy + sep + PSF, seeing maps |
 | `t3_xmatch.py` | MegaCam × Gaia DR3 offsets per CCD; synthetic N × N on HEALPix pixels |
 | `t4_faults.py` | lost-worker retry and scale-down; `kill` deletes one of your own workers |

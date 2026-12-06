@@ -2,7 +2,7 @@
 
 Two ways in:
 
-- ``canfar lab array run MANIFEST --on ray``: the client writes the manifest
+- ``canfar lab array run MANIFEST``: the client writes the manifest
   as ``<ledger>/spec.json`` and submits this module as a Ray job
   (``python -m canfar_workload.array_ray --ledger DIR``). The driver
   runs on the cluster's head, so it keeps going after your session closes;

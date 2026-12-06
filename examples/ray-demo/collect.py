@@ -125,7 +125,7 @@ def t1_remote(root: Path) -> dict | None:
 
 
 def t1_ledger(root: Path, name: str, mode: str, out_dir: Path | None = None) -> dict | None:
-    """A ray_array / array --on ray run from its ledger events (+ command outputs)."""
+    """A ray_array / canfar lab array run from its ledger events (+ command outputs)."""
     from canfar_workload.array_ledger import EventLedger
 
     led_dir = root / name
@@ -177,17 +177,17 @@ def t1_ledger(root: Path, name: str, mode: str, out_dir: Path | None = None) -> 
 
 
 def t1_sessions(root: Path) -> dict | None:
-    """``array --on sessions`` (fanout ledger.json + each unit's output JSON)."""
+    """``canfar lab fanout``: one session per unit (its ledger.json + each unit's output)."""
     for led_path in [
-        root / "t1-sessions" / "ledger.json",
-        Path.home() / ".canfar/lab/array/t1sessions/ledger.json",
+        root / "t1-h2h-sessions" / "ledger.json",
+        Path.home() / ".canfar/lab/fanout/t1h2hsess/ledger.json",
     ]:
         if led_path.exists():
             break
     else:
         return None
     units = json.loads(led_path.read_text())["units"]
-    out = root / "out" / "t1sessions"
+    out = root / "out" / "t1h2hsess"
     rows = []
     for uid, s in units.items():
         p = out / f"{uid}.json"
@@ -209,7 +209,7 @@ def t1_sessions(root: Path) -> dict | None:
     t0 = min(r["launched"] for r in rows)
     t1 = max(r["finished"] for r in rows)
     return {
-        "mode": "array --on sessions (one headless session per unit)",
+        "mode": "canfar lab fanout (one headless session per unit)",
         "units": len(rows),
         "wall_s": round(t1 - t0, 1),
         "first_result_s": round(min(r["finished"] for r in rows) - t0, 2),
@@ -407,6 +407,18 @@ def _img(path: Path) -> str:
     return f'<img alt="{path.stem}" src="data:image/png;base64,{data}">'
 
 
+def _headline(t1: dict) -> str:
+    """The head-to-head in one sentence: total time for the same tasks, both ways."""
+    ray, sess = t1.get("h2h_ray"), t1.get("sessions")
+    if not (ray and sess and ray.get("wall_s") and sess.get("wall_s")):
+        return ""
+    return (
+        f"<p class=headline>The same {sess['units']} tasks, at most 50 at once: "
+        f"<b>{ray['wall_s']:.0f} s</b> as Ray tasks, <b>{sess['wall_s']:.0f} s</b> as one "
+        f"session each ({sess['wall_s'] / ray['wall_s']:.1f}&times;).</p>"
+    )
+
+
 def report(res: dict, pngs: dict[str, Path], root: Path, out: Path) -> Path:
     parts = [
         "<h1>Ray on CANFAR: measured</h1>",
@@ -426,7 +438,7 @@ def report(res: dict, pngs: dict[str, Path], root: Path, out: Path) -> Path:
             "overhead_per_task_s",
             "max_cpus",
         ]
-        parts += ["<h2>1. Many small tasks</h2>", _table(modes, keys)]
+        parts += ["<h2>1. Many small tasks</h2>", _headline(res["t1"]), _table(modes, keys)]
         if "t1" in pngs:
             parts.append(_img(pngs["t1"]))
     if res.get("t2"):
@@ -505,8 +517,14 @@ def main() -> None:
             "array_cli": t1_ledger(
                 root,
                 "t1-cli",
-                "array --on ray (CLI, one process per unit)",
+                "canfar lab array (CLI, one process per unit)",
                 out_dir=root / "out" / "t1ray",
+            ),
+            "h2h_ray": t1_ledger(
+                root,
+                "t1-h2h-ray",
+                "canfar lab array, at most 50 at once",
+                out_dir=root / "out" / "t1h2hray",
             ),
             "sessions": t1_sessions(root),
         },
