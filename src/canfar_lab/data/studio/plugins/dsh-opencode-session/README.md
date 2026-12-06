@@ -2,7 +2,7 @@
 
 A [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) (DSH)
 plugin that automatically sends the **`x-opencode-session`** request header on
-model calls routed to **OpenCode / OpenCode Go** providers — one stable
+model calls routed to **OpenCode / OpenCode Go / OpenCode Zen** providers — one stable
 session id per DSH conversation.
 
 ## Why
@@ -43,7 +43,7 @@ Then **fully restart** your dsh profile (bundle layers are read at startup).
 The startup log shows:
 
 ```
-[opencode-go-session-header] active for providers [opencode, opencode-go] with mode session-id
+[opencode-go-session-header] active for providers [opencode, opencode-go, opencode-zen] with mode session-id
 ```
 
 If you run DSH from a source checkout instead, load it as an overlay:
@@ -58,14 +58,14 @@ The plugin row lives in the bundle's `cordis.patch.yml`; all keys are optional:
     - id: opencode-go-session-header
       name: dsh-opencode-session
       config:
-        providers: [opencode, opencode-go]   # route keys to attach the header to
+        providers: [opencode, opencode-go, opencode-zen]   # route keys to attach the header to
         mode: session-id                     # 'session-id' | 'uuid'
         debug: false
         debugFile: null                      # optional absolute path
 ```
 
 - `providers` — provider route keys whose requests get the header. The
-  defaults cover the pi-ai catalog ids `opencode` and `opencode-go`; add your
+  defaults cover the pi-ai catalog ids `opencode` and `opencode-go`, plus Studio's `opencode-zen` route; add your
   own route key when you serve OpenCode through a custom provider name.
 - `mode`
   - `session-id` (default) — header value = the DSH session id of the model

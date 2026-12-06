@@ -75,14 +75,25 @@ def _now() -> str:
 
 
 def expand_image(image: str) -> str:
-    """``ray-worker-improc`` → ``images.canfar.net/astroai/ray-worker-improc:<tag>``."""
+    """A short AstroAI image name as a full reference; full references unchanged.
+
+    ``improc`` -> ``images.canfar.net/astroai/improc:<tag>`` (the cluster's tag:
+    ``RAY_IMAGE_TAG``, then ``BUILD_TAG``, then ``latest``; see
+    :func:`canfar_workload.settings.ray_image`). ``improc:26.11`` keeps its
+    tag; ``registry/project/name:tag`` is used as given.
+    """
+    image = image.strip()
     if "/" in image:
         return image
     from canfar_workload.settings import ray_image
 
-    name, _, tag = image.partition(":")
+    ref, _, digest = image.partition("@")
+    name, _, tag = ref.partition(":")
     full = ray_image(name)
-    return f"{full.rsplit(':', 1)[0]}:{tag}" if tag else full
+    if not tag and not digest:
+        return full
+    repo = full.rsplit(":", 1)[0]
+    return repo + (f":{tag}" if tag else "") + (f"@{digest}" if digest else "")
 
 
 @dataclass

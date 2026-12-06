@@ -1,4 +1,4 @@
-"""canfar_lab.session.agents: the six Lab agents over the registry."""
+"""canfar_lab.session.agents: the Settings agents over the registry."""
 
 from __future__ import annotations
 
@@ -13,7 +13,7 @@ from canfar_lab.agent.setup_state import remember_agent, remembered_agents
 from canfar_lab.errors import LabError
 from canfar_lab.session import agents
 
-LAB_IDS = ["claude", "codex", "agy", "opencode", "pi", "omp"]
+LAB_IDS = ["claude", "codex", "agy", "cursor", "opencode", "pi", "omp"]
 SECRET = "sk-test-0123456789abcdef"
 
 
@@ -55,10 +55,42 @@ def fake_probe(monkeypatch: pytest.MonkeyPatch) -> set[str]:
     return installed
 
 
-def test_spec_lists_six_agents_in_order() -> None:
+def test_spec_lists_agents_in_order() -> None:
     specs = agents.lab_agents()
     assert [a.id for a in specs] == LAB_IDS
-    assert all(a.label and a.keys for a in specs)
+    assert all(a.label for a in specs)
+    # Every agent but the sign-in-only Grok Build reads a provider key.
+    assert [a.id for a in specs if not a.keys] == ["cursor"]
+
+
+def test_grok_build_is_offered_under_its_new_name() -> None:
+    """Registry id stays `cursor`; Settings labels it Grok Build; the alias resolves."""
+    grok = agents.get_lab_agent("grok-build")
+    assert grok.id == "cursor" and grok.label == "Grok Build" and grok.login == "agent login"
+    assert agents.get_lab_agent("cursor") == grok
+
+
+def test_agent_keys_and_provider_list_share_one_source(home: Path, fake_probe: set[str]) -> None:
+    """Agent key hints, the provider list and `agent keys list` agree."""
+    snap = agents.status(home)
+    providers = {k["key"]: k for k in snap["keys"]}
+    assert len(providers) == len(snap["keys"])  # one row per key
+    for row in snap["agents"]:
+        for key in row["keys"]:
+            assert key["label"] == providers[key["key"]]["label"]
+            assert row["label"] in providers[key["key"]]["used_by"]
+            assert row["id"] in providers[key["key"]]["agents"]
+    for key, prov in providers.items():
+        readers = [a["label"] for a in snap["agents"] if key in [k["key"] for k in a["keys"]]]
+        assert [u for u in prov["used_by"] if u != "Chat"] == readers
+    # OpenCode Go and Zen share one key: one row, both names.
+    assert providers["OPENCODE_API_KEY"]["label"] == "OpenCode Go / Zen"
+    catalog_used = {}
+    for row in keys_mod.catalog():
+        catalog_used.setdefault(row["key"], set()).update(row["used_by"])
+    for row in snap["agents"]:
+        for key in row["keys"]:
+            assert row["label"] in catalog_used[key["key"]]
 
 
 def test_spec_rejects_unknown_registry_id(tmp_path: Path) -> None:
@@ -76,7 +108,7 @@ def test_status_reports_keys_by_presence_only(home: Path, fake_probe: set[str]) 
     rows = {r["id"]: r for r in snap["agents"]}
     assert list(rows) == LAB_IDS
     assert rows["codex"]["installed"] and not rows["claude"]["installed"]
-    assert {"key": "OPENAI_API_KEY", "present": True} in rows["codex"]["keys"]
+    assert {"key": "OPENAI_API_KEY", "label": "OpenAI", "present": True} in rows["codex"]["keys"]
     by_key = {k["key"]: k for k in snap["keys"]}
     assert by_key["OPENAI_API_KEY"]["present"]
     assert not by_key["ANTHROPIC_API_KEY"]["present"]
@@ -104,9 +136,23 @@ def test_install_sets_up_and_remembers(
     assert remembered_agents(home) == ["pi"]
 
 
+def test_install_by_alias_remembers_registry_id(
+    home: Path, monkeypatch: pytest.MonkeyPatch, fake_probe: set[str]
+) -> None:
+    calls: list[str] = []
+    monkeypatch.setattr(
+        registry_lifecycle,
+        "install_registry_agent",
+        lambda agent_id, dry_run=False: calls.append(agent_id) or agent_id,
+    )
+    result = agents.install("grok-build", setup=False)
+    assert result["agent"] == "cursor" and calls == ["cursor"]
+    assert remembered_agents(home) == ["cursor"]
+
+
 def test_install_refuses_non_lab_agent(home: Path) -> None:
     with pytest.raises(LabError, match="not an agent Settings offers"):
-        agents.install("cursor")
+        agents.install("goose")
 
 
 def test_remove_forgets(home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -123,7 +169,7 @@ def test_remove_forgets(home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
 def test_restore_reinstalls_only_missing_remembered(
     home: Path, monkeypatch: pytest.MonkeyPatch, fake_probe: set[str]
 ) -> None:
-    for agent_id in ("claude", "codex", "cursor"):  # cursor: remembered, not a Lab agent
+    for agent_id in ("claude", "codex", "goose"):  # goose: remembered, not a Lab agent
         remember_agent(home, agent_id, installed=True)
     fake_probe.add("codex")
     installed: list[str] = []

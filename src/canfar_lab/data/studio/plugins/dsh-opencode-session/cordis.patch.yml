@@ -1,7 +1,7 @@
 # dsh-opencode-session layer.
 #
 # Adds one host plugin row that attaches `x-opencode-session` to model
-# requests routed to OpenCode / OpenCode Go provider profiles.
+# requests routed to OpenCode / OpenCode Go / OpenCode Zen provider profiles.
 #
 # Configuration (row `config`, all optional):
 #   providers: [string]  provider route keys to attach the header to.
@@ -25,5 +25,6 @@
         providers:
           - opencode
           - opencode-go
+          - opencode-zen
         mode: session-id
         debug: false

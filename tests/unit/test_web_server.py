@@ -5,6 +5,7 @@ from __future__ import annotations
 import http.client
 import json
 import os
+import re
 import threading
 from collections.abc import Iterator
 from pathlib import Path
@@ -88,10 +89,27 @@ def test_page_honours_forwarded_prefix(lab: server_mod.LabServer) -> None:
     assert "frame-ancestors" in (resp.getheader("Content-Security-Policy") or "")
 
 
-def test_state_has_onboarding_and_six_agents(lab: server_mod.LabServer) -> None:
+def test_page_has_one_ai_agents_tab(lab: server_mod.LabServer) -> None:
+    """Keys and Agents are one tab; saved "keys" / "agents" choices still land on it."""
+    _, page, _ = _req(lab, "GET", "/")
+    assert isinstance(page, str)
+    tabs = re.findall(r'<button role="tab" id="tab-(\w+)" aria-controls="panel-(\w+)"', page)
+    assert tabs == [("ai", "ai"), ("code", "code"), ("cluster", "cluster")]
+    assert ">AI Agents<" in page
+    assert 'role="tabpanel" aria-labelledby="tab-ai"' in page
+    assert 'id="agents"' in page and 'id="keys"' in page  # both lists, one panel
+    assert 'TAB_ALIASES = { keys: "ai", agents: "ai", save: "code" }' in page
+    assert 'id="tab-keys"' not in page and 'id="tab-agents"' not in page
+    cache = "Package managers and coding agent cache data (pip, uv, pixi, npm, codex, claude...)"
+    assert cache in page
+
+
+def test_state_has_onboarding_and_agents(lab: server_mod.LabServer) -> None:
     status, state, _ = _req(lab, "GET", "/api/state")
     assert status == 200
-    assert [a["id"] for a in state["agents"]] == ["claude", "codex", "agy", "opencode", "pi", "omp"]
+    ids = [a["id"] for a in state["agents"]]
+    assert ids == ["claude", "codex", "agy", "cursor", "opencode", "pi", "omp"]
+    assert {a["id"]: a["label"] for a in state["agents"]}["cursor"] == "Grok Build"
     assert state["onboarding"]["steps"][0]["id"] == "studio"
     status, summary, _ = _req(lab, "GET", "/api/onboarding")
     assert "steps" not in summary and "pending" in summary
@@ -100,7 +118,7 @@ def test_state_has_onboarding_and_six_agents(lab: server_mod.LabServer) -> None:
 def test_unknown_routes_and_methods(lab: server_mod.LabServer) -> None:
     assert _req(lab, "GET", "/api/nope")[0] == 404
     assert _req(lab, "DELETE", "/api/state")[0] == 405
-    status, body, _ = _req(lab, "POST", "/api/agents/cursor/install")
+    status, body, _ = _req(lab, "POST", "/api/agents/goose/install")
     assert status == 400 and "not an agent Settings offers" in body["error"]
     assert _req(lab, "POST", "/api/agents/claude/explode")[0] == 400
 
@@ -544,3 +562,51 @@ def test_head_on_events_sends_no_body(lab: server_mod.LabServer) -> None:
 def test_tabs_with_an_unhashable_active_is_a_400(lab: server_mod.LabServer) -> None:
     status, body, _ = _req(lab, "POST", "/api/session/tabs", {"tabs": [], "active": []})
     assert status == 400 and "active" in body["error"]
+
+
+def test_cluster_worker_image_picker(
+    lab: server_mod.LabServer, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Settings → Cluster: choose the pools' worker image; junk is a 400."""
+    from canfar_lab.session import cluster
+
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("RAY_IMAGE_TAG", "26.12")
+    monkeypatch.setattr(cluster, "_older_manager_running", lambda: False)
+    monkeypatch.setattr(
+        cluster,
+        "status",
+        lambda address=None: {"ok": True, "running": False, "state": "none", "message": "none"},
+    )
+    _, state, _ = _req(lab, "GET", "/api/cluster")
+    pools = state["worker_pools"]
+    assert pools["pools"][0]["image"] == "ray-worker" and not pools["configured"]
+    status, body, _ = _req(lab, "POST", "/api/cluster/image", {"image": "specproc"})
+    assert status == 200 and body["changed"] == ["cpu"]
+    assert body["image_ref"] == "images.canfar.net/astroai/specproc:26.12"
+    _, state, _ = _req(lab, "GET", "/api/cluster")
+    assert state["worker_pools"]["pools"][0]["choice"] == "specproc"
+    assert state["worker_pools"]["configured"]
+    for bad in (
+        {"image": "not an image"},
+        {"image": "$(id)"},
+        {"image": ""},
+        {"image": 5},
+        {},
+        {"image": "improc", "pool": "nope"},
+        {"image": "improc", "pool": 3},
+    ):
+        status, body, _ = _req(lab, "POST", "/api/cluster/image", bad)
+        assert status == 400, bad
+    _, state, _ = _req(lab, "GET", "/api/cluster")
+    assert state["worker_pools"]["pools"][0]["image"] == "specproc"
+    # Writes need the header like every other write.
+    refused = _req(lab, "POST", "/api/cluster/image", {"image": "improc"}, write_header=False)
+    assert refused[0] == 403
+
+
+def test_page_has_the_worker_image_picker(lab: server_mod.LabServer) -> None:
+    _, page, _ = _req(lab, "GET", "/")
+    assert isinstance(page, str)
+    assert 'id="cluster-workers"' in page and 'api("POST", "cluster/image"' in page
+    assert "Custom image…" in page and 'aria-label="Custom worker image for pool' in page

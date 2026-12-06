@@ -6,6 +6,11 @@
 # happen in the dsh terminal, so `login` is the command to type there.
 #
 # `keys` must be names from the key catalog (`canfar lab agent keys list`).
+# They are the one source for "which provider keys does this agent read": the
+# Settings page (AI Agents tab) and `canfar lab agent keys list` both use them.
+# An agent that only signs in (no provider key) leaves `keys` empty.
+# `label` is the product name shown in Settings; the id is the registry id
+# (a renamed product keeps its id, see `aliases` in agents/*.yaml).
 # `auth_files`: files a finished OAuth login leaves behind (any one present =
 # signed in). `{data}` is $XDG_DATA_HOME or ~/.local/share. Leave it out when
 # the CLI keeps its login somewhere the Lab cannot see (keyring).
@@ -31,6 +36,11 @@ agents:
     login: agy
     auth_files: [~/.gemini/antigravity-cli/antigravity-oauth-token]
     home_installs: [~/.local/bin/agy, ~/.agy/bin]
+  - id: cursor  # registry id kept; `grok-build` is an alias
+    label: Grok Build
+    keys: []
+    login: agent login
+    home_installs: [~/.local/bin/agent, ~/.local/bin/cursor-agent, ~/.local/share/cursor-agent]
   - id: opencode
     label: OpenCode
     keys: [OPENCODE_API_KEY, OPENROUTER_API_KEY]

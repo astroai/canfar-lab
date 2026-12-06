@@ -158,6 +158,19 @@ def test_sign_in_step_names_login_command() -> None:
     assert signin["action"]["focus"] == "keys"
 
 
+def test_sign_in_step_uses_provider_labels_and_skips_key_for_login_only_agent() -> None:
+    keys = [
+        {"key": "OPENAI_API_KEY", "label": "OpenAI", "present": False},
+        {"key": "OPENROUTER_API_KEY", "label": "OpenRouter", "present": False},
+    ]
+    codex = [_agent("codex", installed=True, keys=keys)]
+    assert "(OpenAI or OpenRouter)" in _step(_build(codex), "signin")["detail"]
+    grok = [_agent("cursor", installed=True, login="agent login", keys=[])]
+    signin = _step(_build(grok), "signin")
+    assert "`agent login`" in signin["detail"] and "API key" not in signin["detail"]
+    assert "action" not in signin
+
+
 def test_ready_when_agent_ready_and_code_saved() -> None:
     agents = [_agent("claude", installed=True, remembered=True, ready=True)]
     result = _build(agents, code=SOME_CODE, snapshots=[SNAP])

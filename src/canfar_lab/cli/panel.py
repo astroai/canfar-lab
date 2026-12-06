@@ -170,7 +170,7 @@ def panel_doctor(
     ui.print_hint(f"  Keys: {keys_list}")
     if not keys:
         ui.print_error(
-            "  No keys. Add one in Studio ⚙ Settings → Keys, or run "
+            "  No keys. Add one in Studio ⚙ Settings → AI Agents, or run "
             "`canfar lab agent keys set DEEPSEEK_API_KEY`."
         )
         raise typer.Exit(1)

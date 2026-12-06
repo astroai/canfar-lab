@@ -244,3 +244,110 @@ def test_a_listing_that_finds_no_manager_still_forgets_the_address(
     monkeypatch.setattr(dash, "clear_persisted_connect_urls", lambda: cleared.append(True) or 1)
     assert cluster.status()["state"] == "none"
     assert cleared == [True]
+
+
+# --- worker images (Settings → Cluster) ---------------------------------------------
+
+
+@pytest.fixture
+def ray_home(tmp_path: Any, monkeypatch: pytest.MonkeyPatch) -> Any:
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("RAY_IMAGE_TAG", "26.12")
+    monkeypatch.setattr(cluster, "_older_manager_running", lambda: False)
+    return tmp_path
+
+
+def test_pools_without_a_cluster_config_offer_the_default(ray_home: Any) -> None:
+    view = cluster.pools()
+    assert view["configured"] is False and view["default_image"] == "ray-worker"
+    [row] = view["pools"]
+    assert (row["name"], row["image"], row["choice"]) == ("cpu", "ray-worker", "ray-worker")
+    assert row["image_ref"] == "images.canfar.net/astroai/ray-worker:26.12"
+    assert [i["value"] for i in view["images"]] == ["ray-worker", "improc", "specproc"]
+
+
+def test_chosen_image_is_saved_with_the_pools_and_start_reuses_it(ray_home: Any) -> None:
+    from canfar_workload.cluster_config import load_cluster_config
+
+    result = cluster.set_worker_image("improc")
+    assert result["changed"] == ["cpu"] and result["pools"] == ["cpu"]
+    assert result["image_ref"] == "images.canfar.net/astroai/improc:26.12"
+    config = load_cluster_config()
+    assert config is not None and config.pools["cpu"].image == "improc"
+    # What `cluster start` (Studio's Start: no pool arguments) builds from it.
+    again = wl._requested_config(
+        previous=config,
+        name=None,
+        mode=None,
+        pools=None,
+        pools_file=None,
+        legacy={k: None for k in ("min_workers", "max_workers", "cores", "ram", "gpus")},
+        idle_timeout_minutes=None,
+        autoscaler_version=None,
+        gcs_reconnect_timeout_s=None,
+    )
+    assert again.pools["cpu"].image == "improc"
+    assert wl.config_changes(config, again) == ([], [])
+    view = cluster.pools()
+    assert view["configured"] and view["pools"][0]["choice"] == "improc"
+    assert cluster.set_worker_image("improc")["changed"] == []
+
+
+def test_custom_image_and_one_pool(ray_home: Any) -> None:
+    from canfar_workload.cluster_config import ClusterConfig, save_cluster_config
+    from canfar_workload.pools import parse_pool_spec
+
+    save_cluster_config(
+        ClusterConfig(pools={"cpu": parse_pool_spec("cpu"), "cpu-io": parse_pool_spec("cpu-io")})
+    )
+    ref = "images.canfar.net/myproj/ray-mine:1.2"
+    result = cluster.set_worker_image(ref, "cpu")
+    assert result["pools"] == ["cpu"] and result["image_ref"] == ref
+    rows = {r["name"]: r for r in cluster.pools()["pools"]}
+    assert rows["cpu"]["choice"] == "custom" and rows["cpu"]["image"] == ref
+    assert rows["cpu-io"]["image"] == "improc"
+    with pytest.raises(LabError, match="no pool 'gpu'"):
+        cluster.set_worker_image("improc", "gpu")
+
+
+@pytest.mark.parametrize("junk", ["", "a b", "$HOME/img:1", "img;reboot", "UPPER/case:1"])
+def test_junk_image_is_refused_and_nothing_written(ray_home: Any, junk: str) -> None:
+    from canfar_workload.cluster_config import load_cluster_config
+
+    with pytest.raises(LabError):
+        cluster.set_worker_image(junk)
+    assert load_cluster_config() is None
+
+
+def test_retired_image_name_is_read_as_improc(ray_home: Any) -> None:
+    result = cluster.set_worker_image("ray-worker-improc")
+    assert result["image"] == "improc"
+    assert result["notes"] and "retired" in result["notes"][0]
+
+
+def test_no_config_with_an_older_manager_running_is_refused(
+    ray_home: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Its manager reads no cluster.json; writing one would hide that from Start."""
+    from canfar_workload.cluster_config import load_cluster_config
+
+    monkeypatch.setattr(cluster, "_older_manager_running", lambda: True)
+    with pytest.raises(LabError, match="older canfar-lab"):
+        cluster.set_worker_image("improc")
+    assert load_cluster_config() is None
+
+
+def test_live_pools_carry_the_block_reason(ray_home: Any) -> None:
+    import json
+
+    from canfar_workload.cluster_config import load_cluster_config
+
+    cluster.set_worker_image("specproc")
+    config = load_cluster_config()
+    assert config is not None
+    blocked = "images.canfar.net/astroai/specproc:26.12 cannot be a Ray worker: ..."
+    config.status_path.write_text(
+        json.dumps({"pools": {"cpu": {"running": 0, "pending": 0, "blocked": blocked}}})
+    )
+    assert cluster.pools(live=True)["pools"][0]["blocked"] == blocked
+    assert "blocked" not in cluster.pools(live=False)["pools"][0]  # stale when not running

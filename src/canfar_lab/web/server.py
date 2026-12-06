@@ -15,6 +15,7 @@ Routes (all JSON unless noted)::
     POST   /api/snapshots/<n>/restore  job: restore {"overwrite"?, "install_envs"?}
     DELETE /api/snapshots/<n>
     POST   /api/cluster/start|stop   job
+    POST   /api/cluster/image        {"image", "pool"?}: the pools' worker image (cluster.json)
     GET    /api/workspace            code/cache dir settings and what they resolve to
     POST   /api/workspace/code-dir   {"mode", "path"?, "copy"?}; copy -> job
     POST   /api/workspace/options    {"autosave"?, "interval_min"?, "keep"?,
@@ -87,20 +88,26 @@ def _same(given: str, token: str) -> bool:
 
 
 def session_info() -> dict[str, Any]:
-    """Session id, $SCRATCH and its free space, for the page header."""
-    import shutil
+    """Session id and $SCRATCH space, for the page header.
 
+    ``scratch_free`` is only set when it is this session's: on CANFAR,
+    statvfs on ``/scratch`` is the node's disk (see
+    :mod:`canfar_lab.core.scratch_space`), so the header shows what the
+    session used instead, against ``scratch_limit`` when known.
+    """
+    from canfar_lab.core.scratch_space import scratch_space
     from canfar_lab.session import snapshots
 
     scratch = snapshots.scratch_dir()
-    free = None
-    if scratch is not None:
-        with contextlib.suppress(OSError):
-            free = shutil.disk_usage(scratch).free
+    space = scratch_space(scratch) or {}
     return {
         "id": (os.environ.get("skaha_sessionid") or "").strip() or None,  # noqa: SIM112
         "scratch": str(scratch) if scratch else None,
-        "scratch_free": free,
+        "scratch_free": space.get("free"),
+        "scratch_used": space.get("used"),
+        "scratch_limit": space.get("limit"),
+        "scratch_shared": bool(space.get("shared")),
+        "scratch_fs_free": space.get("fs_free"),
         "home": str(Path.home()),
     }
 
@@ -280,9 +287,14 @@ def cluster_state() -> dict[str, Any]:
     from canfar_lab.session import cluster
 
     status = cluster.status()
-    status.pop("raw", None)
-    jobs = cluster.jobs(status.get("address"), limit=10) if status.get("running") else {"jobs": []}
-    return {**status, "jobs": jobs.get("jobs") or []}
+    raw = status.pop("raw", None) or {}
+    running = bool(status.get("running"))
+    jobs = cluster.jobs(status.get("address"), limit=10) if running else {"jobs": []}
+    try:
+        workers = cluster.pools(raw.get("autoscaler"), live=running)
+    except Exception as exc:  # noqa: BLE001 — the status card must still render
+        workers = {"error": f"{type(exc).__name__}: {exc}", "pools": [], "images": []}
+    return {**status, "jobs": jobs.get("jobs") or [], "worker_pools": workers}
 
 
 # --------------------------------------------------------------------------
@@ -497,6 +509,7 @@ _ROUTES: list[tuple[str, re.Pattern[str], str]] = [
     ("POST", re.compile(r"/api/snapshots/(?P<name>[^/]+)/restore"), "snapshot_restore"),
     ("DELETE", re.compile(r"/api/snapshots/(?P<name>[^/]+)"), "snapshot_delete"),
     ("POST", re.compile(r"/api/cluster/(?P<verb>start|stop)"), "cluster_verb"),
+    ("POST", re.compile(r"/api/cluster/image"), "cluster_image"),
     ("POST", re.compile(r"/api/model/(?P<which>local|provider)"), "model_use"),
     ("GET", re.compile(r"/api/workspace"), "workspace"),
     ("POST", re.compile(r"/api/workspace/code-dir"), "workspace_code_dir"),
@@ -808,6 +821,20 @@ class LabHandler(BaseHTTPRequestHandler):
 
     def _r_cluster_verb(self, *, verb: str, query: dict[str, list[str]]) -> None:
         self._job_reply(start_action(self.lab.runner, f"cluster_{verb}"))
+
+    def _r_cluster_image(self, *, query: dict[str, list[str]]) -> None:
+        from canfar_lab.session import cluster
+
+        body = self._body()
+        image, pool = body.get("image"), body.get("pool")
+        if not isinstance(image, str) or not image.strip():
+            raise LabError("'image' must be ray-worker, improc, specproc or an image reference.")
+        if pool is not None and (not isinstance(pool, str) or not pool):
+            raise LabError("'pool' must be a pool name.")
+        busy = self.lab.runner.latest()
+        if busy is not None and busy.state == "running" and busy.kind == "cluster":
+            raise Busy("The cluster is starting or stopping: choose the image when it is done.")
+        self._json(HTTPStatus.OK, cluster.set_worker_image(image, pool))
 
     def _r_workspace(self, *, query: dict[str, list[str]]) -> None:
         self._json(HTTPStatus.OK, {"ok": True, **_workspace_state()})

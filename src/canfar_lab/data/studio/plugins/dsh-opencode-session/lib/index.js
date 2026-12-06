@@ -39,7 +39,7 @@ const SESSION_HEADER = 'x-opencode-session'
 // installed pi-ai catalog provider keeps that provider's id as its route key,
 // so both catalog ids are covered; users who route OpenCode through a custom
 // provider key add it through config.
-const DEFAULT_PROVIDERS = ['opencode', 'opencode-go']
+const DEFAULT_PROVIDERS = ['opencode', 'opencode-go', 'opencode-zen']
 
 function resolveConfig(config = {}) {
   const providers = Array.isArray(config.providers) && config.providers.length > 0

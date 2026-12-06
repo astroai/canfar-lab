@@ -14,6 +14,8 @@ from canfar_workload import cluster_config as cc
 from canfar_workload.pools import (
     BUILTIN_POOLS,
     NodePool,
+    check_worker_image,
+    image_notes,
     parse_pool_spec,
     pool_resource_name,
     ray_memory_split,
@@ -33,6 +35,9 @@ def test_builtin_pools_are_valid_and_typed() -> None:
     assert BUILTIN_POOLS["cpu-io"].flexible
     assert not BUILTIN_POOLS["mem-xl"].flexible
     assert BUILTIN_POOLS["gpu"].gpus == 1
+    # cpu-io runs the improc science image (Ray in its venv); the rest ray-worker.
+    assert BUILTIN_POOLS["cpu-io"].image == "improc"
+    assert {p.image for n, p in BUILTIN_POOLS.items() if n != "cpu-io"} == {"ray-worker"}
 
 
 def test_fixed_pool_falls_back_to_flexible() -> None:
@@ -72,10 +77,15 @@ def test_ray_resources_and_memory_split() -> None:
     ("spec", "check"),
     [
         ("cpu-io", lambda p: p.max_workers == 8 and p.flexible),
+        ("cpu-io:max=16", lambda p: p.max_workers == 16 and p.image == "improc"),
+        ("cpu:image=specproc", lambda p: p.image == "specproc"),
         (
-            "cpu-io:max=16,image=ray-worker-improc",
-            lambda p: p.max_workers == 16 and p.image == "ray-worker-improc",
+            "cpu:image=images.canfar.net/me/ray-mine:1.0",
+            lambda p: p.image == "images.canfar.net/me/ray-mine:1.0",
         ),
+        # Retired name: read as improc (a tag is kept).
+        ("cpu-io:image=ray-worker-improc", lambda p: p.image == "improc"),
+        ("cpu:image=ray-worker-improc:26.11", lambda p: p.image == "improc:26.11"),
         (
             "mine:cores=3,ram=12,max=2,fixed,res.io=1,label.team=x,pending=5",
             lambda p: (
@@ -92,7 +102,18 @@ def test_parse_pool_spec(spec: str, check) -> None:  # noqa: ANN001
 
 @pytest.mark.parametrize(
     "spec",
-    ["nosuch", "cpu:bogus=1", "Bad_Name:cores=1", "cpu:min=5,max=1", "cpu:res.CPU=2", "cpu:junk"],
+    [
+        "nosuch",
+        "cpu:bogus=1",
+        "Bad_Name:cores=1",
+        "cpu:min=5,max=1",
+        "cpu:res.CPU=2",
+        "cpu:junk",
+        "cpu:image=",
+        "cpu:image=Not An Image",
+        "cpu:image=improc;rm -rf",
+        "cpu:image=$HOME/x:1",
+    ],
 )
 def test_parse_pool_spec_rejects(spec: str) -> None:
     with pytest.raises(ValueError):
@@ -186,12 +207,14 @@ def test_load_pools_file(tmp_path: Path) -> None:
     path.write_text(
         "pools:\n"
         "  cpu-io: {image: ray-worker-improc, max_workers: 12}\n"
+        "  sp: {image: specproc}\n"
         "  big: {from: mem-xl, ram_gb: 96}\n"
         "  tiny: {cores: 1, ram_gb: 2}\n",
         encoding="utf-8",
     )
     pools = cc.load_pools_file(path)
-    assert pools["cpu-io"].image == "ray-worker-improc" and pools["cpu-io"].max_workers == 12
+    assert pools["cpu-io"].image == "improc" and pools["cpu-io"].max_workers == 12
+    assert pools["sp"].image == "specproc"
     assert pools["big"].ram_gb == 96 and not pools["big"].flexible
     assert pools["tiny"].cores == 1
     path.write_text("pools: {x: {from: nope}}\n", encoding="utf-8")
@@ -200,11 +223,50 @@ def test_load_pools_file(tmp_path: Path) -> None:
 
 
 def test_expand_image(home: Path) -> None:
-    assert (
-        cc.expand_image("ray-worker-improc") == "images.canfar.net/astroai/ray-worker-improc:26.12"
-    )
+    assert cc.expand_image("improc") == "images.canfar.net/astroai/improc:26.12"
+    assert cc.expand_image("specproc") == "images.canfar.net/astroai/specproc:26.12"
+    assert cc.expand_image("ray-worker") == "images.canfar.net/astroai/ray-worker:26.12"
     assert cc.expand_image("ray-worker:dev") == "images.canfar.net/astroai/ray-worker:dev"
     assert cc.expand_image("example.org/p/i:1") == "example.org/p/i:1"
+    digest = "sha256:" + "a" * 64
+    assert cc.expand_image(f"improc@{digest}") == f"images.canfar.net/astroai/improc@{digest}"
+
+
+@pytest.mark.parametrize(
+    "image",
+    [
+        "ray-worker",
+        "improc",
+        "specproc:26.12",
+        "images.canfar.net/astroai/improc:26.12",
+        "localhost:5000/me/img",
+        "ghcr.io/org/sub/name:v1.2-rc_3",
+        "images.canfar.net/me/img@sha256:" + "0" * 64,
+    ],
+)
+def test_worker_image_references_accepted(image: str) -> None:
+    assert check_worker_image(image) is None
+
+
+@pytest.mark.parametrize(
+    "image",
+    ["", "Improc", "improc:", "a b", "x/../y", "img:tag with space", "$IMG", "img;id", "a" * 300],
+)
+def test_worker_image_junk_rejected(image: str) -> None:
+    assert check_worker_image(image)
+
+
+def test_retired_image_in_old_cluster_json_reads_as_improc(home: Path) -> None:
+    """cluster.json written before the retirement names ray-worker-improc."""
+    config = cc.ClusterConfig(pools={"cpu-io": parse_pool_spec("cpu-io")})
+    cc.save_cluster_config(config)
+    data = json.loads(config.config_path.read_text())
+    data["pools"]["cpu-io"]["image"] = "ray-worker-improc"
+    config.config_path.write_text(json.dumps(data))
+    with image_notes() as notes:
+        loaded = cc.load_cluster_config()
+    assert loaded is not None and loaded.pools["cpu-io"].image == "improc"
+    assert len(notes) == 1 and "retired" in notes[0] and "'improc'" in notes[0]
 
 
 def test_legacy_env_becomes_one_fixed_pool(home: Path) -> None:

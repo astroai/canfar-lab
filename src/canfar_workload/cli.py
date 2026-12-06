@@ -817,7 +817,9 @@ def cluster_start_payload(
     waiting for a Pending manager can take longer than the lock's staleness
     age, after which another session would break the lock and race this one.
     """
-    with _cluster_control_lock():
+    from .pools import image_notes
+
+    with _cluster_control_lock(), image_notes() as notes:
         started = _cluster_start_locked(
             address=address,
             legacy={
@@ -838,13 +840,18 @@ def cluster_start_payload(
             force=force,
         )
     say = progress or (lambda _line: None)
+    for note in notes:
+        say(note)
     if started["created_manager"]:
         config = started["config"]
         say(
             f"started a {config.mode} ray-manager session ({_MANAGER_SESSION_NAME}); "
             "a new session usually takes 1-3 minutes"
         )
-    return _cluster_start_wait(address=address, timeout=timeout, progress=say, **started)
+    result = _cluster_start_wait(address=address, timeout=timeout, progress=say, **started)
+    if notes:
+        result["notes"] = notes
+    return result
 
 
 def _cluster_start_locked(
@@ -992,6 +999,7 @@ def _cluster_start_wait(
 ) -> dict[str, Any]:
     """Wait for the manager to answer and build the result (no lock held)."""
     say = progress or (lambda _line: None)
+    from .cluster_config import expand_image
     from .dashboard import persist_connect_url, resolve_dashboard_url
 
     found = address or ""
@@ -1053,6 +1061,7 @@ def _cluster_start_wait(
         "pools": {
             pool.name: {
                 "image": pool.image,
+                "image_ref": expand_image(pool.image),
                 "shape": pool.shapes()[0].describe(),
                 "min_workers": pool.min_workers,
                 "max_workers": pool.max_workers,
@@ -1164,8 +1173,8 @@ def cluster_cmd_start(
         typer.Option(
             "--pool",
             help="Worker pool (repeat): a built-in (cpu, cpu-io, mem-xl, gpu) or "
-            "NAME:cores=4,ram=16,max=8,image=ray-worker-improc,fixed. Replaces the "
-            "cluster's pools.",
+            "NAME:cores=4,ram=16,max=8,image=improc,fixed. image: ray-worker (default), "
+            "improc, specproc, or a full image:tag with Ray. Replaces the cluster's pools.",
         ),
     ] = None,
     pools_file: Annotated[
@@ -1236,7 +1245,8 @@ def cluster_cmd_start(
 
     Examples:
       canfar lab cluster start
-      canfar lab cluster start --pool cpu-io:image=ray-worker-improc,max=16 --pool mem-xl
+      canfar lab cluster start --pool cpu-io:max=16 --pool mem-xl
+      canfar lab cluster start --pool cpu:image=specproc,max=4
       canfar lab cluster start --pools-file pools.yaml --mode contributed
     """
     import httpx
@@ -1356,7 +1366,11 @@ def _print_autoscaler(auto: dict[str, Any]) -> None:
         }
         if any(counters.values()):
             print("       " + "  ".join(f"{k} {v}" for k, v in counters.items()))
-        if pool.get("backoff_s"):
+        if pool.get("image"):
+            print(f"       image {pool['image']}")
+        if pool.get("blocked"):
+            print(f"       BLOCKED: {pool['blocked']}")
+        elif pool.get("backoff_s"):
             print(
                 f"       backing off {pool['backoff_s']}s after "
                 f"{pool.get('consecutive_failures', 0)} refused launch(es), "
@@ -1423,12 +1437,13 @@ def cluster_cmd_status(
 
 def cluster_pools_payload() -> dict[str, Any]:
     """Built-in pools and the active cluster's pools — CLI + MCP shared."""
-    from .cluster_config import load_cluster_config
+    from .cluster_config import expand_image, load_cluster_config
     from .pools import BUILTIN_POOLS, pool_resource_name
 
     def row(pool: Any) -> dict[str, Any]:
         return {
             "image": pool.image,
+            "image_ref": expand_image(pool.image),
             "shapes": [s.describe() for s in pool.shapes()],
             "gpus": pool.gpus,
             "min_workers": pool.min_workers,

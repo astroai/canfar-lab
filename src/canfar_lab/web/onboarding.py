@@ -144,17 +144,20 @@ def _signin_step(agents: list[dict[str, Any]]) -> dict[str, Any] | None:
     if not waiting:
         return {**step, "status": "done", "detail": f"{_names(installed)} can reach a model."}
     first = waiting[0]
-    keys = [k["key"] for k in first["keys"]]
+    # The provider names the key list shows (same rows), e.g. "OpenAI or OpenRouter".
+    keys = list(dict.fromkeys(k.get("label") or k["key"] for k in first["keys"]))
     detail = f"Run `{first['login']}` in the Terminal tab and follow the sign-in link"
     detail += f", or paste an API key ({' or '.join(keys)})." if keys else "."
-    return {
+    out = {
         **step,
         "status": "todo",
         "detail": detail,
         "agent": first["id"],
         "command": first["login"],
-        "action": {"label": "Add a key instead", "focus": "keys", "agent": first["id"]},
     }
+    if keys:  # a sign-in-only agent (Grok Build) has no key to add
+        out["action"] = {"label": "Add a key instead", "focus": "keys", "agent": first["id"]}
+    return out
 
 
 def _saved_since(snapshot: dict[str, Any] | None, started_at: float | None) -> bool:

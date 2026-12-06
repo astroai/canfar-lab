@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import os
-import shutil
 import socket
 import subprocess
 import sys
@@ -156,14 +155,12 @@ def studio_status_cmd(
         for key, svc in services.items():
             if laptop and key != "agent":
                 svc["session_only"] = True
-        scratch_dir = os.environ.get("SCRATCH", "/scratch")
-        scratch_free_gb = 0.0
-        if os.path.isdir(scratch_dir):
-            try:
-                usage = shutil.disk_usage(scratch_dir)
-                scratch_free_gb = round(usage.free / (1024**3), 1)
-            except OSError:
-                pass
+        from canfar_lab.core.scratch_space import scratch_space
+
+        scratch_dir = Path(os.environ.get("SCRATCH", "/scratch"))
+        # On CANFAR, statvfs is the node's disk: report only what is known.
+        space = scratch_space(scratch_dir if scratch_dir.is_dir() else None) or {}
+        gb = lambda n: None if n is None else round(n / (1024**3), 1)  # noqa: E731
         session_id = os.environ.get("SKAHA_SESSIONID") or os.environ.get("skaha_sessionid")  # noqa: SIM112
         prefix = f"/session/contrib/{session_id}" if session_id else None
         status_data = {
@@ -173,7 +170,9 @@ def studio_status_cmd(
             "services": services,
             "resources": {
                 "cpus": os.cpu_count() or 1,
-                "scratch_free_gb": scratch_free_gb,
+                "scratch_free_gb": gb(space.get("free")),
+                "scratch_used_gb": gb(space.get("used")),
+                "scratch_limit_gb": gb(space.get("limit")),
             },
             "laptop": laptop,
         }
@@ -228,14 +227,29 @@ def studio_status_cmd(
 
     res_raw = status_data.get("resources")
     res: dict[str, Any] = res_raw if isinstance(res_raw, dict) else {}
-    scratch_free = res.get("scratch_free_gb", 0)
     cpus = res.get("cpus", 1)
     if laptop:
         agent_svc = services_map.get("agent") or {}
         ui.print_hint(f"Chat: http://127.0.0.1:{agent_svc.get('port', CHAT_PORT)}/")
         ui.print_hint("The other tabs exist only in a CANFAR Studio session.")
     else:
-        ui.print_hint(f"Resources: {cpus} CPU cores | Scratch free: {scratch_free} GB")
+        ui.print_hint(f"Resources: {cpus} CPU cores | Scratch: {_scratch_text(res)}")
+
+
+def _scratch_text(res: dict[str, Any]) -> str:
+    """``12.0 GB free``, or what this session used when free is not knowable."""
+    free, used, limit = (
+        res.get("scratch_free_gb"),
+        res.get("scratch_used_gb"),
+        res.get("scratch_limit_gb"),
+    )
+    if free is not None:
+        return f"{free} GB free" + (f" of {limit} GB" if limit else "")
+    if used is not None:
+        return f"{used} GB used" + (
+            f" of {limit} GB" if limit else " (limit not visible from the session)"
+        )
+    return "unknown"
 
 
 @studio_app.callback(invoke_without_command=True)

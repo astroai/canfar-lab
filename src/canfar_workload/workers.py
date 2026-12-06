@@ -8,6 +8,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from canfar_workload.canfar_ops import CanfarOps
+from canfar_workload.pools import WORKER_ENTRYPOINT
 from canfar_workload.ray_cluster import count_live_nodes, ray_address, wait_for_node_count
 from canfar_workload.settings import ManagerSettings, manager_pod_ip
 from canfar_workload.state_store import ClusterState, StateStore, WorkerRecord
@@ -87,6 +88,7 @@ def launch_worker(
     store.log_event("worker_launch_start", name=worker_name, image=settings.worker_image)
     launch = canfar.create_headless(
         name=worker_name,
+        cmd=WORKER_ENTRYPOINT,
         image=settings.worker_image,
         cores=cores,
         ram=ram_gb,
