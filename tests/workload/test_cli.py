@@ -105,17 +105,23 @@ def test_cli_run_script(monkeypatch, tmp_path: Path) -> None:
     assert "ok" in result.stdout
 
 
+def _plain(text: str) -> str:
+    """Error box text without colours, borders or wrapping."""
+    text = re.sub(r"\x1b\[[0-9;]*m", "", text)
+    return " ".join(re.sub(r"[│╭╮╰╯─]", " ", text).split())
+
+
 def test_cli_run_options_go_before_the_script(tmp_path: Path) -> None:
     script = tmp_path / "train.py"
     script.write_text("print(1)\n")
     # The old order would hand --cpus to the script: refused, with the fix.
     result = runner.invoke(app, ["run", str(script), "--cpus", "2"])
     assert result.exit_code == 2
-    assert "Put `canfar lab run` options first" in result.output
+    assert "Put `canfar lab run` options first" in _plain(result.output)
     result = runner.invoke(app, ["run", "--maxfail", "0.1", str(script)])
-    assert result.exit_code == 2 and "add -n N" in result.output
+    assert result.exit_code == 2 and "add -n N" in _plain(result.output)
     result = runner.invoke(app, ["run", "echo", "hi"])
-    assert result.exit_code == 2 and "run -n 1 echo hi" in result.output
+    assert result.exit_code == 2 and "run -n 1 echo hi" in _plain(result.output)
 
 
 def test_cli_run_passes_arguments_after_double_dash(monkeypatch, tmp_path: Path) -> None:
