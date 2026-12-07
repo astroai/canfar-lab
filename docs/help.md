@@ -39,7 +39,7 @@ See USAGE.md → Code propagation (sessions + jobs).
 
 ```text
 1. canfar lab cluster start
-2. canfar lab run train.py --cpus 2
+2. canfar lab run --cpus 2 train.py
 3. canfar lab cluster status
 ```
 
@@ -73,7 +73,7 @@ canfar lab kernel ensure
 canfar lab cluster start
 canfar lab cluster status
 canfar lab cluster stop
-canfar lab run train.py --cpus 2
+canfar lab run --cpus 2 train.py
 canfar lab jobs list
 canfar lab agent setup
 canfar lab agent install kilo

@@ -1,4 +1,4 @@
-"""Client side of ``canfar lab array``: stage a run in its ledger dir.
+"""Client side of ``canfar lab run -n``: stage a run in its ledger dir.
 
 The Ray driver does not import the manifest loader or anything else from
 canfar-lab: the client writes what it needs next to the ledger, so the
@@ -7,8 +7,8 @@ cluster's head and workers may carry another canfar-lab version, or none.
 - ``spec.json``: the run as JSON: ``replicas`` and a command
   (:func:`replicas_spec`), or a manifest's units, cmd, args, env,
   done_marker, retries and ``ray:`` block (:func:`manifest_spec`);
-- ``_runtime/canfar_workload/``: copies of :mod:`array_ledger` and
-  :mod:`array_ray` (standard library only, plus Ray). The Ray job ships it
+- ``_runtime/canfar_workload/``: copies of :mod:`replicas_ledger` and
+  :mod:`replicas_ray` (standard library only, plus Ray). The Ray job ships it
   as its working_dir.
 """
 
@@ -23,11 +23,11 @@ from dataclasses import asdict
 from pathlib import Path
 from typing import Any
 
-from canfar_workload.array_ledger import atomic_write_text
 from canfar_workload.fanout import Manifest
+from canfar_workload.replicas_ledger import atomic_write_text
 
 RUNTIME_DIR = "_runtime"
-_RUNTIME_MODULES = ("array_ledger.py", "array_ray.py")
+_RUNTIME_MODULES = ("replicas_ledger.py", "replicas_ray.py")
 
 
 def manifest_spec(manifest: Manifest) -> dict[str, Any]:
@@ -63,7 +63,13 @@ def run_name(command: list[str], replicas: int, cwd: str | None) -> str:
     """
     base = "run"
     for word in command:
-        if word in _RUNNERS or word.startswith("-") or "=" in word:
+        prog = Path(word).name  # /usr/bin/python3.13 is a runner too
+        if word == "-c":  # inline code (sh -c, python -c): name it after the runner
+            break
+        if prog in _RUNNERS or re.fullmatch(r"python[0-9.]*", prog):
+            base = re.sub(r"[0-9.]+$", "", prog) if prog not in {"run", "-m", "-u"} else base
+            continue
+        if word.startswith("-") or "=" in word:
             continue
         base = Path(word).stem or base
         break
@@ -86,7 +92,7 @@ def replicas_spec(
     """A run of *command* *replicas* times, like ``canfar create batch --replicas``.
 
     Each replica gets ``CANFAR_REPLICA_INDEX`` and ``CANFAR_REPLICA_COUNT``
-    (see :func:`canfar_workload.array_ledger.unit_env`). *retries* is 0 as
+    (see :func:`canfar_workload.replicas_ledger.unit_env`). *retries* is 0 as
     for a batch replica; tasks lost with a worker still run again.
     """
     if replicas < 1:
@@ -115,7 +121,7 @@ def stage(root: Path, run: Manifest | dict[str, Any]) -> Path:
     pkg = runtime / "canfar_workload"
     pkg.mkdir(parents=True, exist_ok=True)
     (pkg / "__init__.py").write_text(
-        '"""canfar lab array runtime (copied by the client; standard library only)."""\n',
+        '"""canfar lab run -n runtime (copied by the client; standard library only)."""\n',
         encoding="utf-8",
     )
     here = Path(__file__).resolve().parent

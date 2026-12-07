@@ -1,6 +1,6 @@
 """A unit ledger that stays cheap past 100k units: append-only events + snapshots.
 
-``canfar lab array`` and :func:`canfar_workload.array_ray.ray_array` keep
+``canfar lab run -n`` and :func:`canfar_workload.replicas_ray.ray_map` keep
 their progress here. (``canfar lab fanout`` keeps the per-session
 :class:`canfar_workload.fanout.Ledger`, which it rewrites every step; that is
 fine for the hundreds of sessions Skaha will run at once, not for 100k Ray
@@ -25,14 +25,14 @@ Folding rules, so the events files can be merged in any order:
 
 - ``done`` is final: nothing moves a unit out of it;
 - ``failed`` is final for this run, except that :meth:`EventLedger.requeue_failed`
-  (``array run --retry-failed``) writes a snapshot with those units queued;
+  (``run -n N --retry-failed``) writes a snapshot with those units queued;
 - otherwise the latest event of a unit wins (``t``, then file order).
 
 Event line: ``{"t": 1733500000.1, "u": "<unit>", "e": "<event>", ...}`` where
 ``e`` is ``start``, ``done``, ``fail`` (a failed attempt; the unit may run
 again), ``failed`` (out of retries), ``lost`` (the Ray worker or node
 died under it; separate budget from ``retries``), ``cancel`` (stopped by
-``array cancel``; the attempt is given back) or ``skip`` (done marker
+``jobs stop``; the attempt is given back) or ``skip`` (done marker
 present). Optional fields: ``a`` attempt, ``l`` lost count, ``n`` node,
 ``d`` seconds in the command, ``q`` seconds from submit to result, ``x``
 error text, ``r`` a small JSON result.
@@ -53,7 +53,7 @@ from pathlib import Path
 from typing import Any
 
 # Stdlib only: this module is shipped to a Ray head and workers that may not
-# have canfar-lab installed (see canfar_workload.array_runtime).
+# have canfar-lab installed (see canfar_workload.replicas_runtime).
 
 SNAPSHOT = "snapshot.json"
 _EVENTS_RE = re.compile(r"^events-([A-Za-z0-9_.-]+)\.jsonl$")
@@ -240,7 +240,7 @@ def writer_id(prefix: str) -> str:
 
 @dataclass
 class EventLedger:
-    """Read side (fold) and write side (append) of an array ledger."""
+    """Read side (fold) and write side (append) of a replica run's ledger."""
 
     root: Path
     units: dict[str, UnitRecord] = field(default_factory=dict)

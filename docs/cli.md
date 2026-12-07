@@ -66,16 +66,22 @@ canfar lab clone owner/repo --dir ~/src
 canfar lab clone owner/repo --dir /arc/projects/mygroup
 ```
 
-### `canfar lab run SCRIPT`
+### `canfar lab run`
 
-Run a Python script on the Ray cluster and wait until it finishes. Discovers
-the Running ray-manager automatically (or uses `CANFAR_RAY_JOBS_ADDRESS` /
-`--address` if set). Inside the manager, localhost is the default. Do not use
-`ray job submit`.
+`canfar lab run SCRIPT` runs a Python script on your Ray cluster and waits
+until it finishes. `canfar lab run -n N COMMAND` runs a command N times
+([replicas](#canfar-lab-run--n-n-replicas)). Both start your cluster if none
+is running. Discovers the Running ray-manager automatically (or uses
+`CANFAR_RAY_JOBS_ADDRESS` / `--address` if set). Inside the manager,
+localhost is the default. Do not use `ray job submit`.
+
+Options go before the script; everything after it is the script's (a first
+`--` after it is dropped). A run option written after the script, as in
+`canfar lab run train.py --cpus 2`, is refused with the right order.
 
 ```bash
-canfar lab run train.py --cpus 2
-canfar lab run src/train.py --cpus 2 --gpus 1 --memory 8GiB -- --epochs 3
+canfar lab run --cpus 2 train.py
+canfar lab run --cpus 2 --gpus 1 --memory 8GiB src/train.py --epochs 3
 ```
 
 The script's folder (or `--cwd`) is uploaded as the job's working directory.
@@ -195,25 +201,47 @@ looked up by ID; one Skaha has no record of is retried after two minutes,
 since nothing says whether it finished: set `done_marker` when a unit must
 not run twice.
 
-### `canfar lab array`
+### `canfar lab run -n N`: replicas
 
 A command run many times as Ray tasks on your cluster, like
 `canfar create batch --replicas N` (the same flags and environment, so the
-same script runs either way), with a ledger on `/arc` that resumes.
+same script runs either way), with a ledger that resumes.
 
 ```bash
-canfar lab array run -n 1000 python fit.py
-canfar lab array run -n 500 --maxfail 0.1 --cpu 2 --memory 8 -- ./reduce.sh --deep
-canfar lab array status            # your runs, the latest first
-canfar lab array logs              # the first failed replica of the latest run
+canfar lab run -n 1000 python fit.py
+canfar lab run -n 500 --maxfail 0.1 --cpus 2 --memory 8 ./reduce.sh --deep
+canfar lab jobs                    # your runs (the latest first), then other jobs
+canfar lab jobs logs               # the first failed replica of the latest run
 ```
+
+`canfar lab run -n N COMMAND...` runs COMMAND N times and follows it to the
+end. Each replica gets `CANFAR_REPLICA_INDEX` (0..N-1), `CANFAR_REPLICA_COUNT`
+and the older 1-based `REPLICA_ID`/`REPLICA_COUNT`, and runs in your current
+folder. Options: `--maxfail F` (0-1: stop once that share failed), `--cpus`,
+`--memory` (8 or 8GiB) and `--gpus` (per replica), `--timeout S` (per
+replica), `--env K=V`, `--retries N` (reruns of a non-zero exit; default 0, as
+a batch), `--name`, `--manifest FILE` (a manifest's units instead),
+`--ledger DIR`, `--max-in-flight N`, `--retry-failed`, `--no-logs`,
+`--detach`, `--local` (a local Ray here), `--address`, `--poll S`,
+`--dry-run`. Ctrl-C stops following, not the run.
+
+### `canfar lab jobs`
+
+Your runs and the cluster's Ray jobs. A name with a replica run folder is a
+replica run; any other name is a Ray job.
 
 | Command | What it does |
 |---------|----------------|
-| `array run -n N COMMAND...` | Run COMMAND N times and follow it to the end. Each replica gets `CANFAR_REPLICA_INDEX` (0..N-1), `CANFAR_REPLICA_COUNT` and the older 1-based `REPLICA_ID`/`REPLICA_COUNT`, and runs in your current folder. Starts your cluster if none is running. Options: `--maxfail F` (0-1: stop once that share failed), `--cpu`, `--memory` (GiB, per replica), `--env K=V`, `--retries N` (reruns of a non-zero exit; default 0, as a batch), `--name`, `--manifest FILE` (a manifest's units instead), `--ledger DIR`, `--max-in-flight N`, `--retry-failed`, `--no-logs`, `--detach`, `--local` (a local Ray here), `--address`, `--poll S`, `--dry-run` |
-| `array status [RUN]` | Without RUN: your runs, one line each. With a run name (or `--ledger DIR`, or the manifest): counts, whether it is going, failed replicas with their last error (`--json`, `--watch`) |
-| `array logs [RUN] [--replica N]` | One replica's output (the last 1 MB; default: the first failed) |
-| `array cancel [RUN]` | Stop it; unfinished replicas go back to waiting, and `run` again resumes |
+| `jobs` (or `jobs list`) | Your replica runs, one line each, then the cluster's other jobs |
+| `jobs status [NAME]` | A replica run: counts, whether it is going, failed replicas with their last error (`--json`, `--watch`, `--ledger DIR`). A job: its status |
+| `jobs logs [NAME] [--replica N]` | One replica's output (the last 1 MB; default: the first failed), or a job's log |
+| `jobs wait NAME` | Wait until it ends |
+| `jobs stop NAME` | Stop it; a replica run's unfinished replicas go back to waiting, and the same `run` again resumes |
+| `jobs submit --cmd '...'` | Start a command as one Ray job without waiting |
+
+The MCP server (`canfar-lab mcp serve`) has a tool for each Ray-job verb
+(`job_cancel` for `stop`) and for `cluster start/status/pools/stop`, with the
+same options.
 
 A run's name is the script's name and a hash of the command, the replica
 count and the folder, so the same command resumes its run and another
@@ -223,7 +251,7 @@ checkout), the folder is copied to the workers (up to 200 MB, without
 
 `--manifest FILE` takes the `fanout` manifest, with `cmd` required and an
 optional `ray:` block (`image`, `shape` and `max_active` are for `fanout`).
-Its units run in your current folder, as with `-n`, and `--cpu`, `--memory`,
+Its units run in your current folder, as with `-n`, and `--cpus`, `--memory`,
 `--env`, `--retries`, `--maxfail` and `--name` override the manifest:
 
 ```yaml
@@ -243,7 +271,7 @@ ray:
   timeout_s: 600
 ```
 
-The driver (`python -m canfar_workload.array_ray`) runs on the cluster's
+The driver (`python -m canfar_workload.replicas_ray`) runs on the cluster's
 head with no CPU reserved; the client stages the run as
 `<ledger>/spec.json` with a stdlib-only copy of the driver and ledger code,
 so the head and workers need no particular canfar-lab version. Each unit is
@@ -251,10 +279,10 @@ one Ray task (`max_retries=0`) that runs the command: a non-zero exit is a
 failed attempt (up to `retries`); a task lost with its worker (node died,
 worker crashed, out of memory) runs again from `lost_retries`; a unit whose
 `done_marker` exists is skipped, and a command that exits 0 without writing
-it has failed. One driver per ledger: a second `array run` is refused while
+it has failed. One driver per ledger: a second `run -n` is refused while
 the first is alive.
 
-Ledger (`~/.canfar/lab/array/<name>/` unless `--ledger`; put it on `/arc`):
+Ledger (`~/.canfar/lab/runs/<name>/` unless `--ledger`; put it on `/arc`):
 `events-<writer>.jsonl` (one line per unit transition, appended),
 `snapshot.json` (folded states and the offset it covers, rewritten every
 30 s), `metrics.jsonl` (in flight and done, every 5 s), `driver.json`
@@ -263,7 +291,7 @@ Ledger (`~/.canfar/lab/array/<name>/` unless `--ledger`; put it on `/arc`):
 From Python, any function over any unit ids, with the same ledger:
 
 ```python
-from canfar_workload.array_ray import ray_array, results
+from canfar_workload.replicas_ray import ray_map, results
 
 
 def measure(unit: str) -> dict:
@@ -271,7 +299,7 @@ def measure(unit: str) -> dict:
     return {"fwhm": 0.71}  # small JSON results are kept in the ledger
 
 
-ray_array(
+ray_map(
     measure,
     [f"ccd{i:02d}" for i in range(36)],
     ledger="/arc/projects/me/runs/seeing",
@@ -298,18 +326,6 @@ for unit in units:
         out += ray.get(done)
     pending.append(measure.remote(unit))
 out += ray.get(pending)
-```
-
-### `canfar lab jobs`
-
-`list` / `status` / `logs` / `wait` / `cancel` / `submit`. Same Jobs API as `run`.
-The MCP server (`canfar-lab mcp serve`) has a tool for each (`job_wait`
-included) and for `cluster start/status/pools/stop`, with the same options.
-
-```bash
-canfar lab jobs list
-canfar lab jobs submit --cmd 'python -m mosaic.stack' --wait
-canfar lab jobs logs <id>
 ```
 
 ### `canfar lab save [NAME]`

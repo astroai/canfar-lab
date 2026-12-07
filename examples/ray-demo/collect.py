@@ -168,8 +168,8 @@ def t1_outputs(root: Path, name: str, mode: str) -> dict | None:
 
 
 def t1_ledger(root: Path, name: str, mode: str, out_dir: Path | None = None) -> dict | None:
-    """A ray_array / canfar lab array run from its ledger events (+ command outputs)."""
-    from canfar_workload.array_ledger import EventLedger
+    """A ray_map / canfar lab run -n run from its ledger events (+ command outputs)."""
+    from canfar_workload.replicas_ledger import EventLedger
 
     led_dir = root / name
     if not (led_dir / "events-driver.jsonl").exists():
@@ -336,7 +336,7 @@ def t4(root: Path) -> dict | None:
     summ = json.loads((d / "summary.json").read_text())
     nodes = _jsonl(d / "nodes.jsonl")
     kill = json.loads((d / "kill.json").read_text()) if (d / "kill.json").exists() else None
-    from canfar_workload.array_ledger import EventLedger
+    from canfar_workload.replicas_ledger import EventLedger
 
     events = [e for e in EventLedger(root / "t4-ledger").events() if e.get("u")]
     done = [e["t"] for e in events if e["e"] == "done"]
@@ -565,17 +565,17 @@ def main() -> None:
     res: dict[str, Any] = {
         "t1": {
             "remote": t1_remote(root),
-            "array_api": t1_ledger(root, "t1-array", "ray_array (Python API)"),
-            "array_cli": t1_ledger(
+            "map_api": t1_ledger(root, "t1-map", "ray_map (Python API)"),
+            "replicas_cli": t1_ledger(
                 root,
                 "t1-cli",
-                "canfar lab array (CLI, one process per unit)",
+                "canfar lab run -n (CLI, one process per unit)",
                 out_dir=root / "out" / "t1ray",
             ),
             "h2h_ray": t1_ledger(
                 root,
                 "t1-h2h-ray",
-                "canfar lab array run -n N (Ray tasks)",
+                "canfar lab run -n N (Ray tasks)",
                 out_dir=root / "out" / "t1h2hray",
             ),
             "batch": t1_outputs(root, "t1h2hbatch", "canfar create batch --replicas N"),

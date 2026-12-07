@@ -17,7 +17,7 @@ from typing import Annotated, Any, NamedTuple, NoReturn
 import typer
 
 from .executor import RayExecutor, run_script
-from .models import DataProductRef, ResourceRequest, RunSpec, RunStatus
+from .models import DataProductRef, ResourceRequest, RunSpec, RunStatus, parse_memory
 
 _MAIN_HELP = """
 Run a program on an autoscaling Ray cluster on CANFAR.
@@ -319,7 +319,7 @@ def _note_unfinished(result: dict[str, Any]) -> None:
         rid = result.get("run_id")
         print(
             f"stopped waiting (--timeout); {rid} keeps running. "
-            f"`canfar lab jobs wait {rid}` waits again, `canfar lab jobs cancel {rid}` stops it.",
+            f"`canfar lab jobs wait {rid}` waits again, `canfar lab jobs stop {rid}` stops it.",
             file=sys.stderr,
         )
 
@@ -337,88 +337,271 @@ def _cli_fail(exc: BaseException) -> NoReturn:
 # =====================================================================
 
 
-@app.command(
-    "run",
-    context_settings={"allow_extra_args": True, "ignore_unknown_options": True},
-)
+# `canfar lab run` options a script would not take: one written after the
+# script is an old-style call (`run train.py --cpus 2`), refused with the fix.
+_RUN_OPTIONS = {
+    "--cpus", "--cpu", "--memory", "-m", "--gpus", "--env", "--name", "--run-id",
+    "--address", "--timeout", "--cwd", "--input", "--output", "--json", "--replicas",
+    "--maxfail", "--retries", "--detach", "--local", "--ledger",
+}  # fmt: skip
+_RUN_CONTEXT = {"allow_interspersed_args": False, "ignore_unknown_options": True}
+
+
+def _memory_text(value: str | None) -> str | None:
+    """``8`` -> ``8GiB``; ``8GiB``, ``512MiB`` stay."""
+    if value is None:
+        return None
+    value = value.strip()
+    try:
+        float(value)
+    except ValueError:
+        return value
+    return f"{value}GiB"
+
+
+def _script_args(script: str, args: list[str]) -> list[str]:
+    """The script's own arguments: refuse run options after it; drop a first ``--``."""
+    head = args[: args.index("--")] if "--" in args else args
+    for arg in head:
+        opt = arg.split("=", 1)[0]
+        if opt in _RUN_OPTIONS:
+            raise typer.BadParameter(
+                f"{opt} comes after {script}, so it would go to the script. Put "
+                f"`canfar lab run` options first: canfar lab run {opt} ... {script}. "
+                f"If {script} takes {opt} itself, put its arguments after --.",
+                param_hint=opt,
+            )
+    if "--" in args:
+        i = args.index("--")
+        return args[:i] + args[i + 1 :]
+    return list(args)
+
+
+@app.command("run", context_settings=_RUN_CONTEXT)
 def cmd_run(
     ctx: typer.Context,
-    script: Annotated[Path, typer.Argument(help="Python script to run on the cluster.")],
+    command: Annotated[
+        list[str] | None,
+        typer.Argument(
+            help="A Python script and its arguments; with -n, the command each replica "
+            "runs. Options for `canfar lab run` go before it."
+        ),
+    ] = None,
+    replicas: Annotated[
+        int | None,
+        typer.Option(
+            "--replicas",
+            "-n",
+            min=1,
+            help="Run the command N times as Ray tasks, like `canfar create batch "
+            "--replicas N`. Each gets CANFAR_REPLICA_INDEX and CANFAR_REPLICA_COUNT.",
+        ),
+    ] = None,
+    manifest_path: Annotated[
+        Path | None,
+        typer.Option("--manifest", "-f", help="Run a manifest's units as replicas."),
+    ] = None,
     cpus: Annotated[
-        float,
+        float | None,
         typer.Option(
             "--cpus",
-            help="CPUs reserved for the driver. 0 (default) runs it on the head, "
-            "leaving every worker CPU for tasks.",
+            "--cpu",
+            help="CPUs for each replica (1); without -n, for the script "
+            "(0: it runs on the head, leaving every worker CPU for its tasks).",
         ),
-    ] = 0.0,
+    ] = None,
     memory: Annotated[
         str | None,
         typer.Option(
             "--memory",
             "-m",
-            help="RAM for the driver (for example 8GiB). Omit unless that RAM is free.",
+            help="RAM for each replica, or for the script: 8 (GiB) or 8GiB. "
+            "Omit unless that RAM is free.",
         ),
     ] = None,
-    gpus: Annotated[float, typer.Option("--gpus", help="GPUs for the driver process.")] = 0.0,
-    address: Annotated[
+    gpus: Annotated[
+        float | None, typer.Option("--gpus", help="GPUs for each replica, or for the script.")
+    ] = None,
+    env: Annotated[
+        list[str] | None, typer.Option("--env", help="Environment KEY=VALUE (repeat).")
+    ] = None,
+    name: Annotated[
         str | None,
-        typer.Option("--address", help="Cluster URL (default: CANFAR_RAY_JOBS_ADDRESS)."),
+        typer.Option(
+            "--name",
+            "--run-id",
+            help="Name the run (default: with -n, the script's name and a hash; else random).",
+        ),
+    ] = None,
+    maxfail: Annotated[
+        float | None,
+        typer.Option(
+            "--maxfail",
+            min=0.0,
+            max=1.0,
+            help="With -n: stop once this share of replicas has failed (0: at the first).",
+        ),
+    ] = None,
+    retries: Annotated[
+        int | None,
+        typer.Option(
+            "--retries",
+            min=0,
+            help="With -n: run a replica that exits non-zero again, up to this many times "
+            "(0). Replicas lost with a worker always run again.",
+        ),
     ] = None,
     timeout: Annotated[
         float | None,
-        typer.Option("--timeout", help="Seconds to wait (default: until the job ends)."),
+        typer.Option(
+            "--timeout",
+            help="Seconds: how long each replica may run; without -n, how long to wait.",
+        ),
     ] = None,
     working_directory: Annotated[
         Path | None,
-        typer.Option("--cwd", help="Job working directory (default: script folder)."),
-    ] = None,
-    run_id: Annotated[
-        str | None,
-        typer.Option("--run-id", help="Name for this job (default: random)."),
-    ] = None,
-    env: Annotated[
-        list[str] | None,
-        typer.Option("--env", help="Environment KEY=VALUE (repeat)."),
+        typer.Option("--cwd", help="Without -n: the job's folder (default: the script's)."),
     ] = None,
     inputs: Annotated[
         list[str] | None,
-        typer.Option("--input", help="URI this job reads (repeat). Stored on the Ray job."),
+        typer.Option("--input", help="URI the script reads (repeat). Stored on the Ray job."),
     ] = None,
     outputs: Annotated[
         list[str] | None,
-        typer.Option("--output", help="URI this job writes (repeat). Stored on the Ray job."),
+        typer.Option("--output", help="URI the script writes (repeat). Stored on the Ray job."),
     ] = None,
-    as_json: Annotated[bool, typer.Option("--json", help="Print JSON.")] = False,
+    ledger: Annotated[
+        Path | None,
+        typer.Option("--ledger", help="With -n: the run's folder (~/.canfar/lab/runs/<name>)."),
+    ] = None,
+    max_in_flight: Annotated[
+        int | None,
+        typer.Option("--max-in-flight", min=1, help="With -n: replicas handed to Ray at once."),
+    ] = None,
+    retry_failed: Annotated[
+        bool, typer.Option("--retry-failed", help="With -n: run failed replicas again.")
+    ] = False,
+    no_logs: Annotated[
+        bool,
+        typer.Option("--no-logs", help="With -n: keep only the last lines of each output."),
+    ] = False,
+    local: Annotated[
+        bool, typer.Option("--local", help="With -n: run here on a local Ray.")
+    ] = False,
+    detach: Annotated[
+        bool, typer.Option("--detach", help="With -n: submit, print how to follow, exit.")
+    ] = False,
+    poll: Annotated[float, typer.Option("--poll", help="With -n: seconds between updates.")] = 10.0,
+    dry_run: Annotated[
+        bool, typer.Option("--dry-run", help="With -n: print what would run; submit nothing.")
+    ] = False,
+    address: Annotated[
+        str | None,
+        typer.Option("--address", help="Ray Jobs URL (default: your cluster, started if need be)."),
+    ] = None,
+    as_json: Annotated[bool, typer.Option("--json", help="Without -n: print JSON.")] = False,
 ) -> None:
-    """Run a Python script on the Ray cluster and wait until it finishes.
+    """Run a Python script on your Ray cluster, or a command N times with -n.
 
-    Does not start workers. Use `canfar lab cluster start` first.
+    Starts your cluster if none is running. Options go before the script;
+    everything after it goes to the script.
 
-    Extra arguments after the script go to the script
-    (`canfar lab run train.py --epochs 2`).
+    With -n, each replica gets CANFAR_REPLICA_INDEX (0..N-1) and
+    CANFAR_REPLICA_COUNT, as in `canfar create batch`, so the same script runs
+    on either, and runs in your current folder (copied to the workers when it
+    is not on /arc). The run goes on if you close the session; running the
+    same command again resumes it. `canfar lab jobs` shows it.
 
     Examples:
-      canfar lab run train.py
-      canfar lab run train.py --gpus 1 --input /arc/projects/g/in --output /arc/projects/g/out
+      canfar lab run train.py --epochs 2
+      canfar lab run --cpus 2 --gpus 1 train.py
+      canfar lab run -n 1000 python fit.py
+      canfar lab run -n 500 --maxfail 0.1 --cpus 2 --memory 8 ./reduce.sh --deep
     """
+    from . import replicas_cli
+
+    command = list(command or [])
+    if replicas is not None or manifest_path is not None:
+        for flag, value in (
+            ("--cwd", working_directory),
+            ("--input", inputs),
+            ("--output", outputs),
+            ("--json", as_json),
+        ):
+            if value:
+                raise typer.BadParameter(f"{flag} is for a single script, not with -n")
+        gib = None
+        if memory is not None:
+            try:
+                gib = parse_memory(_memory_text(memory) or "") / 1024**3
+            except ValueError as exc:
+                raise typer.BadParameter(str(exc), param_hint="--memory") from exc
+        replicas_cli.run_replicas(
+            ctx,
+            command,
+            replicas=replicas,
+            manifest_path=manifest_path,
+            maxfail=maxfail,
+            cpu=cpus,
+            memory=gib,
+            gpus=gpus,
+            timeout=timeout,
+            env=env,
+            retries=retries,
+            name=name,
+            ledger=ledger,
+            max_in_flight=max_in_flight,
+            retry_failed=retry_failed,
+            no_logs=no_logs,
+            local=local,
+            detach=detach,
+            address=address,
+            poll=poll,
+            dry_run=dry_run,
+        )
+        return
+    for flag, value in (
+        ("--maxfail", maxfail is not None),
+        ("--retries", retries is not None),
+        ("--ledger", ledger),
+        ("--max-in-flight", max_in_flight),
+        ("--retry-failed", retry_failed),
+        ("--no-logs", no_logs),
+        ("--local", local),
+        ("--detach", detach),
+        ("--dry-run", dry_run),
+    ):
+        if value:
+            raise typer.BadParameter(
+                f"{flag} is for replicas: add -n N (`canfar lab run -n 100 {flag} ...`)"
+            )
+    if not command:
+        raise typer.BadParameter("give the script to run, e.g. `canfar lab run train.py`")
+    script, args = command[0], _script_args(command[0], command[1:])
+    if not script.endswith(".py"):
+        raise typer.BadParameter(
+            f"{script} is not a Python script: `canfar lab run -n 1 {shlex.join(command)}` "
+            "runs any command once (or `canfar lab jobs submit` to submit and not wait)"
+        )
     as_json = as_json or _root_opts(ctx).json
     if _root_opts(ctx).dry_run:
         _dry_run("run", as_json)
-    run_id = run_id or f"run-{uuid.uuid4().hex[:8]}"
+    run_id = name or f"run-{uuid.uuid4().hex[:8]}"
 
     def progress(line: str) -> None:
         if not as_json:
             print(f"{time.strftime('%H:%M:%S')}  {line}", file=sys.stderr, flush=True)
 
+    if address is None and Path(script).is_file():
+        address = replicas_cli.ensure_cluster(None)
     try:
         result = job_run_payload(
-            str(script),
+            script,
             address=address,
-            cpus=cpus,
-            memory=memory,
-            gpus=gpus,
-            args=list(ctx.args),
+            cpus=cpus or 0.0,
+            memory=_memory_text(memory),
+            gpus=gpus or 0.0,
+            args=args,
             env=env,
             timeout=timeout,
             working_directory=str(working_directory) if working_directory else None,
@@ -431,7 +614,7 @@ def cmd_run(
         print(
             f"\nstopped waiting; {run_id} keeps running. "
             f"`canfar lab jobs logs {run_id}` shows its output, "
-            f"`canfar lab jobs cancel {run_id}` stops it.",
+            f"`canfar lab jobs stop {run_id}` stops it.",
             file=sys.stderr,
         )
         raise typer.Exit(130) from None
@@ -539,17 +722,55 @@ def cmd_submit(
     print(result["run_id"])
 
 
+_NameArg = Annotated[
+    str | None,
+    typer.Argument(help="A run name (from `run`, `run -n` or `jobs`); default: your latest run."),
+]
+_LedgerOpt = Annotated[
+    Path | None, typer.Option("--ledger", help="A replica run's folder, read directly.")
+]
+
+
+def _replica_run(name: str | None, ledger: Path | None) -> Path | None:
+    """The folder of replica run *name*; with no name, the latest one (or None)."""
+    from . import replicas_cli
+
+    if name is None and ledger is None:
+        runs = replicas_cli._all_runs()
+        return runs[0] if runs else None
+    return replicas_cli.find_run(name, ledger)
+
+
+def _need_name(name: str | None) -> str:
+    if not name:
+        raise typer.BadParameter("give the run name (`canfar lab jobs` lists them)")
+    return name
+
+
 @app.command("status")
 def cmd_status(
     ctx: typer.Context,
-    run_id: Annotated[str, typer.Argument(help="Job id from run/submit.")],
+    run_id: _NameArg = None,
+    ledger: _LedgerOpt = None,
     address: Annotated[str | None, typer.Option("--address")] = None,
+    watch: Annotated[
+        bool, typer.Option("--watch", help="Replica runs: print a line every --poll s.")
+    ] = False,
+    poll: Annotated[float, typer.Option("--poll")] = 10.0,
     as_json: Annotated[bool, typer.Option("--json")] = False,
 ) -> None:
-    """Show whether one job is still running, succeeded, or failed."""
+    """Show how far a run is: replica counts and failures, or a job's status."""
+    from . import replicas_cli
+
     as_json = as_json or _root_opts(ctx).json
+    root = _replica_run(run_id, ledger)
+    if root is not None:
+        replicas_cli.run_status(
+            ctx, root.name, ledger=root, as_json=as_json, watch=watch, poll=poll
+        )
+        return
     try:
-        result = job_status_payload(run_id, address)
+        result = job_status_payload(_need_name(run_id), address)
     except (RuntimeError, ConnectionError, OSError) as exc:
         _cli_fail(exc)
     if as_json:
@@ -560,12 +781,25 @@ def cmd_status(
 
 @app.command("logs")
 def cmd_logs(
-    run_id: Annotated[str, typer.Argument(help="Job id from run/submit.")],
+    run_id: _NameArg = None,
+    replica: Annotated[
+        str | None,
+        typer.Option(
+            "--replica", "-r", help="Replica runs: which replica (default: the first failed)."
+        ),
+    ] = None,
+    ledger: _LedgerOpt = None,
     address: Annotated[str | None, typer.Option("--address")] = None,
 ) -> None:
-    """Print the driver log for one job."""
+    """Print a job's log, or one replica's output (like `canfar logs --replica N`)."""
+    from . import replicas_cli
+
+    root = _replica_run(run_id, ledger)
+    if root is not None:
+        replicas_cli.run_logs(root.name, replica=replica, ledger=root)
+        return
     try:
-        result = job_logs_payload(run_id, address)
+        result = job_logs_payload(_need_name(run_id), address)
     except (RuntimeError, ConnectionError, OSError) as exc:
         _cli_fail(exc)
     logs = result["logs"]
@@ -575,17 +809,24 @@ def cmd_logs(
 @app.command("wait")
 def cmd_wait(
     ctx: typer.Context,
-    run_id: Annotated[str, typer.Argument(help="Job id from run/submit.")],
+    run_id: _NameArg = None,
+    ledger: _LedgerOpt = None,
     address: Annotated[str | None, typer.Option("--address")] = None,
     timeout: Annotated[float | None, typer.Option("--timeout")] = None,
     poll_interval: Annotated[float, typer.Option("--poll-interval")] = 2.0,
     as_json: Annotated[bool, typer.Option("--json")] = False,
 ) -> None:
-    """Wait until a job finishes, then print its log."""
+    """Wait until a run finishes, then print its log (or, for replicas, the counts)."""
+    from . import replicas_cli
+
     as_json = as_json or _root_opts(ctx).json
+    root = _replica_run(run_id, ledger)
+    if root is not None:
+        replicas_cli.wait_run(root, poll=max(poll_interval, 5.0))
+        return
     try:
         result = job_wait_payload(
-            run_id, address=address, timeout=timeout, poll_interval=poll_interval
+            _need_name(run_id), address=address, timeout=timeout, poll_interval=poll_interval
         )
     except (RuntimeError, ConnectionError, OSError) as exc:
         _cli_fail(exc)
@@ -600,20 +841,32 @@ def cmd_wait(
     raise typer.Exit(0 if result["status"] == RunStatus.SUCCEEDED.value else 1)
 
 
-@app.command("cancel")
+@app.command("stop")
 def cmd_cancel(
     ctx: typer.Context,
-    run_id: Annotated[str, typer.Argument(help="Job id from run/submit.")],
+    run_id: Annotated[
+        str | None, typer.Argument(help="A run name (from `run`, `run -n` or `jobs`).")
+    ] = None,
+    ledger: _LedgerOpt = None,
     address: Annotated[str | None, typer.Option("--address")] = None,
 ) -> None:
-    """Ask the cluster to stop a job."""
+    """Stop a run. A replica run's unfinished replicas wait; `run` again resumes it."""
+    from . import replicas_cli
+
+    root = replicas_cli.find_run(_need_name(run_id) if ledger is None else run_id, ledger)
+    if root is not None:
+        replicas_cli.stop_run(ctx, root.name, ledger=root, address=address)
+        return
     if _root_opts(ctx).dry_run:
         _dry_run("cancel", False)
     try:
-        result = job_cancel_payload(run_id, address)
+        result = job_cancel_payload(_need_name(run_id), address)
     except (RuntimeError, ConnectionError, OSError) as exc:
         _cli_fail(exc)
-    print(f"cancel requested: {result['run_id']}")
+    print(f"stop requested: {result['run_id']}")
+
+
+app.command("cancel", hidden=True)(cmd_cancel)
 
 
 @app.command("list")
@@ -622,18 +875,34 @@ def cmd_list(
     address: Annotated[str | None, typer.Option("--address")] = None,
     as_json: Annotated[bool, typer.Option("--json")] = False,
 ) -> None:
-    """List jobs on the current cluster."""
+    """Your replica runs, then the other jobs on your cluster."""
+    from . import replicas_cli
+
     as_json = as_json or _root_opts(ctx).json
+    jobs: list[dict[str, Any]] = []
+    error = None
     try:
-        result = job_list_payload(address)
-    except (RuntimeError, ConnectionError, OSError) as exc:
-        _cli_fail(exc)
-    jobs = result["jobs"]
+        jobs = list(job_list_payload(address)["jobs"])
+    except (RuntimeError, ConnectionError, OSError, ValueError) as exc:
+        error = str(exc)
+    jobs = [
+        j
+        for j in jobs
+        if not (j.get("metadata") or {}).get("canfar_replicas")
+        and not str(j.get("submission_id") or "").startswith(replicas_cli.JOB_PREFIX)
+    ]
     if as_json:
         _print_json(jobs)
         return
+    if replicas_cli._all_runs():
+        print("Replica runs (canfar lab run -n):")
+        replicas_cli.list_runs()
+        print()
+    if error:
+        print(f"No cluster jobs listed: {error.split('. ')[0].rstrip('.')}.")
+        return
     if not jobs:
-        print("No jobs.")
+        print("No jobs." if not replicas_cli._all_runs() else "No other jobs.")
         return
     print(f"{'RUN ID':<24} {'STATUS':<12} COMMAND")
     for job in jobs:
@@ -1854,16 +2123,24 @@ def dashboard_default(ctx: typer.Context) -> None:
 
 jobs_app = typer.Typer(
     name="jobs",
-    help="List, watch, and stop Ray jobs.",
-    no_args_is_help=True,
+    help="Your runs and Ray jobs: list (the default), status, logs, wait, stop.",
+    invoke_without_command=True,
     add_completion=False,
 )
-jobs_app.command("submit")(cmd_submit)
+jobs_app.command("list")(cmd_list)
 jobs_app.command("status")(cmd_status)
 jobs_app.command("logs")(cmd_logs)
 jobs_app.command("wait")(cmd_wait)
-jobs_app.command("cancel")(cmd_cancel)
-jobs_app.command("list")(cmd_list)
+jobs_app.command("stop")(cmd_cancel)
+jobs_app.command("cancel", hidden=True)(cmd_cancel)
+jobs_app.command("submit")(cmd_submit)
+
+
+@jobs_app.callback()
+def _jobs_default(ctx: typer.Context) -> None:
+    """`canfar lab jobs` alone lists them."""
+    if ctx.invoked_subcommand is None:
+        ctx.invoke(cmd_list, ctx=ctx, address=None, as_json=False)
 
 
 def _fanout_setup(manifest_path: Path, ledger_dir: Path | None) -> tuple[Any, Any]:
@@ -2026,24 +2303,11 @@ def register(parent: typer.Typer, *, jobs_as: str = "jobs") -> None:
     """
     parent.add_typer(cluster_app, name="cluster")
     parent.add_typer(fanout_app, name="fanout")
-    parent.add_typer(_array_app(), name="array")
     parent.add_typer(autoscaler_app, name="autoscaler", hidden=True)
     parent.add_typer(mcp_app, name="mcp", hidden=True)
-    parent.command(
-        "run",
-        context_settings={"allow_extra_args": True, "ignore_unknown_options": True},
-    )(cmd_run)
+    parent.command("run", context_settings=_RUN_CONTEXT)(cmd_run)
     parent.add_typer(jobs_app, name=jobs_as)
 
-
-def _array_app() -> typer.Typer:
-    # Imported here: array_cli imports this module back (lazily) for shared helpers.
-    from .array_cli import array_app
-
-    return array_app
-
-
-app.add_typer(_array_app(), name="array")
 
 if __name__ == "__main__":
     app()

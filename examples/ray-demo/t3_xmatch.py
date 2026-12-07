@@ -200,7 +200,7 @@ def run_gaia(args, root: Path) -> None:
     import healpy as hp
     import numpy as np
 
-    from canfar_workload.array_ray import ray_array, results
+    from canfar_workload.replicas_ray import ray_map, results
 
     hdu = root / "t2" / "hdu"
     meta = {p.stem: json.loads(p.read_text()) for p in hdu.glob("*[0-9].json")}
@@ -227,7 +227,7 @@ def run_gaia(args, root: Path) -> None:
     cache = root / "cache" / "gaia"
     ledger = root / f"t3-gaia{args.tag}"
     t0 = time.time()
-    counts = ray_array(
+    counts = ray_map(
         gaia_task,
         ids,
         ledger=ledger,
@@ -326,7 +326,7 @@ def synth_task(payload: dict) -> dict:
 def run_synthetic(args, root: Path) -> None:
     import healpy as hp
 
-    from canfar_workload.array_ray import ray_array, results
+    from canfar_workload.replicas_ray import ray_map, results
 
     total = args.n or (100_000_000 if args.canfar else 1_000_000)
     order = 3 if total >= 50_000_000 else 1
@@ -336,7 +336,7 @@ def run_synthetic(args, root: Path) -> None:
     print(f"{total:,} x {total:,}: {npix} order-{order} pixels, {per:,} per side each")
     ledger = root / f"t3-synth-{total}{args.tag}"
     t0 = time.time()
-    counts = ray_array(
+    counts = ray_map(
         synth_task,
         ids,
         ledger=ledger,

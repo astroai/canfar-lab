@@ -6,9 +6,9 @@ at most ``max_active`` at once, retries, and a ledger on /arc so a run can be
 stopped and resumed from any session. It generalises cfhtcast's
 ``archive_supervisor.py``.
 
-The same manifest runs on your Ray cluster with ``canfar lab array``
-(:mod:`canfar_workload.array_ray`): one Ray task per unit, and an
-append-only ledger (:mod:`canfar_workload.array_ledger`) that stays cheap
+The same manifest runs on your Ray cluster with ``canfar lab run -f``
+(:mod:`canfar_workload.replicas_ray`): one Ray task per unit, and an
+append-only ledger (:mod:`canfar_workload.replicas_ledger`) that stays cheap
 past 100k units.
 
 Manifest (YAML or JSON)::
@@ -26,7 +26,7 @@ Manifest (YAML or JSON)::
     # or generated:   units: {count: 100000, format: "t{:06d}"}   (start: 0)
     # or from a file: units_file: units.txt   (one id per line; relative to the manifest)
 
-    ray:                         # canfar lab array only (all optional)
+    ray:                         # canfar lab run -f only (all optional)
       num_cpus: 1                # per unit
       memory_gb: 2               # per unit, reserved in Ray
       max_in_flight: 1000        # tasks submitted at once; the rest wait in the driver
@@ -37,7 +37,7 @@ Manifest (YAML or JSON)::
 ``{unit}`` is replaced in ``args``, ``env`` values and ``done_marker``.
 ``image``, ``shape`` and ``max_active`` are for ``fanout`` (sessions); Ray
 tasks run on the cluster's workers (``canfar lab cluster start``, pool
-images) and ``canfar lab array`` needs ``cmd``.
+images) and ``canfar lab run -f`` needs ``cmd``.
 
 A session that leaves Skaha's listing between polls is looked up by ID; a
 unit whose session Skaha no longer knows at all is retried after
@@ -151,11 +151,11 @@ class Manifest:
         self.pool().validate()
 
     def _validate_ray(self) -> None:
-        from canfar_workload.array_ray import RayArrayOptions
+        from canfar_workload.replicas_ray import RayMapOptions
 
         if not self.cmd:
-            raise ValueError("canfar lab array runs `cmd args` per unit: the manifest needs cmd")
-        RayArrayOptions.from_spec({"ray": self.ray, "retries": self.retries})
+            raise ValueError("canfar lab run -f runs `cmd args` per unit: the manifest needs cmd")
+        RayMapOptions.from_spec({"ray": self.ray, "retries": self.retries})
 
     def _validate_sessions(self, ids: list[str]) -> None:
         names: dict[str, str] = {}
@@ -205,7 +205,7 @@ def _generated_units(path: Path, spec: Any, units_file: Any) -> list[Any]:
 
 
 def load_manifest(path: Path, *, ray: bool = False) -> Manifest:
-    """Read and validate a manifest for ``fanout``, or with *ray* for ``array``."""
+    """Read and validate a manifest for ``fanout``, or with *ray* for ``run -f``."""
     import yaml
 
     data = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
@@ -870,6 +870,6 @@ def default_ledger_dir(name: str) -> Path:
     return Path.home() / ".canfar" / "lab" / "fanout" / name
 
 
-def default_array_dir(name: str) -> Path:
-    """Where ``canfar lab array`` keeps a run's ledger unless --ledger says."""
-    return Path.home() / ".canfar" / "lab" / "array" / name
+def default_runs_dir(name: str) -> Path:
+    """Where ``canfar lab run -n`` keeps a run's ledger unless --ledger says."""
+    return Path.home() / ".canfar" / "lab" / "runs" / name

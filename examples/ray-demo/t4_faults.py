@@ -1,6 +1,6 @@
 """Test 4: lose a worker mid-run, watch the work come back, then watch the cluster empty.
 
-``run`` (the driver) runs N two-second tasks through ``ray_array`` and
+``run`` (the driver) runs N two-second tasks through ``ray_map`` and
 samples nodes every 5 s. A task lost with its worker comes back as a
 ``lost`` event in the ledger and runs again (its own budget,
 ``lost_retries``, apart from ``retries``). After the last task it keeps
@@ -40,7 +40,7 @@ def two_seconds(unit: str) -> dict:
 
 
 def run(args, root: Path) -> None:
-    from canfar_workload.array_ray import ray_array
+    from canfar_workload.replicas_ray import ray_map
 
     out = root / "t4"
     out.mkdir(parents=True, exist_ok=True)
@@ -67,7 +67,7 @@ def run(args, root: Path) -> None:
     def local_kill() -> None:
         """Locally: remove one worker node once a third of the work is done."""
         nonlocal kill_at
-        from canfar_workload.array_ledger import EventLedger
+        from canfar_workload.replicas_ledger import EventLedger
 
         while True:
             time.sleep(1)
@@ -84,7 +84,7 @@ def run(args, root: Path) -> None:
         threading.Thread(target=local_kill, daemon=True).start()
     t0 = time.time()
     with common.NodeSampler(out / "nodes.jsonl", every_s=5):
-        counts = ray_array(
+        counts = ray_map(
             two_seconds,
             units,
             ledger=ledger,
@@ -105,7 +105,7 @@ def run(args, root: Path) -> None:
                 break
             time.sleep(10)
         t_empty = time.time() if args.canfar else None
-    from canfar_workload.array_ledger import EventLedger
+    from canfar_workload.replicas_ledger import EventLedger
 
     events = list(EventLedger(ledger).events())
     lost = [e for e in events if e.get("e") == "lost"]

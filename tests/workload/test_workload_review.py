@@ -273,7 +273,8 @@ def test_mcp_has_a_tool_for_every_jobs_verb() -> None:
     from canfar_workload import mcp
     from canfar_workload.cli import jobs_app
 
-    verbs = {c.name for c in jobs_app.registered_commands}
+    # `jobs stop` is the MCP tool job_cancel.
+    verbs = {"cancel" if c.name == "stop" else c.name for c in jobs_app.registered_commands}
     tools = {t["name"] for t in mcp.TOOLS}
     assert {f"job_{v}" for v in verbs} <= tools, {f"job_{v}" for v in verbs} - tools
 

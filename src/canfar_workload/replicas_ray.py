@@ -1,24 +1,26 @@
-"""Run an array's units as Ray tasks, with a bounded window and a resumable ledger.
+"""Run a command's replicas, or a manifest's units, as Ray tasks.
+
+A bounded window of tasks in flight, and a resumable ledger.
 
 Two ways in:
 
-- ``canfar lab array run --replicas N CMD...`` (or ``--manifest FILE``):
+- ``canfar lab run -n N CMD...`` (or ``--manifest FILE``):
   the client writes the run as ``<ledger>/spec.json`` and submits this
-  module as a Ray job (``python -m canfar_workload.array_ray --ledger DIR``).
+  module as a Ray job (``python -m canfar_workload.replicas_ray --ledger DIR``).
   The driver runs on the cluster's head, so it keeps going after your
   session closes; each replica (or manifest unit) runs as one Ray task, with
   the ``CANFAR_REPLICA_INDEX`` / ``CANFAR_REPLICA_COUNT`` a CANFAR batch
   replica gets.
-- :func:`ray_array` from Python: any function over any list of unit ids,
+- :func:`ray_map` from Python: any function over any list of unit ids,
   with the same ledger, retries and window::
 
-      from canfar_workload.array_ray import ray_array
+      from canfar_workload.replicas_ray import ray_map
 
       def measure(unit: str) -> dict:
           ...
           return {"fwhm": 0.71}            # small JSON: kept in the ledger
 
-      ray_array(measure, [f"ccd{i:02d}" for i in range(36)],
+      ray_map(measure, [f"ccd{i:02d}" for i in range(36)],
                 ledger="/arc/projects/me/runs/seeing", num_cpus=1)
 
 Semantics (both ways):
@@ -41,10 +43,10 @@ Semantics (both ways):
 - Re-running with the same ledger resumes: done units are skipped, units
   that were in flight when a driver died run again.
 
-This module and :mod:`canfar_workload.array_ledger` use only the standard
+This module and :mod:`canfar_workload.replicas_ledger` use only the standard
 library and Ray, so they run on workers and heads that do not have this
 canfar-lab version installed (the client ships them; see
-:mod:`canfar_workload.array_runtime`).
+:mod:`canfar_workload.replicas_runtime`).
 """
 
 from __future__ import annotations
@@ -63,7 +65,7 @@ from pathlib import Path
 from typing import Any
 
 try:  # the shipped runtime copy is imported as canfar_workload.* too
-    from canfar_workload.array_ledger import (
+    from canfar_workload.replicas_ledger import (
         EventLedger,
         load_spec,
         run_command,
@@ -74,7 +76,7 @@ try:  # the shipped runtime copy is imported as canfar_workload.* too
         unit_marker,
     )
 except ImportError:  # pragma: no cover - flat copy
-    from array_ledger import (  # type: ignore[no-redef]
+    from replicas_ledger import (  # type: ignore[no-redef]
         EventLedger,
         load_spec,
         run_command,
@@ -112,12 +114,13 @@ _LOST_NAMES = {
 
 
 @dataclass
-class RayArrayOptions:
-    """Knobs for :func:`ray_array`; a manifest's ``ray:`` block sets the same names."""
+class RayMapOptions:
+    """Knobs for :func:`ray_map`; a manifest's ``ray:`` block sets the same names."""
 
     max_in_flight: int = 1000
     num_cpus: float = 1.0
     memory_gb: float | None = None
+    num_gpus: float = 0.0
     resources: dict[str, float] = field(default_factory=dict)
     retries: int = 1
     lost_retries: int = 3
@@ -129,7 +132,7 @@ class RayArrayOptions:
     batch: int = 256
 
     @classmethod
-    def from_spec(cls, spec: dict[str, Any]) -> RayArrayOptions:
+    def from_spec(cls, spec: dict[str, Any]) -> RayMapOptions:
         ray_block = dict(spec.get("ray") or {})
         known = set(cls.__dataclass_fields__)
         unknown = set(ray_block) - known
@@ -205,9 +208,9 @@ def _claim_driver(ledger: EventLedger, job_id: str | None) -> dict[str, Any]:
 
 def _write_driver(ledger: EventLedger, me: dict[str, Any]) -> None:
     try:
-        from canfar_workload.array_ledger import atomic_write_text
+        from canfar_workload.replicas_ledger import atomic_write_text
     except ImportError:  # pragma: no cover
-        from array_ledger import atomic_write_text  # type: ignore[no-redef]
+        from replicas_ledger import atomic_write_text  # type: ignore[no-redef]
     me["ts"] = time.time()
     atomic_write_text(ledger.root / DRIVER_FILE, json.dumps(me))
 
@@ -220,12 +223,12 @@ class _Flight:
     submitted: float
 
 
-def ray_array(
+def ray_map(
     fn: Callable[[Any], Any] | None,
     units: Iterable[Any],
     *,
     ledger: str | Path,
-    options: RayArrayOptions | None = None,
+    options: RayMapOptions | None = None,
     payload: Callable[[str], Any] | None = None,
     done: Callable[[str], bool] | None = None,
     on_progress: Callable[[dict[str, int]], None] | None = None,
@@ -239,7 +242,7 @@ def ray_array(
     gets ``payload(unit)`` (the unit id when *payload* is None) and may
     return a small JSON-able value, stored in the ledger
     (:func:`results`). *done(unit)* True skips a unit. Keyword *opts* set
-    :class:`RayArrayOptions` fields (``max_in_flight=200, num_cpus=2``...).
+    :class:`RayMapOptions` fields (``max_in_flight=200, num_cpus=2``...).
 
     Connects with ``ray.init()`` when Ray is not initialised yet (inside a
     Ray job that is the cluster; elsewhere ``RAY_ADDRESS`` or a local Ray).
@@ -247,10 +250,10 @@ def ray_array(
     """
     import ray
 
-    options = options or RayArrayOptions()
+    options = options or RayMapOptions()
     for key, value in opts.items():
-        if key not in RayArrayOptions.__dataclass_fields__:
-            raise TypeError(f"ray_array() got an unexpected option {key!r}")
+        if key not in RayMapOptions.__dataclass_fields__:
+            raise TypeError(f"ray_map() got an unexpected option {key!r}")
         setattr(options, key, value)
     if not ray.is_initialized():
         ray.init(log_to_driver=False)
@@ -288,7 +291,7 @@ def ray_array(
 
     if fn is None:
         if spec is None:
-            raise ValueError("ray_array needs fn, or spec for command units")
+            raise ValueError("ray_map needs fn, or spec for command units")
         remote = ray.remote(_command_task)
     else:
         remote = ray.remote(_function_task)
@@ -300,6 +303,8 @@ def ray_array(
     }
     if options.memory_gb:
         task_opts["memory"] = int(options.memory_gb * 1024**3)
+    if options.num_gpus:
+        task_opts["num_gpus"] = options.num_gpus
     if options.resources:
         task_opts["resources"] = dict(options.resources)
     remote = remote.options(**task_opts)
@@ -477,13 +482,13 @@ def run_spec(ledger: str | Path, *, job_id: str | None = None) -> dict[str, int]
     """Run the command units of ``<ledger>/spec.json`` (the Ray job's entry point)."""
     root = Path(ledger)
     spec = load_spec(root)
-    options = RayArrayOptions.from_spec(spec)
+    options = RayMapOptions.from_spec(spec)
     units = [u["id"] for u in spec_units(spec)]
-    return ray_array(None, units, ledger=root, options=options, spec=spec, job_id=job_id)
+    return ray_map(None, units, ledger=root, options=options, spec=spec, job_id=job_id)
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="canfar lab array: the Ray driver")
+    parser = argparse.ArgumentParser(description="canfar lab run -n: the Ray driver")
     parser.add_argument("--ledger", required=True)
     parser.add_argument("--job-id", default=None, help="this driver's Ray job submission id")
     ns = parser.parse_args(argv)
@@ -495,9 +500,9 @@ def main(argv: list[str] | None = None) -> int:
     try:
         root = Path(ns.ledger)
         spec = load_spec(root)
-        options = RayArrayOptions.from_spec(spec)
+        options = RayMapOptions.from_spec(spec)
         units = [u["id"] for u in spec_units(spec)]
-        counts = ray_array(
+        counts = ray_map(
             None,
             units,
             ledger=root,
