@@ -329,7 +329,7 @@ TOOLS: list[dict[str, Any]] = [
                 },
                 "max_workers": {
                     "type": "integer",
-                    "description": "`cpu` pool: most workers (8). Omit to keep.",
+                    "description": "`cpu` pool: most workers (default: no maximum). Omit to keep.",
                 },
                 "cores": {"type": "integer", "description": "`cpu` pool: CPUs per worker (2)."},
                 "ram": {"type": "integer", "description": "`cpu` pool: RAM GiB per worker (8)."},

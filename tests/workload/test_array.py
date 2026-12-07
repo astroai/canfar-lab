@@ -262,3 +262,101 @@ def test_array_status_lists_runs_and_logs_show_a_replica(
     assert result.output.endswith("all of replica 2\n")
     result = runner.invoke(app, ["array", "logs"])  # the latest run, its first failed replica
     assert "all of replica 2" in result.output
+
+
+def test_load_only_leaves_out_another_runs_units(tmp_path: Path) -> None:
+    led = _writer(tmp_path, "driver")
+    for i in range(4):
+        led.write(str(i), "start", a=1)
+    led.snapshot()
+    led.close()
+    assert EventLedger(tmp_path).load(["0", "1"]).counts() == {"running": 4}
+    assert EventLedger(tmp_path).load(["0", "1"], only=True).counts() == {"running": 2}
+
+
+def test_clear_cancel_keeps_a_newer_request(tmp_path: Path) -> None:
+    import time
+
+    led = EventLedger(tmp_path)
+    led.request_cancel()
+    led.clear_cancel(before=time.time() - 60)  # asked after that: it stands
+    assert led.cancel_requested()
+    led.clear_cancel(before=time.time() + 1)
+    assert not led.cancel_requested()
+
+
+def test_dry_run_counts_failed_with_retry_failed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from canfar_lab.cli.main import app
+
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.chdir(tmp_path)
+    led = _writer(tmp_path / "run", "driver")
+    for i in range(4):
+        led.write(str(i), "done" if i else "failed")
+    led.close()
+    runner = CliRunner()
+    base = ["array", "run", "-n", "4", "--ledger", str(tmp_path / "run"), "--dry-run"]
+    assert "0 of 4 to run" in runner.invoke(app, [*base, "python", "f.py"]).output
+    result = runner.invoke(app, [*base, "--retry-failed", "python", "f.py"])
+    assert "1 of 4 to run" in result.output
+
+
+class _FakeEx:
+    def __init__(self) -> None:
+        self.calls: list[dict] = []
+
+    def submit_raw(self, **kw: object) -> None:
+        self.calls.append(kw)
+
+
+def test_shipped_folder_runs_in_the_copy(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import shlex
+
+    from canfar_lab.cli.main import app
+    from canfar_workload import array_cli
+
+    monkeypatch.setenv("HOME", str(tmp_path))
+    work = tmp_path / "work"
+    work.mkdir()
+    monkeypatch.chdir(work)
+    ex = _FakeEx()
+    monkeypatch.setattr(array_cli, "_executor", lambda address: ex)
+    root = tmp_path / "my run"
+    result = CliRunner().invoke(
+        app, ["array", "run", "-n", "3", "--ledger", str(root), "--detach", "python", "f.py"]
+    )
+    assert result.exit_code == 0, result.output
+    (call,) = ex.calls
+    assert call["runtime_env"]["working_dir"] == str(work)
+    assert json.loads((root / "spec.json").read_text())["cwd"] is None
+    assert shlex.split(call["entrypoint"])[3:5] == ["--ledger", str(root)]
+    assert json.loads((root / "ray-job.json").read_text())["job"] == call["submission_id"]
+    # Cancelled before its job started: said so, and the flag stays for the driver.
+    result = CliRunner().invoke(app, ["array", "cancel", "--ledger", str(root)])
+    assert "has not started yet" in result.output
+    assert EventLedger(root).cancel_requested()
+
+
+def test_manifest_run_takes_the_run_flags(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from canfar_lab.cli.main import app
+    from canfar_workload import array_cli
+
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "m.yaml").write_text(
+        "name: m\nimage: improc\ncmd: ./reduce.sh\nunits: {count: 2}\nretries: 1\n"
+    )
+    seen: dict = {}
+    monkeypatch.setattr(array_cli, "_run", lambda spec, root, **kw: seen.update(spec=spec))
+    result = CliRunner().invoke(
+        app,
+        ["array", "run", "-f", "m.yaml", "--cpu", "4", "--memory", "8", "--env", "A=1",
+         "--retries", "0", "--name", "other"],
+    )  # fmt: skip
+    assert result.exit_code == 0, result.output
+    spec = seen["spec"]
+    assert spec["ray"]["num_cpus"] == 4 and spec["ray"]["memory_gb"] == 8
+    assert spec["env"]["A"] == "1" and spec["retries"] == 0
+    assert spec["name"] == "other" and spec["cwd"] == str(tmp_path)

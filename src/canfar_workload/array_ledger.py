@@ -248,6 +248,7 @@ class EventLedger:
     offsets: dict[str, int] = field(default_factory=dict)
     _fh: Any = None
     _writer: str | None = None
+    _only: set[str] | None = None
 
     def __post_init__(self) -> None:
         self.root = Path(self.root)
@@ -265,10 +266,16 @@ class EventLedger:
             return []
         return [self.root / n for n in names]
 
-    def load(self, unit_ids: Iterable[str] = ()) -> EventLedger:
-        """Fold the snapshot and every events file; *unit_ids* start as queued."""
+    def load(self, unit_ids: Iterable[str] = (), *, only: bool = False) -> EventLedger:
+        """Fold the snapshot and every events file; *unit_ids* start as queued.
+
+        With *only*, units not in *unit_ids* are left out: a run folder reused
+        with fewer replicas does not count the old run's extra ones.
+        """
+        unit_ids = list(unit_ids)
         self.units = {}
         self.offsets = {}
+        self._only = set(unit_ids) if only else None
         try:
             data = json.loads(self.snapshot_path.read_text(encoding="utf-8"))
         except FileNotFoundError:
@@ -276,7 +283,8 @@ class EventLedger:
         self.meta = dict(data.get("meta") or {})
         self.offsets = {str(k): int(v) for k, v in (data.get("offsets") or {}).items()}
         for uid, row in (data.get("units") or {}).items():
-            self.units[uid] = UnitRecord.from_row(row)
+            if self._only is None or uid in self._only:
+                self.units[uid] = UnitRecord.from_row(row)
         for uid in unit_ids:
             self.units.setdefault(uid, UnitRecord())
         self.refresh()
@@ -312,6 +320,8 @@ class EventLedger:
         kind = str(ev.get("e") or "")
         status = _STATUS_OF.get(kind)
         if not uid or status is None:
+            return
+        if self._only is not None and uid not in self._only:
             return
         rec = self.units.setdefault(uid, UnitRecord())
         t = float(ev.get("t") or 0.0)
@@ -416,9 +426,17 @@ class EventLedger:
 
     def request_cancel(self) -> None:
         self.root.mkdir(parents=True, exist_ok=True)
-        self.cancel_path.write_text(f"{time.time():.0f}\n", encoding="utf-8")
+        self.cancel_path.write_text(f"{time.time():.3f}\n", encoding="utf-8")
 
-    def clear_cancel(self) -> None:
+    def clear_cancel(self, before: float | None = None) -> None:
+        """Remove the stop flag; with *before*, only one written before that time."""
+        if before is not None:
+            try:
+                asked = float(self.cancel_path.read_text(encoding="utf-8").strip() or 0)
+            except (OSError, ValueError):
+                asked = 0.0
+            if asked >= before:
+                return
         self.cancel_path.unlink(missing_ok=True)
 
     def cancel_requested(self) -> bool:

@@ -222,7 +222,9 @@ checkout), the folder is copied to the workers (up to 200 MB, without
 `.git`, `.pixi`, `.venv`): write results to `/arc`.
 
 `--manifest FILE` takes the `fanout` manifest, with `cmd` required and an
-optional `ray:` block (`image`, `shape` and `max_active` are for `fanout`):
+optional `ray:` block (`image`, `shape` and `max_active` are for `fanout`).
+Its units run in your current folder, as with `-n`, and `--cpu`, `--memory`,
+`--env`, `--retries`, `--maxfail` and `--name` override the manifest:
 
 ```yaml
 name: seeing

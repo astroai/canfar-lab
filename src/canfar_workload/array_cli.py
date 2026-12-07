@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import json
 import os
+import shlex
 import sys
 import time
 from pathlib import Path
@@ -75,7 +76,10 @@ def _runs_dir() -> Path:
 
 
 def _is_run(root: Path) -> bool:
-    return (root / "snapshot.json").exists() or any(root.glob("events-*.jsonl"))
+    # spec.json: staged, its Ray job maybe not started yet.
+    return any((root / f).exists() for f in ("snapshot.json", "spec.json")) or any(
+        root.glob("events-*.jsonl")
+    )
 
 
 def _all_runs() -> list[Path]:
@@ -108,6 +112,18 @@ def _find(run: str | None, ledger: Path | None) -> tuple[Any, Path]:
     if not _is_run(root):
         raise _fail(f"no run at {root}")
     return None, root
+
+
+def _ids(root: Path, manifest: Any = None) -> list[str]:
+    """The unit ids of the run at *root*: its manifest's, or its spec.json's."""
+    if manifest is not None:
+        return [u.id for u in manifest.units]
+    from .array_ledger import load_spec, spec_units
+
+    try:
+        return [u["id"] for u in spec_units(load_spec(root))]
+    except (OSError, ValueError, KeyError, TypeError):
+        return []
 
 
 def _load(manifest_path: Path) -> Any:
@@ -158,7 +174,7 @@ def array_cmd_run(
             help="Stop once this share of replicas has failed (0: at the first; default: never).",
         ),
     ] = None,
-    cpu: Annotated[float, typer.Option("--cpu", help="CPUs per replica.")] = 1.0,
+    cpu: Annotated[float | None, typer.Option("--cpu", help="CPUs per replica (1).")] = None,
     memory: Annotated[
         float | None,
         typer.Option("--memory", help="RAM per replica, GiB (default: no reservation)."),
@@ -167,14 +183,14 @@ def array_cmd_run(
         list[str] | None, typer.Option("--env", help="KEY=VALUE for every replica (repeat).")
     ] = None,
     retries: Annotated[
-        int,
+        int | None,
         typer.Option(
             "--retries",
             min=0,
             help="Run a replica that exits non-zero again, up to this many times. "
-            "Replicas lost with a worker always run again.",
+            "Replicas lost with a worker always run again. (0)",
         ),
-    ] = 0,
+    ] = None,
     name: Annotated[
         str | None,
         typer.Option("--name", help="Name the run (default: the script's name and a hash)."),
@@ -226,16 +242,26 @@ def array_cmd_run(
         if command or replicas:
             raise _fail("give --manifest, or --replicas and a command, not both")
         manifest = _load(manifest_path)
-        if max_in_flight:
-            manifest.ray["max_in_flight"] = max_in_flight
-        if maxfail is not None:
-            manifest.ray["max_fail"] = maxfail
+        # The run flags override the manifest's own settings.
+        for key, value in (
+            ("max_in_flight", max_in_flight),
+            ("max_fail", maxfail),
+            ("num_cpus", cpu),
+            ("memory_gb", memory),
+        ):
+            if value is not None:
+                manifest.ray[key] = value
+        manifest.env.update(_parse_env(env))
+        if retries is not None:
+            manifest.retries = retries
         from .array_runtime import manifest_spec
         from .fanout import default_array_dir
 
         spec = manifest_spec(manifest)
+        spec["name"] = name or manifest.name
+        spec["cwd"] = str(Path.cwd())  # relative paths in cmd/args, as with -n
         spec["logs"] = not no_logs
-        root = (ledger or default_array_dir(manifest.name)).expanduser().resolve()
+        root = (ledger or default_array_dir(spec["name"])).expanduser().resolve()
     else:
         if not command:
             raise _fail("give the command to run, e.g. `canfar lab array run -n 100 python fit.py`")
@@ -245,7 +271,7 @@ def array_cmd_run(
         cwd = str(Path.cwd())
         n = replicas or 1
         run = name or (ledger.name if ledger else None) or run_name(command, n, cwd)
-        ray_opts: dict[str, Any] = {"num_cpus": cpu}
+        ray_opts: dict[str, Any] = {"num_cpus": cpu or 1.0}
         if memory:
             ray_opts["memory_gb"] = memory
         if maxfail is not None:
@@ -259,7 +285,7 @@ def array_cmd_run(
                 name=run,
                 cwd=cwd,
                 env=_parse_env(env),
-                retries=retries,
+                retries=retries or 0,
                 ray=ray_opts,
                 logs=not no_logs,
             )
@@ -267,7 +293,7 @@ def array_cmd_run(
             raise _fail(str(exc)) from exc
         root = (ledger or default_array_dir(run)).expanduser().resolve()
     if dry_run or _cli()._root_opts(ctx).dry_run:
-        _print_plan(spec, root)
+        _print_plan(spec, root, retry_failed=retry_failed)
         return
     _run(
         spec,
@@ -280,12 +306,15 @@ def array_cmd_run(
     )
 
 
-def _print_plan(spec: dict[str, Any], root: Path) -> None:
+def _print_plan(spec: dict[str, Any], root: Path, *, retry_failed: bool = False) -> None:
     from .array_ledger import EventLedger, spec_units, unit_argv, unit_env
 
     units = spec_units(spec)
     ids = [u["id"] for u in units]
-    todo = set(EventLedger(root).load(ids).pending(ids))
+    led = EventLedger(root).load(ids, only=True)
+    todo = set(led.pending(ids))
+    if retry_failed:
+        todo |= {u for u in ids if led.units[u].status == "failed"}
     print(f"array {spec['name']}: {len(todo)} of {len(ids)} to run, in {root}")
     if spec.get("cwd"):
         print(f"  folder: {spec['cwd']}")
@@ -308,6 +337,21 @@ def _driver_alive(root: Path) -> dict[str, Any] | None:
     if info.get("ended") or time.time() - float(info.get("ts") or 0) > DRIVER_STALE_S:
         return None
     return info
+
+
+def _not_started(root: Path) -> bool:
+    """True when the run's last submitted job has no driver yet (still pending)."""
+    from .array_ray import DRIVER_FILE
+
+    try:
+        job = json.loads((root / "ray-job.json").read_text(encoding="utf-8")).get("job")
+    except (OSError, ValueError, AttributeError):
+        return False
+    try:
+        driver = json.loads((root / DRIVER_FILE).read_text(encoding="utf-8")).get("job")
+    except (OSError, ValueError, AttributeError):
+        driver = None
+    return bool(job) and driver != job and _driver_alive(root) is None
 
 
 def _on_arc(path: str | Path) -> bool:
@@ -375,9 +419,14 @@ def _run(
             f"`canfar lab array status {name}` to follow it, `cancel` to stop it",
             1,
         )
+    ship = spec.get("cwd") if spec.get("cwd") and not _on_arc(spec["cwd"]) else None
+    if ship and not local:
+        # Workers run in the shipped copy; a folder of that name on a worker
+        # (its own /scratch or /tmp) is another folder.
+        spec = {**spec, "cwd": None}
     runtime = stage(root, spec)
     if retry_failed:
-        n = EventLedger(root).load(ids).requeue_failed()
+        n = EventLedger(root).load(ids, only=True).requeue_failed()
         if n:
             print(f"requeued {n} failed replica(s)")
     total = len(ids)
@@ -405,8 +454,8 @@ def _run(
             file=sys.stderr,
         )
     runtime_env: dict[str, Any] = {"env_vars": {"PYTHONNOUSERSITE": "1"}}
-    cwd = spec.get("cwd")
-    if cwd and not _on_arc(cwd):
+    cwd = ship
+    if cwd:
         size = _folder_bytes(Path(cwd), _MAX_SHIP_BYTES)
         if size > _MAX_SHIP_BYTES:
             raise _fail(
@@ -427,14 +476,18 @@ def _run(
         runtime_env["working_dir"] = str(root / RUNTIME_DIR)
     ex = _executor(address)
     job_id = f"array-{name}-{time.strftime('%Y%m%d-%H%M%S')}"
+    # Written first: the driver keeps a cancel sent after this time.
+    (root / "ray-job.json").write_text(json.dumps({"job": job_id, "t": time.time()}))
     ex.submit_raw(
-        entrypoint=f"python -m canfar_workload.array_ray --ledger {root} --job-id {job_id}",
+        entrypoint=(
+            f"python -m canfar_workload.array_ray --ledger {shlex.quote(str(root))} "
+            f"--job-id {shlex.quote(job_id)}"
+        ),
         submission_id=job_id,
         runtime_env=runtime_env,
         entrypoint_num_cpus=0,
         metadata={"canfar_array": name, "ledger": str(root)},
     )
-    (root / "ray-job.json").write_text(json.dumps({"job": job_id, "t": time.time()}))
     print(f"array {name}: {total} to run, Ray job {job_id}")
     print(f"  follow: canfar lab array status {name} --watch   logs: canfar lab array logs {name}")
     if detach:
@@ -445,7 +498,7 @@ def _run(
 def _follow(ex: Any, job_id: str, root: Path, ids: list[str], poll: float, name: str) -> None:
     from .array_ledger import EventLedger
 
-    led = EventLedger(root).load(ids)
+    led = EventLedger(root).load(ids, only=True)
     total = len(ids)
     try:
         while True:
@@ -462,7 +515,7 @@ def _follow(ex: Any, job_id: str, root: Path, ids: list[str], poll: float, name:
             file=sys.stderr,
         )
         return
-    led = EventLedger(root).load(ids)
+    led = EventLedger(root).load(ids, only=True)
     if (
         status.value != "succeeded"
         and not led.meta.get("finished_at")
@@ -502,7 +555,8 @@ def _list_runs() -> None:
         print("no runs yet: start one with `canfar lab array run -n N COMMAND`")
         return
     for root in runs[:20]:
-        led = EventLedger(root).load()
+        ids = _ids(root)
+        led = EventLedger(root).load(ids, only=bool(ids))
         state = (
             "going"
             if _driver_alive(root)
@@ -538,8 +592,8 @@ def array_cmd_status(
         _list_runs()
         return
     manifest, root = _find(run, ledger)
-    ids = [u.id for u in manifest.units] if manifest else []
-    led = EventLedger(root).load(ids)
+    ids = _ids(root, manifest)
+    led = EventLedger(root).load(ids, only=bool(ids))
     failed = {u: r for u, r in led.units.items() if r.status == "failed"}
     total = int(led.meta.get("total") or len(led.units))
     if as_json:
@@ -630,6 +684,11 @@ def array_cmd_cancel(
     if _cli()._root_opts(ctx).dry_run:
         _cli()._dry_run(f"cancel array run {root.name}", False)
     EventLedger(root).request_cancel()
+    if _not_started(root):
+        print(
+            f"stopping {root.name}: its Ray job has not started yet, and stops as soon as it does"
+        )
+        return
     # The driver sees CANCEL within a second, cancels its tasks and exits.
     for _ in range(30):
         if _driver_alive(root) is None:

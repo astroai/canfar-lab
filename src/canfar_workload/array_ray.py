@@ -261,7 +261,7 @@ def ray_array(
     order = [str(u) for u in units]
     if len(set(order)) != len(order):
         raise ValueError("unit ids must be unique")
-    led = EventLedger(Path(ledger)).load(order)
+    led = EventLedger(Path(ledger)).load(order, only=True)
     by_id = {u["id"]: u for u in spec_units(spec)} if spec else {}
     led.meta.update(
         {
@@ -272,10 +272,18 @@ def ray_array(
             "max_in_flight": options.max_in_flight,
         }
     )
+    for key in ("finished_at", "stopped", "cancelled"):  # the last driver's ending
+        led.meta.pop(key, None)
     me = _claim_driver(led, job_id)
     led.open_writer("driver")
     led.write("", "run", job=job_id)  # an unparsed marker of each driver start
-    led.clear_cancel()
+    # A cancel sent after this run was submitted (while its job waited) stands.
+    led.clear_cancel(before=_submitted_at(led.root, job_id))
+    for uid in order:
+        rec = led.units[uid]
+        if rec.status == "running":  # in flight when the last driver died
+            led.write(uid, "cancel", a=max(rec.attempts - 1, 0), flush=False)
+    led.flush()
     led.snapshot()
 
     if fn is None:
@@ -330,7 +338,7 @@ def ray_array(
         except Exception as exc:  # noqa: BLE001 — classified below
             if type(exc).__name__ == "TaskCancelledError":
                 return
-            text = f"{type(exc).__name__}: {str(exc).strip().splitlines()[-1:] or ''}"
+            text = f"{type(exc).__name__}: {_short_error(exc)}"
             if is_lost(exc):
                 lost = fl.lost + 1
                 if lost > options.lost_retries:
@@ -423,6 +431,17 @@ def ray_array(
     if on_progress:
         on_progress(counts)
     return counts
+
+
+def _submitted_at(root: Path, job_id: str | None) -> float:
+    """When the CLI submitted *job_id* (``ray-job.json``); else now."""
+    try:
+        info = json.loads((root / "ray-job.json").read_text(encoding="utf-8"))
+        if job_id and info.get("job") == job_id:
+            return float(info["t"])
+    except (OSError, ValueError, KeyError, TypeError):
+        pass
+    return time.time()
 
 
 def _short_error(exc: BaseException) -> str:

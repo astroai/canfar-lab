@@ -152,3 +152,37 @@ def test_maxfail_stops_the_run(tmp_path: Path) -> None:
     meta = EventLedger(tmp_path).load().meta
     assert meta["stopped"].startswith("maxfail 0.1: ")
     assert meta["cancelled"] is False
+
+
+def _ok(unit: str) -> int:
+    return 1
+
+
+def test_resume_forgets_the_last_ending_and_gives_back_attempts(tmp_path: Path) -> None:
+    led = EventLedger(tmp_path).load()
+    led.meta.update(stopped="maxfail 0.1: 1 of 2 failed", finished_at=1.0, cancelled=False)
+    led.open_writer("old")
+    led.write("u0", "start", a=1)  # in flight when the last driver died
+    led.snapshot()
+    led.close()
+
+    def ending_seen(unit: str) -> bool:  # what status shows while the run goes
+        meta = json.loads((tmp_path / "snapshot.json").read_text())["meta"]
+        return bool(meta.get("stopped") or meta.get("finished_at"))
+
+    counts = ray_array(ending_seen, ["u0", "u1"], ledger=tmp_path, retries=0)
+    assert counts == {"done": 2}
+    assert results(tmp_path) == {"u0": False, "u1": False}
+    after = EventLedger(tmp_path).load()
+    assert after.units["u0"].attempts == 1  # the dead driver's attempt was given back
+    assert after.meta["stopped"] is None and after.meta["finished_at"]
+
+
+def test_cancel_sent_while_the_job_waited_stands(tmp_path: Path) -> None:
+    import time
+
+    (tmp_path / "ray-job.json").write_text(json.dumps({"job": "j1", "t": time.time() - 5}))
+    EventLedger(tmp_path).request_cancel()  # after the submission, before the driver
+    counts = ray_array(_ok, ["u0", "u1"], ledger=tmp_path, job_id="j1")
+    assert not counts.get("done")
+    assert EventLedger(tmp_path).load().meta["cancelled"] is True
