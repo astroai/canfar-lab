@@ -6,6 +6,16 @@ exist. Workloads that share a user's cluster are kept apart by pools, not by
 separate clusters: cfhtcast on ``cpu-io`` (the ``improc`` image), pensus on
 ``mem-xl``, and each pool's ``max_workers`` acts as its quota.
 
+Scaling without a ceiling
+-------------------------
+``max=auto`` (the default for the CPU pools ``cpu`` and ``cpu-io``, and for
+new pools) sets no ceiling of the pool's own: workers are added while Ray has
+queued work, at most ``max_pending`` of them waiting to start at once, and
+CANFAR is the limit. A launch it refuses, or one left Pending past
+``pending_minutes``, backs the pool off. Users say what one task needs, not
+how many machines. ``auto`` is stored as :data:`AUTO_MAX_WORKERS`. The scarce
+pools (``mem-xl``, ``gpu``) keep a ceiling.
+
 Worker images
 -------------
 Any Ray-ready image can run a pool: ``ray-worker`` (the default, Ray only),
@@ -172,6 +182,24 @@ class LaunchShape:
         return f"{kind} {self.cores}c/{self.ram_gb}G"
 
 
+# ``max=auto``: no ceiling of the pool's own (see "Scaling without a ceiling").
+AUTO_MAX_WORKERS = 1000
+
+
+def max_label(value: Any) -> str:
+    """``auto`` for :data:`AUTO_MAX_WORKERS`, else the number as given."""
+    try:
+        return "auto" if int(value) >= AUTO_MAX_WORKERS else str(value)
+    except (TypeError, ValueError):
+        return str(value)
+
+
+def _max_workers(value: Any) -> int:
+    if isinstance(value, str) and value.strip().lower() in {"auto", "none", "unlimited"}:
+        return AUTO_MAX_WORKERS
+    return min(int(value), AUTO_MAX_WORKERS)
+
+
 @dataclass
 class NodePool:
     """A Ray worker node type backed by CANFAR headless sessions."""
@@ -183,7 +211,7 @@ class NodePool:
     ram_gb: int = 8
     gpus: int = 0
     min_workers: int = 0
-    max_workers: int = 4
+    max_workers: int = AUTO_MAX_WORKERS
     # At most this many sessions of the pool may be Pending at once.
     max_pending: int = 2
     pending_minutes: int = 10
@@ -271,6 +299,8 @@ class NodePool:
             data = {k: v for k, v in data.items() if k in known}
         if isinstance(data.get("image"), str):
             data["image"] = normalize_worker_image(data["image"], pool=name)
+        if "max_workers" in data:
+            data["max_workers"] = _max_workers(data["max_workers"])
         pool = cls(name=name, **data)
         pool.validate()
         return pool
@@ -284,10 +314,10 @@ def _builtin(name: str, **kw: Any) -> NodePool:
 # a full platform; fixed ones get what they ask for but may wait hours.
 BUILTIN_POOLS: dict[str, NodePool] = {
     # General CPU work.
-    "cpu": _builtin("cpu", cores=2, ram_gb=8, max_workers=8),
+    "cpu": _builtin("cpu", cores=2, ram_gb=8),
     # Download-heavy fan-out (cfhtcast archive pulls): many small flexible pods
     # running the improc science image (Ray in its venv).
-    "cpu-io": _builtin("cpu-io", image="improc", cores=4, ram_gb=16, max_workers=8, max_pending=4),
+    "cpu-io": _builtin("cpu-io", image="improc", cores=4, ram_gb=16, max_pending=4),
     # Big-memory reduce steps (pensus assemble): fixed first, flexible fallback.
     "mem-xl": _builtin(
         "mem-xl",
@@ -343,7 +373,8 @@ def parse_pool_spec(spec: str) -> NodePool:
     """Parse ``--pool`` values.
 
     ``cpu-io`` (a built-in), ``cpu-io:max=16,image=specproc``
-    (a built-in with overrides), or ``mypool:cores=4,ram=16,max=8,flexible``
+    (a built-in with overrides), or ``mypool:cores=4,ram=16,flexible`` (``max``
+    defaults to ``auto``; give ``max=8`` for a ceiling)
     (a new pool starting from the ``cpu`` defaults). Extra keys:
     ``fixed``/``flexible``, ``res.<name>=<n>`` (custom resource),
     ``label.<k>=<v>``, ``pending=<minutes>``, ``image=<name or reference>``
@@ -384,6 +415,8 @@ def parse_pool_spec(spec: str) -> NodePool:
             data["image"] = value
         elif key in {"pending", "pending_minutes"}:
             data["pending_minutes"] = int(value)
+        elif key in {"max", "max_workers"}:
+            data["max_workers"] = _max_workers(value)
         elif key in _INT_KEYS:
             data[_INT_KEYS[key]] = int(value)
         else:

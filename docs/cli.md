@@ -103,7 +103,7 @@ One Ray cluster per user. Workloads share it through typed node pools.
 
 | Option | Meaning |
 |--------|---------|
-| `--pool SPEC` (repeat) | `cpu-io`, `mem-xl`, `gpu`, `cpu` (built-ins), a built-in with overrides (`cpu-io:max=16,image=specproc`), or a new pool (`mine:cores=4,ram=16,max=8,fixed`). Keys: `cores ram gpus min max max_pending pending image fixed flexible res.NAME=N label.K=V`. `image`: `ray-worker` (default), `improc`, `specproc` (resolved to `images.canfar.net/astroai/<name>:<cluster tag>`) or a full `registry/project/name:tag` with the cluster's Ray; `ray-worker-improc` is retired and read as `improc`. Replaces the cluster's pools |
+| `--pool SPEC` (repeat) | `cpu-io`, `mem-xl`, `gpu`, `cpu` (built-ins), a built-in with overrides (`cpu-io:max=16,image=specproc`), or a new pool (`mine:cores=4,ram=16,fixed`). `max=auto` (the default for `cpu`, `cpu-io` and new pools) sets no ceiling: CANFAR's refusals and pending budgets limit the pool; `max=N` sets one. Keys: `cores ram gpus min max max_pending pending image fixed flexible res.NAME=N label.K=V`. `image`: `ray-worker` (default), `improc`, `specproc` (resolved to `images.canfar.net/astroai/<name>:<cluster tag>`) or a full `registry/project/name:tag` with the cluster's Ray; `ray-worker-improc` is retired and read as `improc`. Replaces the cluster's pools |
 | `--pools-file FILE` | YAML/JSON `pools:` mapping (`from: <built-in>` to start from one) |
 | `--name` | Cluster name (default `default`) |
 | `--mode` | `headless` (default): the manager is a headless session, no interactive slot; clients use the head pod IP from `head.json`. `contributed`: a Skaha URL and web UI, uses a slot |
@@ -111,7 +111,7 @@ One Ray cluster per user. Workloads share it through typed node pools.
 | `--idle-timeout-minutes N` | Delete idle workers after N minutes (default 5) |
 | `--gcs-reconnect-timeout S` | How long workers survive a lost head (Ray default 60 s) |
 | `--force` | Replace a manager even while jobs are running |
-| `--min-workers --max-workers --cores --ram --gpus` | Shape a single `cpu` pool (built-in: 0-8 workers of 2c/8G); other pools are dropped. Each applies when given, whatever its value |
+| `--min-workers --max-workers --cores --ram --gpus` | Shape a single `cpu` pool (built-in: 0-auto workers of 2c/8G); other pools are dropped. Each applies when given, whatever its value |
 
 ```bash
 canfar lab cluster start
@@ -194,6 +194,111 @@ stops at its next renew. One limit: a supervisor frozen past the stale age
 looked up by ID; one Skaha has no record of is retried after two minutes,
 since nothing says whether it finished: set `done_marker` when a unit must
 not run twice.
+
+### `canfar lab array`
+
+A command run many times as Ray tasks on your cluster, like
+`canfar create batch --replicas N` (the same flags and environment, so the
+same script runs either way), with a ledger on `/arc` that resumes.
+
+```bash
+canfar lab array run -n 1000 python fit.py
+canfar lab array run -n 500 --maxfail 0.1 --cpu 2 --memory 8 -- ./reduce.sh --deep
+canfar lab array status            # your runs, the latest first
+canfar lab array logs              # the first failed replica of the latest run
+```
+
+| Command | What it does |
+|---------|----------------|
+| `array run -n N COMMAND...` | Run COMMAND N times and follow it to the end. Each replica gets `CANFAR_REPLICA_INDEX` (0..N-1), `CANFAR_REPLICA_COUNT` and the older 1-based `REPLICA_ID`/`REPLICA_COUNT`, and runs in your current folder. Starts your cluster if none is running. Options: `--maxfail F` (0-1: stop once that share failed), `--cpu`, `--memory` (GiB, per replica), `--env K=V`, `--retries N` (reruns of a non-zero exit; default 0, as a batch), `--name`, `--manifest FILE` (a manifest's units instead), `--ledger DIR`, `--max-in-flight N`, `--retry-failed`, `--no-logs`, `--detach`, `--local` (a local Ray here), `--address`, `--poll S`, `--dry-run` |
+| `array status [RUN]` | Without RUN: your runs, one line each. With a run name (or `--ledger DIR`, or the manifest): counts, whether it is going, failed replicas with their last error (`--json`, `--watch`) |
+| `array logs [RUN] [--replica N]` | One replica's output (the last 1 MB; default: the first failed) |
+| `array cancel [RUN]` | Stop it; unfinished replicas go back to waiting, and `run` again resumes |
+
+A run's name is the script's name and a hash of the command, the replica
+count and the folder, so the same command resumes its run and another
+command gets its own. From a folder outside `/arc` (your `/scratch`
+checkout), the folder is copied to the workers (up to 200 MB, without
+`.git`, `.pixi`, `.venv`): write results to `/arc`.
+
+`--manifest FILE` takes the `fanout` manifest, with `cmd` required and an
+optional `ray:` block (`image`, `shape` and `max_active` are for `fanout`).
+Its units run in your current folder, as with `-n`, and `--cpu`, `--memory`,
+`--env`, `--retries`, `--maxfail` and `--name` override the manifest:
+
+```yaml
+name: seeing
+cmd: python
+args: /arc/projects/cfht/measure.py {unit}    # split like a shell (quotes work; `$` is fine)
+retries: 1
+done_marker: /arc/projects/cfht/out/{unit}.json
+units: {count: 100000, format: "t{:06d}"}       # or a list, or units_file: ids.txt
+ray:
+  num_cpus: 1            # per unit
+  memory_gb: 2           # per unit, reserved in Ray
+  max_in_flight: 1000    # tasks submitted at once; the rest wait in the driver
+  lost_retries: 3        # reruns after a lost worker, apart from `retries`
+  max_fail: 0.1          # as --maxfail
+  resources: {pool_cpu_io: 1}
+  timeout_s: 600
+```
+
+The driver (`python -m canfar_workload.array_ray`) runs on the cluster's
+head with no CPU reserved; the client stages the run as
+`<ledger>/spec.json` with a stdlib-only copy of the driver and ledger code,
+so the head and workers need no particular canfar-lab version. Each unit is
+one Ray task (`max_retries=0`) that runs the command: a non-zero exit is a
+failed attempt (up to `retries`); a task lost with its worker (node died,
+worker crashed, out of memory) runs again from `lost_retries`; a unit whose
+`done_marker` exists is skipped, and a command that exits 0 without writing
+it has failed. One driver per ledger: a second `array run` is refused while
+the first is alive.
+
+Ledger (`~/.canfar/lab/array/<name>/` unless `--ledger`; put it on `/arc`):
+`events-<writer>.jsonl` (one line per unit transition, appended),
+`snapshot.json` (folded states and the offset it covers, rewritten every
+30 s), `metrics.jsonl` (in flight and done, every 5 s), `driver.json`
+(heartbeat), `logs/<unit>.log`, `CANCEL`. 100k units: about 14 MB of events, 0.3 s to read.
+
+From Python, any function over any unit ids, with the same ledger:
+
+```python
+from canfar_workload.array_ray import ray_array, results
+
+
+def measure(unit: str) -> dict:
+    ...
+    return {"fwhm": 0.71}  # small JSON results are kept in the ledger
+
+
+ray_array(
+    measure,
+    [f"ccd{i:02d}" for i in range(36)],
+    ledger="/arc/projects/me/runs/seeing",
+    num_cpus=1,
+    retries=1,
+)
+results("/arc/projects/me/runs/seeing")  # {unit: result}
+```
+
+Plain Ray with a bounded window, for comparison:
+
+```python
+import ray
+
+
+@ray.remote(num_cpus=1)
+def measure(unit: str) -> dict: ...
+
+
+pending, out = [], []
+for unit in units:
+    if len(pending) >= 1000:  # bounded: at most 1000 tasks submitted
+        done, pending = ray.wait(pending, num_returns=1)
+        out += ray.get(done)
+    pending.append(measure.remote(unit))
+out += ray.get(pending)
+```
 
 ### `canfar lab jobs`
 

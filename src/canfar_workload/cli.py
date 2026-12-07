@@ -747,8 +747,10 @@ def config_changes(previous: Any, config: Any) -> tuple[list[str], list[str]]:
         elif name not in new_pools:
             live.append(f"pool {name} removed (its workers are deleted)")
         else:
+            shown = {"max_workers": _max_label}
             diffs = [
-                f"{key} {show(old_pools[name][key])} -> {show(value)}"
+                f"{key} {shown.get(key, show)(old_pools[name][key])} -> "
+                f"{shown.get(key, show)(value)}"
                 for key, value in new_pools[name].items()
                 if old_pools[name].get(key) != value
             ]
@@ -1205,7 +1207,8 @@ def cluster_cmd_start(
         typer.Option("--min-workers", help="`cpu` pool: workers kept even when idle (0)."),
     ] = None,
     max_workers: Annotated[
-        int | None, typer.Option("--max-workers", help="`cpu` pool: most workers (8).")
+        int | None,
+        typer.Option("--max-workers", help="`cpu` pool: most workers (default: no maximum)."),
     ] = None,
     cores: Annotated[
         int | None, typer.Option("--cores", help="`cpu` pool: CPUs per worker (2).")
@@ -1290,7 +1293,7 @@ def cluster_cmd_start(
         for pool_name, pool in result["pools"].items():
             print(
                 f"pool {pool_name:<8} {pool['shape']:<18} "
-                f"{pool['min_workers']}-{pool['max_workers']} workers  {pool['image']}"
+                f"{pool['min_workers']}-{_max_label(pool['max_workers'])} workers  {pool['image']}"
             )
         if result.get("replaced_manager"):
             print("manager replaced: " + "; ".join(result.get("manager_changes") or []))
@@ -1356,7 +1359,7 @@ def _print_autoscaler(auto: dict[str, Any]) -> None:
             f"  pool {name:<8} {pool.get('shape', ''):<18} running {pool.get('running', 0)}"
             f"  starting {pool.get('starting', 0)}  pending {pending}"
             + (f" ({', '.join(notes)})" if notes else "")
-            + f"  max {pool.get('max_workers', '?')}"
+            + f"  max {_max_label(pool.get('max_workers', '?'))}"
         )
         counters = {
             "launched": pool.get("launched_total", 0),
@@ -1484,7 +1487,7 @@ def cluster_cmd_pools(
         for pool_name, pool in rows.items():
             print(
                 f"  {pool_name:<8} {' -> '.join(pool['shapes']):<40} "
-                f"{pool['min_workers']}-{pool['max_workers']}  {pool['image']}  "
+                f"{pool['min_workers']}-{_max_label(pool['max_workers'])}  {pool['image']}  "
                 f"resources={{'{pool['resource']}': 1}}"
             )
 
@@ -1875,6 +1878,12 @@ def _fanout_setup(manifest_path: Path, ledger_dir: Path | None) -> tuple[Any, An
     return manifest, ledger
 
 
+def _max_label(value: Any) -> str:
+    from .pools import max_label
+
+    return max_label(value)
+
+
 def _fanout_line(counts: dict[str, int], total: int) -> str:
     order = ("done", "running", "pending", "launching", "queued", "failed")
     parts = [f"{k} {counts.get(k, 0)}" for k in order]
@@ -2017,6 +2026,7 @@ def register(parent: typer.Typer, *, jobs_as: str = "jobs") -> None:
     """
     parent.add_typer(cluster_app, name="cluster")
     parent.add_typer(fanout_app, name="fanout")
+    parent.add_typer(_array_app(), name="array")
     parent.add_typer(autoscaler_app, name="autoscaler", hidden=True)
     parent.add_typer(mcp_app, name="mcp", hidden=True)
     parent.command(
@@ -2025,6 +2035,15 @@ def register(parent: typer.Typer, *, jobs_as: str = "jobs") -> None:
     )(cmd_run)
     parent.add_typer(jobs_app, name=jobs_as)
 
+
+def _array_app() -> typer.Typer:
+    # Imported here: array_cli imports this module back (lazily) for shared helpers.
+    from .array_cli import array_app
+
+    return array_app
+
+
+app.add_typer(_array_app(), name="array")
 
 if __name__ == "__main__":
     app()

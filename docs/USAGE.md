@@ -237,10 +237,19 @@ type with its own image, shape and maximum:
 
 | Pool | Shape | Max | Image |
 |------|-------|-----|-------|
-| `cpu` | flexible 2c/8G | 8 | `ray-worker` |
-| `cpu-io` | flexible 4c/16G | 8 | `improc` |
+| `cpu` | flexible 2c/8G | auto | `ray-worker` |
+| `cpu-io` | flexible 4c/16G | auto | `improc` |
 | `mem-xl` | fixed 8c/64G, flexible fallback | 2 | `ray-worker` |
 | `gpu` | fixed 4c/16G + 1 GPU | 1 | `ray-worker` |
+
+**No maximum to choose.** `auto` (the default for `cpu`, `cpu-io` and new
+pools) means the pool has no ceiling of its own: workers are added while
+tasks are waiting, a few at a time (`max_pending`), and removed when idle,
+down to zero. CANFAR is the limit: a launch it refuses, or one that stays
+Pending past the pool's budget, makes the pool back off and try again later.
+Say what one task needs (`num_cpus`, `memory`), not how many machines. Give
+`max=N` when you want a ceiling (a quota between your own workloads, or a
+demo you want to keep small); `mem-xl` and `gpu` keep theirs.
 
 **Worker images.** Any Ray-ready image runs a pool: `ray-worker` (Ray
 only, the default), the science images `improc` and `specproc` (their venv
@@ -278,8 +287,8 @@ def assemble(tile: str) -> str: ...
 ```
 
 **cfhtcast and pensus on one cluster.** Downloads on `cpu-io` (with the
-improc image), big-memory assembly on `mem-xl`; each pool's `max` is its
-quota, and each scales to zero when its workload is idle:
+improc image), big-memory assembly on `mem-xl`; a pool's `max` is its quota
+when you set one, and each scales to zero when its workload is idle:
 
 ```bash
 canfar lab cluster start --pool cpu-io:max=8 --pool mem-xl:max=2
@@ -338,13 +347,35 @@ Do not use `ray job submit`. The job command is `canfar lab run`.
 Shared data on `/arc`; `/scratch` is per-pod.
 More: [containers RAY.md](https://github.com/astroai/canfar-containers/blob/main/docs/RAY.md).
 
+### Many independent jobs: `canfar lab array`
+
+```bash
+canfar lab array run -n 1000 python fit.py      # 1000 replicas of `python fit.py`
+canfar lab array status                         # your runs; `status NAME` for one
+canfar lab array logs NAME --replica 7          # one replica's output
+```
+
+Like `canfar create batch --replicas 1000`, each replica gets
+`CANFAR_REPLICA_INDEX` (0-999) and `CANFAR_REPLICA_COUNT`, so the same
+script (and the `canfar.helpers.distributed` `stripe`/`chunk` helpers) runs
+either way. Here each replica is a Ray task on your cluster: it starts in
+well under a second on a warm worker, and the cluster is started for you if
+needed and adds and removes workers by itself. Replicas run in the folder
+you are in (outside /arc it is copied to the workers; write results to
+/arc). `--maxfail F` stops the run once that share has failed; a replica
+lost with its worker runs again. The run keeps going when your session
+closes; run the same command again to resume it. From Python,
+`ray_array(fn, units, ledger=...)` (`canfar_workload.array_ray`) does the
+same for any function. Details: [cli.md](cli.md#canfar-lab-array).
+
 ### Many independent jobs without Ray
 
 `canfar lab fanout run manifest.yaml` launches one headless session per unit
 (flexible first, at most `max_active` at once, retries) and keeps a ledger on
 `/arc`, so you can stop it and resume from another session. One supervisor
 runs a ledger at a time. Set `done_marker` when a unit must not run twice.
-Manifest format: [cli.md](cli.md#canfar-lab-fanout).
+`canfar lab array run --manifest` takes the same file. Format:
+[cli.md](cli.md#canfar-lab-fanout).
 
 ---
 
@@ -380,6 +411,7 @@ vls vos:…
 | Is the cluster up? | `canfar lab cluster status` |
 | Run a job | `canfar lab run SCRIPT` |
 | Cluster pools | `canfar lab cluster pools` |
+| Many independent jobs (Ray) | `canfar lab array run -n N COMMAND` |
 | Many headless jobs | `canfar lab fanout run MANIFEST` |
 | Studio tab URL | `canfar lab open [chat\|terminal\|jupyter\|marimo\|vscode\|settings\|FILE]` |
 | Studio on a laptop | `canfar lab studio` |

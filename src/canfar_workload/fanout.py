@@ -6,6 +6,11 @@ at most ``max_active`` at once, retries, and a ledger on /arc so a run can be
 stopped and resumed from any session. It generalises cfhtcast's
 ``archive_supervisor.py``.
 
+The same manifest runs on your Ray cluster with ``canfar lab array``
+(:mod:`canfar_workload.array_ray`): one Ray task per unit, and an
+append-only ledger (:mod:`canfar_workload.array_ledger`) that stays cheap
+past 100k units.
+
 Manifest (YAML or JSON)::
 
     name: cfhtcastw3             # job name (letters, digits): sessions are fo-<name>-<unit>-a<n>
@@ -18,8 +23,21 @@ Manifest (YAML or JSON)::
     retries: 2
     done_marker: /arc/projects/cfht/out/{unit}/DONE   # optional
     units: [w3-001, w3-002, {id: w3-003, args: /arc/.../special.sh w3-003}]
+    # or generated:   units: {count: 100000, format: "t{:06d}"}   (start: 0)
+    # or from a file: units_file: units.txt   (one id per line; relative to the manifest)
+
+    ray:                         # canfar lab array only (all optional)
+      num_cpus: 1                # per unit
+      memory_gb: 2               # per unit, reserved in Ray
+      max_in_flight: 1000        # tasks submitted at once; the rest wait in the driver
+      lost_retries: 3            # reruns after a lost worker; apart from `retries`
+      resources: {pool_cpu_io: 1}
+      timeout_s: 600
 
 ``{unit}`` is replaced in ``args``, ``env`` values and ``done_marker``.
+``image``, ``shape`` and ``max_active`` are for ``fanout`` (sessions); Ray
+tasks run on the cluster's workers (``canfar lab cluster start``, pool
+images) and ``canfar lab array`` needs ``cmd``.
 
 A session that leaves Skaha's listing between polls is looked up by ID; a
 unit whose session Skaha no longer knows at all is retried after
@@ -105,8 +123,10 @@ class Manifest:
     max_active: int = 4
     retries: int = 1
     done_marker: str | None = None
+    ray: dict[str, Any] = field(default_factory=dict)
 
-    def validate(self) -> None:
+    def validate(self, *, ray: bool = False) -> None:
+        """Check the manifest for ``fanout`` (sessions) or, with *ray*, ``array``."""
         if not _JOB_RE.match(self.name):
             raise ValueError(
                 f"fanout name {self.name!r}: 1-24 lowercase letters or digits, "
@@ -117,14 +137,10 @@ class Manifest:
         ids = [u.id for u in self.units]
         if len(ids) != len(set(ids)):
             raise ValueError("unit ids must be unique")
-        names: dict[str, str] = {}
-        for uid in ids:
-            other = names.setdefault(session_name(self.name, uid, 1), uid)
-            if other != uid:
-                raise ValueError(
-                    f"units {other!r} and {uid!r} get the same session name; "
-                    "make unit ids differ in their first 28 letters/digits"
-                )
+        if ray:
+            self._validate_ray()
+            return
+        self._validate_sessions(ids)
         for unit in self.units:
             args = self.unit_args(unit) or ""
             if "$" in args or any("$" in v for v in self.unit_env(unit).values()):
@@ -133,6 +149,23 @@ class Manifest:
                     "(HTTP 400 'Illegal group reference'); use a script on /arc"
                 )
         self.pool().validate()
+
+    def _validate_ray(self) -> None:
+        from canfar_workload.array_ray import RayArrayOptions
+
+        if not self.cmd:
+            raise ValueError("canfar lab array runs `cmd args` per unit: the manifest needs cmd")
+        RayArrayOptions.from_spec({"ray": self.ray, "retries": self.retries})
+
+    def _validate_sessions(self, ids: list[str]) -> None:
+        names: dict[str, str] = {}
+        for uid in ids:
+            other = names.setdefault(session_name(self.name, uid, 1), uid)
+            if other != uid:
+                raise ValueError(
+                    f"units {other!r} and {uid!r} get the same session name; "
+                    "make unit ids differ in their first 28 letters/digits"
+                )
 
     def pool(self) -> NodePool:
         data = {"max_workers": self.max_active, **self.shape}
@@ -153,18 +186,38 @@ class Manifest:
         return Path(self.done_marker.replace("{unit}", unit.id)) if self.done_marker else None
 
 
-def load_manifest(path: Path) -> Manifest:
+def _generated_units(path: Path, spec: Any, units_file: Any) -> list[Any]:
+    if units_file is not None:
+        if spec:
+            raise ValueError(f"{path}: give units or units_file, not both")
+        file = Path(str(units_file)).expanduser()
+        if not file.is_absolute():
+            file = path.parent / file
+        return [ln.strip() for ln in file.read_text(encoding="utf-8").splitlines() if ln.strip()]
+    if isinstance(spec, dict):
+        extra = set(spec) - {"count", "format", "start"}
+        if extra or "count" not in spec:
+            raise ValueError(f"{path}: units as a mapping takes count, format, start")
+        fmt = str(spec.get("format") or "u{}")
+        start = int(spec.get("start", 0))
+        return [fmt.format(i) for i in range(start, start + int(spec["count"]))]
+    return list(spec or [])
+
+
+def load_manifest(path: Path, *, ray: bool = False) -> Manifest:
+    """Read and validate a manifest for ``fanout``, or with *ray* for ``array``."""
     import yaml
 
     data = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
     if not isinstance(data, dict):
         raise ValueError(f"{path}: expected a mapping")
-    known = set(Manifest.__dataclass_fields__)
+    known = set(Manifest.__dataclass_fields__) | {"units_file"}
     unknown = set(data) - known
     if unknown:
         raise ValueError(f"{path}: unknown keys {sorted(unknown)}")
     units: list[Unit] = []
-    for item in data.pop("units", None) or []:
+    raw_units = _generated_units(path, data.pop("units", None), data.pop("units_file", None))
+    for item in raw_units:
         if isinstance(item, dict):
             units.append(
                 Unit(
@@ -180,7 +233,8 @@ def load_manifest(path: Path) -> Manifest:
     data.setdefault("name", path.stem.lower())
     manifest = Manifest(units=units, **data)
     manifest.env = {k: str(v) for k, v in manifest.env.items()}
-    manifest.validate()
+    manifest.ray = dict(manifest.ray or {})
+    manifest.validate(ray=ray)
     return manifest
 
 
@@ -814,3 +868,8 @@ class Fanout:
 
 def default_ledger_dir(name: str) -> Path:
     return Path.home() / ".canfar" / "lab" / "fanout" / name
+
+
+def default_array_dir(name: str) -> Path:
+    """Where ``canfar lab array`` keeps a run's ledger unless --ledger says."""
+    return Path.home() / ".canfar" / "lab" / "array" / name
