@@ -81,11 +81,11 @@ def test_cli_run_script(monkeypatch, tmp_path: Path) -> None:
         return RunStatus.SUCCEEDED, "ok\n"
 
     monkeypatch.setattr("canfar_workload.cli.run_script", _fake_run_script)
+    monkeypatch.setattr("canfar_workload.replicas_cli.ensure_cluster", lambda a, **k: a)
     result = runner.invoke(
         app,
         [
             "run",
-            str(script),
             "--cpus",
             "2",
             "--memory",
@@ -96,12 +96,48 @@ def test_cli_run_script(monkeypatch, tmp_path: Path) -> None:
             "vos://in.fits",
             "--output",
             "/arc/projects/g/out",
+            str(script),
             "--epochs",
             "1",
         ],
     )
-    assert result.exit_code == 0
+    assert result.exit_code == 0, result.output
     assert "ok" in result.stdout
+
+
+def _plain(text: str) -> str:
+    """Error box text without colours, borders or wrapping."""
+    text = re.sub(r"\x1b\[[0-9;]*m", "", text)
+    return " ".join(re.sub(r"[│╭╮╰╯─]", " ", text).split())
+
+
+def test_cli_run_options_go_before_the_script(tmp_path: Path) -> None:
+    script = tmp_path / "train.py"
+    script.write_text("print(1)\n")
+    # The old order would hand --cpus to the script: refused, with the fix.
+    result = runner.invoke(app, ["run", str(script), "--cpus", "2"])
+    assert result.exit_code == 2
+    assert "Put `canfar lab run` options first" in _plain(result.output)
+    result = runner.invoke(app, ["run", "--maxfail", "0.1", str(script)])
+    assert result.exit_code == 2 and "add -n N" in _plain(result.output)
+    result = runner.invoke(app, ["run", "echo", "hi"])
+    assert result.exit_code == 2 and "run -n 1 echo hi" in _plain(result.output)
+
+
+def test_cli_run_passes_arguments_after_double_dash(monkeypatch, tmp_path: Path) -> None:
+    script = tmp_path / "train.py"
+    script.write_text("print(1)\n")
+    seen: dict = {}
+
+    def _fake(*_a, **kw):
+        seen.update(kw)
+        return RunStatus.SUCCEEDED, ""
+
+    monkeypatch.setattr("canfar_workload.cli.run_script", _fake)
+    monkeypatch.setattr("canfar_workload.replicas_cli.ensure_cluster", lambda a, **k: a)
+    result = runner.invoke(app, ["run", "-m", "8", str(script), "--", "--cpus", "4"])
+    assert result.exit_code == 0, result.output
+    assert seen["args"] == ["--cpus", "4"] and seen["memory"] == "8GiB"
 
 
 def test_cli_submit_stores_input_uris(monkeypatch) -> None:
@@ -210,9 +246,10 @@ def test_cli_logs_cancel_wait(monkeypatch) -> None:
     logs = runner.invoke(app, ["logs", "job-1"])
     assert logs.exit_code == 0
     assert logs.stdout == "logs:job-1\n"
-    cancel = runner.invoke(app, ["cancel", "job-1"])
-    assert cancel.exit_code == 0
-    assert "cancel requested: job-1" in cancel.stdout
+    stop = runner.invoke(app, ["stop", "job-1"])
+    assert stop.exit_code == 0
+    assert "stop requested: job-1" in stop.stdout
+    assert runner.invoke(app, ["cancel", "job-1"]).exit_code == 0  # the old name
     waited = runner.invoke(app, ["wait", "job-1"])
     assert waited.exit_code == 0
     assert "succeeded" in waited.stderr

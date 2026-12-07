@@ -202,7 +202,7 @@ what they need. Same as Studio **⚙ Settings → Cluster → Start a cluster**.
 
 ```bash
 canfar lab cluster start                # head (a headless session); workers come on demand
-canfar lab run train.py --cpus 2        # submit and wait; prints the job's log at the end
+canfar lab run --cpus 2 train.py        # submit and wait; prints the job's log at the end
 canfar lab cluster status               # per pool: running / starting / pending, last error
 canfar lab cluster stop -y              # deletes the workers and the manager
 ```
@@ -220,7 +220,7 @@ web UI instead, at the cost of an interactive slot.
 change, and exits with the job's result. `--cpus 0` (the default) runs the
 driver on the head; `--cpus 2` reserves two CPUs for it, so it runs on a
 worker (the cluster adds one if none is free). Ctrl-C stops waiting; the job
-keeps running (`canfar lab jobs logs <id>`, `canfar lab jobs cancel <id>`).
+keeps running (`canfar lab jobs logs <id>`, `canfar lab jobs stop <id>`).
 
 Run `cluster start` again to change the cluster. Pool and idle-timeout
 changes apply to the running cluster within seconds (Ray's autoscaler, v1 or
@@ -347,12 +347,13 @@ Do not use `ray job submit`. The job command is `canfar lab run`.
 Shared data on `/arc`; `/scratch` is per-pod.
 More: [containers RAY.md](https://github.com/astroai/canfar-containers/blob/main/docs/RAY.md).
 
-### Many independent jobs: `canfar lab array`
+### Many independent jobs: `canfar lab run -n N`
 
 ```bash
-canfar lab array run -n 1000 python fit.py      # 1000 replicas of `python fit.py`
-canfar lab array status                         # your runs; `status NAME` for one
-canfar lab array logs NAME --replica 7          # one replica's output
+canfar lab run -n 1000 python fit.py            # 1000 replicas of `python fit.py`
+canfar lab jobs                                 # your runs; `jobs status NAME` for one
+canfar lab jobs logs NAME --replica 7           # one replica's output
+canfar lab jobs stop NAME                       # stop; the same `run` again resumes
 ```
 
 Like `canfar create batch --replicas 1000`, each replica gets
@@ -365,8 +366,8 @@ you are in (outside /arc it is copied to the workers; write results to
 /arc). `--maxfail F` stops the run once that share has failed; a replica
 lost with its worker runs again. The run keeps going when your session
 closes; run the same command again to resume it. From Python,
-`ray_array(fn, units, ledger=...)` (`canfar_workload.array_ray`) does the
-same for any function. Details: [cli.md](cli.md#canfar-lab-array).
+`ray_map(fn, units, ledger=...)` (`canfar_workload.replicas_ray`) does the
+same for any function. Details: [cli.md](cli.md#canfar-lab-run).
 
 ### Many independent jobs without Ray
 
@@ -374,7 +375,7 @@ same for any function. Details: [cli.md](cli.md#canfar-lab-array).
 (flexible first, at most `max_active` at once, retries) and keeps a ledger on
 `/arc`, so you can stop it and resume from another session. One supervisor
 runs a ledger at a time. Set `done_marker` when a unit must not run twice.
-`canfar lab array run --manifest` takes the same file. Format:
+`canfar lab run --manifest` takes the same file. Format:
 [cli.md](cli.md#canfar-lab-fanout).
 
 ---
@@ -410,8 +411,9 @@ vls vos:…
 | Start Ray cluster | `canfar lab cluster start` |
 | Is the cluster up? | `canfar lab cluster status` |
 | Run a job | `canfar lab run SCRIPT` |
+| Your runs and jobs | `canfar lab jobs` |
 | Cluster pools | `canfar lab cluster pools` |
-| Many independent jobs (Ray) | `canfar lab array run -n N COMMAND` |
+| Many independent jobs (Ray) | `canfar lab run -n N COMMAND` |
 | Many headless jobs | `canfar lab fanout run MANIFEST` |
 | Studio tab URL | `canfar lab open [chat\|terminal\|jupyter\|marimo\|vscode\|settings\|FILE]` |
 | Studio on a laptop | `canfar lab studio` |

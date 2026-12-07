@@ -11,9 +11,9 @@ Copies ``work.py`` to ``<root>`` and writes ``t1-h2h-sessions.yaml``, the
 same replicas as one headless session each for ``canfar lab fanout``: the
 stand-in for a CANFAR batch until batch sessions are deployed. Then prints:
 
-- the 100k scale run: ``canfar lab array run -n 100000``;
+- the 100k scale run: ``canfar lab run -n 100000``;
 - the head-to-head, the same 256 replicas (the most a batch takes) run three
-  ways: ``canfar lab array run -n 256`` (Ray), ``canfar create batch
+  ways: ``canfar lab run -n 256`` (Ray), ``canfar create batch
   --replicas 256`` (Kueue), ``canfar lab fanout`` (a session each).
 """
 
@@ -49,10 +49,10 @@ def commands(root: Path, n_scale: int, n_h2h: int) -> list[str]:
     q = shlex.quote
     return [
         "# 1c. scale: one Ray task per replica",
-        f"canfar lab array run -n {n_scale} --max-in-flight 2000 --no-logs "
+        f"canfar lab run -n {n_scale} --max-in-flight 2000 --no-logs "
         f"--ledger {q(str(root / 't1-cli'))} -- python3 {work} --out {q(str(out / 't1ray'))}",
         f"# 1d. the same {n_h2h} replicas, three ways",
-        f"canfar lab array run -n {n_h2h} --ledger {q(str(root / 't1-h2h-ray'))} "
+        f"canfar lab run -n {n_h2h} --ledger {q(str(root / 't1-h2h-ray'))} "
         f"-- python3 {work} --out {q(str(out / 't1h2hray'))}",
         f"date +%s.%N > {q(str(out / 't1h2hbatch.submitted'))}; "
         f"canfar create batch {IMAGE} --name t1h2hbatch --replicas {n_h2h} --cpu 1 --memory 4 "

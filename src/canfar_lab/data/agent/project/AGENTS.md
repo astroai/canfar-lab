@@ -31,7 +31,7 @@ git push -u origin HEAD          # before another session/job needs this tip
 canfar lab save                     # session snapshot: code, branches, envs, chats, tabs
 canfar lab clone <you>/<repo> --update   # next session: latest fork tip + SHA
 canfar lab cluster start
-canfar lab run train.py --cpus 2
+canfar lab run --cpus 2 train.py
 ```
 
 **Code home on CANFAR:** `$WORK` → `/scratch/src` (dies with the session).

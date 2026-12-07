@@ -11,11 +11,11 @@ Python::
     work("t000042")          # -> {"unit": ..., "d": 1.23, "peaks": 17, ...}
 
 Command: give the unit, or let a replica take it from ``CANFAR_REPLICA_INDEX``
-(set by ``canfar lab array run --replicas N`` and by ``canfar create batch
+(set by ``canfar lab run -n N`` and by ``canfar create batch
 --replicas N``, so the same command runs on both)::
 
     python3 work.py t000042 --out /arc/projects/me/ray-demo/out/t1
-    canfar lab array run -n 256 python3 work.py --out /arc/projects/me/ray-demo/out/t1
+    canfar lab run -n 256 python3 work.py --out /arc/projects/me/ray-demo/out/t1
     # each writes <out>/t000042.json, which is also the unit's done marker
 """
 

@@ -277,11 +277,11 @@ def main() -> None:
     ]
     print(f"{len(selection)} exposures, {len(units)} CCD tasks (seed {args.seed})")
     common.connect(args)
-    from canfar_workload.array_ray import ray_array, results
+    from canfar_workload.replicas_ray import ray_map, results
 
     ledger = root / f"t2-ledger{args.tag}"
     t0 = time.time()
-    counts = ray_array(
+    counts = ray_map(
         lambda u: process_hdu(u, str(root)),
         units,
         ledger=ledger,

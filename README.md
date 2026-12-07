@@ -47,7 +47,7 @@ canfar lab status                  # quotas, sessions (not the Ray cluster)
 
 canfar lab cluster start
 canfar lab cluster status
-canfar lab run train.py --cpus 2
+canfar lab run --cpus 2 train.py
 
 canfar lab kernel ensure
 canfar lab agent setup

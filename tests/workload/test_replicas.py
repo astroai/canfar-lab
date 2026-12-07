@@ -1,4 +1,4 @@
-"""canfar lab array: ledger fold, the manifest for Ray, staging, CLI."""
+"""canfar lab run -n: ledger fold, the manifest for Ray, staging, CLI."""
 
 from __future__ import annotations
 
@@ -8,7 +8,8 @@ from pathlib import Path
 import pytest
 from typer.testing import CliRunner
 
-from canfar_workload.array_ledger import (
+from canfar_workload.fanout import default_ledger_dir, default_runs_dir, load_manifest
+from canfar_workload.replicas_ledger import (
     EventLedger,
     run_command,
     spec_units,
@@ -16,8 +17,7 @@ from canfar_workload.array_ledger import (
     unit_env,
     unit_log,
 )
-from canfar_workload.array_runtime import manifest_spec, replicas_spec, run_name, stage
-from canfar_workload.fanout import default_array_dir, default_ledger_dir, load_manifest
+from canfar_workload.replicas_runtime import manifest_spec, replicas_spec, run_name, stage
 
 # -- ledger ---------------------------------------------------------------------------
 
@@ -132,16 +132,16 @@ def test_spec_round_trip(tmp_path: Path) -> None:
     assert unit_argv(spec, {"id": "a"}) == ["bash", "/arc/x/run.sh", "a"]
     assert unit_argv(spec, spec["units"][1]) == ["bash", "-c", "echo b"]
     runtime = stage(tmp_path / "led", m)
-    assert (runtime / "canfar_workload" / "array_ray.py").exists()
+    assert (runtime / "canfar_workload" / "replicas_ray.py").exists()
     assert json.loads((tmp_path / "led" / "spec.json").read_text())["name"] == "demo"
 
 
-def test_array_and_fanout_ledgers_live_apart(
+def test_replicas_and_fanout_ledgers_live_apart(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setenv("HOME", str(tmp_path))
     assert default_ledger_dir("job") == tmp_path / ".canfar/lab/fanout/job"
-    assert default_array_dir("job") == tmp_path / ".canfar/lab/array/job"
+    assert default_runs_dir("job") == tmp_path / ".canfar/lab/runs/job"
 
 
 # -- CLI ------------------------------------------------------------------------------
@@ -158,24 +158,24 @@ def test_same_manifest_runs_on_fanout_and_array(
     result = runner.invoke(app, ["fanout", "run", str(path), "--dry-run"])
     assert result.exit_code == 0, result.output
     assert "fo-demo-a-a1" in result.output
-    result = runner.invoke(app, ["array", "run", "-f", str(path), "--dry-run"])
+    result = runner.invoke(app, ["run", "-f", str(path), "--dry-run"])
     assert result.exit_code == 0, result.output
     assert "a: bash /arc/x/run.sh a" in result.output
 
 
-def test_array_dry_run_and_status(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_replicas_dry_run_and_status(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     from canfar_lab.cli.main import app
 
     monkeypatch.setenv("HOME", str(tmp_path))
     path = _manifest(tmp_path, BASE + "units: {count: 30}\n")
     runner = CliRunner()
-    result = runner.invoke(app, ["array", "run", "--manifest", str(path), "--dry-run"])
+    result = runner.invoke(app, ["run", "--manifest", str(path), "--dry-run"])
     assert result.exit_code == 0, result.output
     assert "30 of 30 to run" in result.output and "... 25 more" in result.output
-    led = _writer(default_array_dir("demo"), "driver")
+    led = _writer(default_runs_dir("demo"), "driver")
     led.write("u1", "failed", x="rc 1: nope")
     led.snapshot()
-    result = runner.invoke(app, ["--json", "array", "status", str(path)])
+    result = runner.invoke(app, ["--json", "jobs", "status", str(path)])
     assert result.exit_code == 0, result.output
     body = json.loads(result.output)
     assert body["counts"]["failed"] == 1
@@ -207,6 +207,9 @@ def test_run_name_is_stable_per_command() -> None:
     )
     assert a != run_name(["python", "-u", "/arc/p/fit.py", "x"], 11, "/arc/p")
     assert run_name(["./reduce.sh"], 1, None).startswith("reduce-")
+    assert run_name(["/opt/venv/bin/python3.13", "fit.py"], 1, None).startswith("fit-")
+    assert run_name(["sh", "-c", "echo $X > out"], 1, None).startswith("sh-")
+    assert run_name(["python3", "-m", "pkg.fit"], 1, None).startswith("pkg-")
 
 
 def test_run_command_uses_cwd_and_keeps_a_log(tmp_path: Path) -> None:
@@ -219,32 +222,30 @@ def test_run_command_uses_cwd_and_keeps_a_log(tmp_path: Path) -> None:
     assert out["rc"] == 0
 
 
-def test_array_run_replicas_dry_run(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_replicas_run_replicas_dry_run(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     from canfar_lab.cli.main import app
 
     monkeypatch.setenv("HOME", str(tmp_path))
     monkeypatch.chdir(tmp_path)
     runner = CliRunner()
-    result = runner.invoke(
-        app, ["array", "run", "-n", "8", "--dry-run", "python", "fit.py", "--deep", "-v"]
-    )
+    result = runner.invoke(app, ["run", "-n", "8", "--dry-run", "python", "fit.py", "--deep", "-v"])
     assert result.exit_code == 0, result.output
     assert "8 of 8 to run" in result.output
     assert (
         "0: python fit.py --deep -v  CANFAR_REPLICA_INDEX=0 CANFAR_REPLICA_COUNT=8" in result.output
     )
     assert f"folder: {tmp_path}" in result.output
-    result = runner.invoke(app, ["array", "run", "--dry-run"])
+    result = runner.invoke(app, ["run", "-n", "2", "--dry-run"])
     assert result.exit_code == 2 and "give the command" in result.output
 
 
-def test_array_status_lists_runs_and_logs_show_a_replica(
+def test_replicas_status_lists_runs_and_logs_show_a_replica(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     from canfar_lab.cli.main import app
 
     monkeypatch.setenv("HOME", str(tmp_path))
-    root = default_array_dir("fit-abc123")
+    root = default_runs_dir("fit-abc123")
     led = _writer(root, "driver")
     led.meta["total"] = 3
     led.write("0", "done")
@@ -253,14 +254,14 @@ def test_array_status_lists_runs_and_logs_show_a_replica(
     unit_log(root, "2").parent.mkdir(parents=True, exist_ok=True)
     unit_log(root, "2").write_text("all of replica 2\n")
     runner = CliRunner()
-    result = runner.invoke(app, ["array", "status"])
+    result = runner.invoke(app, ["jobs"])
     assert result.exit_code == 0, result.output
     assert "fit-abc123" in result.output and "done 1" in result.output
-    result = runner.invoke(app, ["array", "status", "fit-abc123"])
+    result = runner.invoke(app, ["jobs", "status", "fit-abc123"])
     assert "rc 1: boom" in result.output
-    result = runner.invoke(app, ["array", "logs", "fit-abc123", "--replica", "2"])
+    result = runner.invoke(app, ["jobs", "logs", "fit-abc123", "--replica", "2"])
     assert result.output.endswith("all of replica 2\n")
-    result = runner.invoke(app, ["array", "logs"])  # the latest run, its first failed replica
+    result = runner.invoke(app, ["jobs", "logs"])  # the latest run, its first failed replica
     assert "all of replica 2" in result.output
 
 
@@ -297,7 +298,7 @@ def test_dry_run_counts_failed_with_retry_failed(
         led.write(str(i), "done" if i else "failed")
     led.close()
     runner = CliRunner()
-    base = ["array", "run", "-n", "4", "--ledger", str(tmp_path / "run"), "--dry-run"]
+    base = ["run", "-n", "4", "--ledger", str(tmp_path / "run"), "--dry-run"]
     assert "0 of 4 to run" in runner.invoke(app, [*base, "python", "f.py"]).output
     result = runner.invoke(app, [*base, "--retry-failed", "python", "f.py"])
     assert "1 of 4 to run" in result.output
@@ -315,17 +316,17 @@ def test_shipped_folder_runs_in_the_copy(tmp_path: Path, monkeypatch: pytest.Mon
     import shlex
 
     from canfar_lab.cli.main import app
-    from canfar_workload import array_cli
+    from canfar_workload import replicas_cli
 
     monkeypatch.setenv("HOME", str(tmp_path))
     work = tmp_path / "work"
     work.mkdir()
     monkeypatch.chdir(work)
     ex = _FakeEx()
-    monkeypatch.setattr(array_cli, "_executor", lambda address: ex)
+    monkeypatch.setattr(replicas_cli, "_executor", lambda address: ex)
     root = tmp_path / "my run"
     result = CliRunner().invoke(
-        app, ["array", "run", "-n", "3", "--ledger", str(root), "--detach", "python", "f.py"]
+        app, ["run", "-n", "3", "--ledger", str(root), "--detach", "python", "f.py"]
     )
     assert result.exit_code == 0, result.output
     (call,) = ex.calls
@@ -334,14 +335,14 @@ def test_shipped_folder_runs_in_the_copy(tmp_path: Path, monkeypatch: pytest.Mon
     assert shlex.split(call["entrypoint"])[3:5] == ["--ledger", str(root)]
     assert json.loads((root / "ray-job.json").read_text())["job"] == call["submission_id"]
     # Cancelled before its job started: said so, and the flag stays for the driver.
-    result = CliRunner().invoke(app, ["array", "cancel", "--ledger", str(root)])
+    result = CliRunner().invoke(app, ["jobs", "stop", "--ledger", str(root)])
     assert "has not started yet" in result.output
     assert EventLedger(root).cancel_requested()
 
 
 def test_manifest_run_takes_the_run_flags(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     from canfar_lab.cli.main import app
-    from canfar_workload import array_cli
+    from canfar_workload import replicas_cli
 
     monkeypatch.setenv("HOME", str(tmp_path))
     monkeypatch.chdir(tmp_path)
@@ -349,10 +350,10 @@ def test_manifest_run_takes_the_run_flags(tmp_path: Path, monkeypatch: pytest.Mo
         "name: m\nimage: improc\ncmd: ./reduce.sh\nunits: {count: 2}\nretries: 1\n"
     )
     seen: dict = {}
-    monkeypatch.setattr(array_cli, "_run", lambda spec, root, **kw: seen.update(spec=spec))
+    monkeypatch.setattr(replicas_cli, "_run", lambda spec, root, **kw: seen.update(spec=spec))
     result = CliRunner().invoke(
         app,
-        ["array", "run", "-f", "m.yaml", "--cpu", "4", "--memory", "8", "--env", "A=1",
+        ["run", "-f", "m.yaml", "--cpu", "4", "--memory", "8", "--env", "A=1",
          "--retries", "0", "--name", "other"],
     )  # fmt: skip
     assert result.exit_code == 0, result.output

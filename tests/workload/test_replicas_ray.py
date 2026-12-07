@@ -1,4 +1,4 @@
-"""canfar lab array against a real local Ray (scripts/ci-ray.sh runs these)."""
+"""canfar lab run -n against a real local Ray (scripts/ci-ray.sh runs these)."""
 
 from __future__ import annotations
 
@@ -10,9 +10,11 @@ from pathlib import Path
 import pytest
 
 ray = pytest.importorskip("ray")
+if not hasattr(ray, "__path__"):  # test_cluster's stand-in when Ray is missing
+    pytest.skip("needs a real Ray (scripts/ci-ray.sh)", allow_module_level=True)
 
-from canfar_workload.array_ledger import EventLedger  # noqa: E402
-from canfar_workload.array_ray import is_lost, ray_array, results, run_spec  # noqa: E402
+from canfar_workload.replicas_ledger import EventLedger  # noqa: E402
+from canfar_workload.replicas_ray import is_lost, ray_map, results, run_spec  # noqa: E402
 
 
 @pytest.fixture(scope="module", autouse=True)
@@ -34,14 +36,14 @@ def _square(unit: str) -> dict[str, int]:
 
 def test_functions_results_retries_and_resume(tmp_path: Path) -> None:
     units = [f"u{i}" for i in range(40)]
-    counts = ray_array(_square, units, ledger=tmp_path, max_in_flight=5, retries=2)
+    counts = ray_map(_square, units, ledger=tmp_path, max_in_flight=5, retries=2)
     assert counts == {"done": 39, "failed": 1}
     rec = EventLedger(tmp_path).load().units["u3"]
     assert rec.attempts == 3 and "unit 3 always fails" in rec.error
     assert results(tmp_path)["u7"] == {"sq": 49}
     # Same ledger again: nothing runs (no new start events).
     before = (tmp_path / "events-driver.jsonl").read_text().count('"e":"start"')
-    ray_array(_square, units, ledger=tmp_path)
+    ray_map(_square, units, ledger=tmp_path)
     assert (tmp_path / "events-driver.jsonl").read_text().count('"e":"start"') == before
     # The window bound: never more than 5 starts ahead of results.
     metrics = list(EventLedger(tmp_path).metrics())
@@ -57,7 +59,7 @@ def test_lost_worker_is_retried_apart_from_retries(tmp_path: Path) -> None:
             os._exit(1)  # the worker process dies: Ray reports WorkerCrashedError
         return unit
 
-    counts = ray_array(crash_once, ["u0", "u1"], ledger=tmp_path / "l", retries=0, lost_retries=2)
+    counts = ray_map(crash_once, ["u0", "u1"], ledger=tmp_path / "l", retries=0, lost_retries=2)
     assert counts == {"done": 2}
     rec = EventLedger(tmp_path / "l").load().units["u1"]
     assert rec.lost == 1 and rec.attempts == 1
@@ -103,15 +105,15 @@ def test_cancel_flag_stops_the_driver(tmp_path: Path) -> None:
     led = EventLedger(tmp_path)
     threading.Timer(1.0, led.request_cancel).start()
     t0 = time.time()
-    counts = ray_array(slow, [f"u{i}" for i in range(8)], ledger=tmp_path, max_in_flight=4)
+    counts = ray_map(slow, [f"u{i}" for i in range(8)], ledger=tmp_path, max_in_flight=4)
     assert time.time() - t0 < 4.5
     assert not counts.get("done")
     assert EventLedger(tmp_path).load().meta["cancelled"] is True
 
 
 def test_replicas_run_like_a_batch_with_logs_and_cwd(tmp_path: Path) -> None:
-    from canfar_workload.array_ledger import unit_log
-    from canfar_workload.array_runtime import replicas_spec
+    from canfar_workload.replicas_ledger import unit_log
+    from canfar_workload.replicas_runtime import replicas_spec
 
     work = tmp_path / "work"
     work.mkdir()
@@ -136,7 +138,7 @@ def test_replicas_run_like_a_batch_with_logs_and_cwd(tmp_path: Path) -> None:
 
 
 def test_maxfail_stops_the_run(tmp_path: Path) -> None:
-    from canfar_workload.array_runtime import replicas_spec
+    from canfar_workload.replicas_runtime import replicas_spec
 
     spec = replicas_spec(
         ["sh", "-c", "exit 1"],
@@ -170,7 +172,7 @@ def test_resume_forgets_the_last_ending_and_gives_back_attempts(tmp_path: Path) 
         meta = json.loads((tmp_path / "snapshot.json").read_text())["meta"]
         return bool(meta.get("stopped") or meta.get("finished_at"))
 
-    counts = ray_array(ending_seen, ["u0", "u1"], ledger=tmp_path, retries=0)
+    counts = ray_map(ending_seen, ["u0", "u1"], ledger=tmp_path, retries=0)
     assert counts == {"done": 2}
     assert results(tmp_path) == {"u0": False, "u1": False}
     after = EventLedger(tmp_path).load()
@@ -183,6 +185,6 @@ def test_cancel_sent_while_the_job_waited_stands(tmp_path: Path) -> None:
 
     (tmp_path / "ray-job.json").write_text(json.dumps({"job": "j1", "t": time.time() - 5}))
     EventLedger(tmp_path).request_cancel()  # after the submission, before the driver
-    counts = ray_array(_ok, ["u0", "u1"], ledger=tmp_path, job_id="j1")
+    counts = ray_map(_ok, ["u0", "u1"], ledger=tmp_path, job_id="j1")
     assert not counts.get("done")
     assert EventLedger(tmp_path).load().meta["cancelled"] is True

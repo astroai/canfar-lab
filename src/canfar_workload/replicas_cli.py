@@ -1,17 +1,21 @@
-"""``canfar lab array``: run a command many times as Ray tasks, like a CANFAR batch.
+"""``canfar lab run -n N``: run a command many times as Ray tasks, like a CANFAR batch.
 
-    canfar lab array run --replicas 1000 python fit.py
+    canfar lab run -n 1000 python fit.py
 
 runs ``python fit.py`` 1000 times on your Ray cluster, each with
 ``CANFAR_REPLICA_INDEX`` (0..999) and ``CANFAR_REPLICA_COUNT`` set, as a
 ``canfar create batch --replicas 1000`` replica would be; the same script
 runs on either. The cluster is started if you have none, and it adds and
 removes workers by itself. The driver is a Ray job, so the run keeps going
-when your session closes, and its ledger (``~/.canfar/lab/array/<name>``)
+when your session closes, and its ledger (``~/.canfar/lab/runs/<name>``)
 makes it resumable: run the same command again and only what is left runs.
 
 ``--manifest FILE`` runs a list of units instead (the file
 ``canfar lab fanout`` runs as one headless session per unit).
+
+``canfar lab jobs`` lists these runs with the cluster's other jobs;
+``jobs status``, ``logs`` and ``stop`` take a run's name. The functions here
+back those commands (:mod:`canfar_workload.cli` holds the options).
 """
 
 from __future__ import annotations
@@ -22,7 +26,7 @@ import shlex
 import sys
 import time
 from pathlib import Path
-from typing import Annotated, Any
+from typing import Any
 
 import typer
 
@@ -34,25 +38,8 @@ def _cli() -> Any:
     return cli
 
 
-array_app = typer.Typer(
-    name="array",
-    help=(
-        "Run a command many times as Ray tasks on your cluster, like "
-        "`canfar create batch --replicas N`: started for you, grows and shrinks "
-        "with the work, resumable."
-    ),
-    no_args_is_help=True,
-    add_completion=False,
-)
-
-LedgerOpt = Annotated[
-    Path | None,
-    typer.Option("--ledger", help="The run's folder (default ~/.canfar/lab/array/<name>)."),
-]
-RunArg = Annotated[
-    str | None,
-    typer.Argument(help="Run name (as `run` printed it) or manifest file; default: the latest."),
-]
+# The prefix of the Ray job that drives a replica run.
+JOB_PREFIX = "replicas-"
 
 # Folders that do not ship with a command run from outside /arc.
 _EXCLUDES = [".git", ".pixi", ".venv", "venv", "node_modules", "__pycache__", "*.pyc"]
@@ -70,9 +57,9 @@ def _say(msg: str) -> None:
 
 
 def _runs_dir() -> Path:
-    from .fanout import default_array_dir
+    from .fanout import default_runs_dir
 
-    return default_array_dir("x").parent
+    return default_runs_dir("x").parent
 
 
 def _is_run(root: Path) -> bool:
@@ -83,7 +70,7 @@ def _is_run(root: Path) -> bool:
 
 
 def _all_runs() -> list[Path]:
-    """Run folders under ~/.canfar/lab/array, the latest first."""
+    """Run folders under ~/.canfar/lab/runs, the latest first."""
     base = _runs_dir()
     runs = [p for p in base.iterdir() if p.is_dir() and _is_run(p)] if base.is_dir() else []
 
@@ -98,27 +85,47 @@ def _find(run: str | None, ledger: Path | None) -> tuple[Any, Path]:
     if ledger is not None:
         root = ledger.expanduser().resolve()
     elif run and Path(run).is_file():
-        from .fanout import default_array_dir
+        from .fanout import default_runs_dir
 
         manifest = _load(Path(run))
-        return manifest, default_array_dir(manifest.name).resolve()
+        return manifest, default_runs_dir(manifest.name).resolve()
     elif run:
         root = (_runs_dir() / run).resolve()
     else:
         runs = _all_runs()
         if not runs:
-            raise _fail("no runs yet: start one with `canfar lab array run`")
+            raise _fail("no runs yet: start one with `canfar lab run -n N COMMAND`")
         root = runs[0]
     if not _is_run(root):
         raise _fail(f"no run at {root}")
     return None, root
 
 
+def find_run(name: str | None, ledger: Path | None = None) -> Path | None:
+    """The folder of replica run *name* (or *ledger*), or None if there is none.
+
+    Lets ``canfar lab jobs status/logs/stop NAME`` tell a replica run from a
+    plain Ray job: a name with a run folder is a replica run.
+    """
+    if ledger is not None:
+        root = ledger.expanduser().resolve()
+    elif name and Path(name).is_file() and name.endswith((".yaml", ".yml", ".json")):
+        try:
+            return _find(name, None)[1]
+        except typer.Exit:
+            return None
+    elif name and "/" not in name:
+        root = _runs_dir() / name
+    else:
+        return None
+    return root if root.is_dir() and _is_run(root) else None
+
+
 def _ids(root: Path, manifest: Any = None) -> list[str]:
     """The unit ids of the run at *root*: its manifest's, or its spec.json's."""
     if manifest is not None:
         return [u.id for u in manifest.units]
-    from .array_ledger import load_spec, spec_units
+    from .replicas_ledger import load_spec, spec_units
 
     try:
         return [u["id"] for u in spec_units(load_spec(root))]
@@ -151,92 +158,38 @@ def _parse_env(pairs: list[str] | None) -> dict[str, str]:
     return env
 
 
-@array_app.command(
-    "run",
-    context_settings={"allow_interspersed_args": False, "ignore_unknown_options": True},
-)
-def array_cmd_run(
+def run_replicas(
     ctx: typer.Context,
-    command: Annotated[
-        list[str] | None,
-        typer.Argument(help="The command each replica runs (put it last, or after --)."),
-    ] = None,
-    replicas: Annotated[
-        int | None,
-        typer.Option("--replicas", "-n", min=1, help="How many times to run the command."),
-    ] = None,
-    maxfail: Annotated[
-        float | None,
-        typer.Option(
-            "--maxfail",
-            min=0.0,
-            max=1.0,
-            help="Stop once this share of replicas has failed (0: at the first; default: never).",
-        ),
-    ] = None,
-    cpu: Annotated[float | None, typer.Option("--cpu", help="CPUs per replica (1).")] = None,
-    memory: Annotated[
-        float | None,
-        typer.Option("--memory", help="RAM per replica, GiB (default: no reservation)."),
-    ] = None,
-    env: Annotated[
-        list[str] | None, typer.Option("--env", help="KEY=VALUE for every replica (repeat).")
-    ] = None,
-    retries: Annotated[
-        int | None,
-        typer.Option(
-            "--retries",
-            min=0,
-            help="Run a replica that exits non-zero again, up to this many times. "
-            "Replicas lost with a worker always run again. (0)",
-        ),
-    ] = None,
-    name: Annotated[
-        str | None,
-        typer.Option("--name", help="Name the run (default: the script's name and a hash)."),
-    ] = None,
-    manifest_path: Annotated[
-        Path | None,
-        typer.Option("--manifest", "-f", help="Run a manifest's units instead of --replicas."),
-    ] = None,
-    ledger: LedgerOpt = None,
-    max_in_flight: Annotated[
-        int | None,
-        typer.Option("--max-in-flight", min=1, help="Replicas handed to Ray at once (1000)."),
-    ] = None,
-    retry_failed: Annotated[
-        bool, typer.Option("--retry-failed", help="Run failed replicas again.")
-    ] = False,
-    no_logs: Annotated[
-        bool, typer.Option("--no-logs", help="Keep only the last lines of each replica's output.")
-    ] = False,
-    local: Annotated[
-        bool,
-        typer.Option("--local", help="Run here on a local Ray instead of your cluster."),
-    ] = False,
-    detach: Annotated[
-        bool, typer.Option("--detach", help="Submit, print how to follow, exit.")
-    ] = False,
-    address: Annotated[
-        str | None, typer.Option("--address", help="Ray Jobs URL (default: your cluster).")
-    ] = None,
-    poll: Annotated[float, typer.Option("--poll", help="Seconds between updates.")] = 10.0,
-    dry_run: Annotated[
-        bool, typer.Option("--dry-run", help="Print what would run; submit nothing.")
-    ] = False,
+    command: list[str] | None,
+    *,
+    replicas: int | None = None,
+    manifest_path: Path | None = None,
+    maxfail: float | None = None,
+    cpu: float | None = None,
+    memory: float | None = None,
+    gpus: float | None = None,
+    timeout: float | None = None,
+    env: list[str] | None = None,
+    retries: int | None = None,
+    name: str | None = None,
+    ledger: Path | None = None,
+    max_in_flight: int | None = None,
+    retry_failed: bool = False,
+    no_logs: bool = False,
+    local: bool = False,
+    detach: bool = False,
+    address: str | None = None,
+    poll: float = 10.0,
+    dry_run: bool = False,
 ) -> None:
-    """Run COMMAND --replicas times as Ray tasks, and follow it to the end.
+    """``canfar lab run -n N COMMAND``: COMMAND N times as Ray tasks, followed to the end.
 
     Each replica gets CANFAR_REPLICA_INDEX (0..N-1) and CANFAR_REPLICA_COUNT,
-    as in `canfar create batch`, and runs in the folder you are in (from
+    as in ``canfar create batch``, and runs in the folder you are in (from
     outside /arc the folder is copied to the workers). Starts your cluster
     if none is running. Ctrl-C stops following, not the run. Run the same
-    command again to resume it.
-
-    Examples:
-      canfar lab array run -n 1000 python fit.py
-      canfar lab array run -n 500 --maxfail 0.1 --cpu 2 --memory 8 -- ./reduce.sh --deep
-      canfar lab array run -f units.yaml
+    command again to resume it. *memory* is GiB per replica, *timeout* the
+    seconds each replica may run.
     """
     if manifest_path is not None:
         if command or replicas:
@@ -248,25 +201,27 @@ def array_cmd_run(
             ("max_fail", maxfail),
             ("num_cpus", cpu),
             ("memory_gb", memory),
+            ("num_gpus", gpus),
+            ("timeout_s", timeout),
         ):
             if value is not None:
                 manifest.ray[key] = value
         manifest.env.update(_parse_env(env))
         if retries is not None:
             manifest.retries = retries
-        from .array_runtime import manifest_spec
-        from .fanout import default_array_dir
+        from .fanout import default_runs_dir
+        from .replicas_runtime import manifest_spec
 
         spec = manifest_spec(manifest)
         spec["name"] = name or manifest.name
         spec["cwd"] = str(Path.cwd())  # relative paths in cmd/args, as with -n
         spec["logs"] = not no_logs
-        root = (ledger or default_array_dir(spec["name"])).expanduser().resolve()
+        root = (ledger or default_runs_dir(spec["name"])).expanduser().resolve()
     else:
         if not command:
-            raise _fail("give the command to run, e.g. `canfar lab array run -n 100 python fit.py`")
-        from .array_runtime import replicas_spec, run_name
-        from .fanout import default_array_dir
+            raise _fail("give the command to run, e.g. `canfar lab run -n 100 python fit.py`")
+        from .fanout import default_runs_dir
+        from .replicas_runtime import replicas_spec, run_name
 
         cwd = str(Path.cwd())
         n = replicas or 1
@@ -274,6 +229,10 @@ def array_cmd_run(
         ray_opts: dict[str, Any] = {"num_cpus": cpu or 1.0}
         if memory:
             ray_opts["memory_gb"] = memory
+        if gpus:
+            ray_opts["num_gpus"] = gpus
+        if timeout:
+            ray_opts["timeout_s"] = timeout
         if maxfail is not None:
             ray_opts["max_fail"] = maxfail
         if max_in_flight:
@@ -291,7 +250,7 @@ def array_cmd_run(
             )
         except ValueError as exc:
             raise _fail(str(exc)) from exc
-        root = (ledger or default_array_dir(run)).expanduser().resolve()
+        root = (ledger or default_runs_dir(run)).expanduser().resolve()
     if dry_run or _cli()._root_opts(ctx).dry_run:
         _print_plan(spec, root, retry_failed=retry_failed)
         return
@@ -307,7 +266,7 @@ def array_cmd_run(
 
 
 def _print_plan(spec: dict[str, Any], root: Path, *, retry_failed: bool = False) -> None:
-    from .array_ledger import EventLedger, spec_units, unit_argv, unit_env
+    from .replicas_ledger import EventLedger, spec_units, unit_argv, unit_env
 
     units = spec_units(spec)
     ids = [u["id"] for u in units]
@@ -315,7 +274,7 @@ def _print_plan(spec: dict[str, Any], root: Path, *, retry_failed: bool = False)
     todo = set(led.pending(ids))
     if retry_failed:
         todo |= {u for u in ids if led.units[u].status == "failed"}
-    print(f"array {spec['name']}: {len(todo)} of {len(ids)} to run, in {root}")
+    print(f"run {spec['name']}: {len(todo)} of {len(ids)} to run, in {root}")
     if spec.get("cwd"):
         print(f"  folder: {spec['cwd']}")
     shown = [u for u in units if u["id"] in todo][:5]
@@ -328,7 +287,7 @@ def _print_plan(spec: dict[str, Any], root: Path, *, retry_failed: bool = False)
 
 
 def _driver_alive(root: Path) -> dict[str, Any] | None:
-    from .array_ray import DRIVER_FILE, DRIVER_STALE_S
+    from .replicas_ray import DRIVER_FILE, DRIVER_STALE_S
 
     try:
         info = json.loads((root / DRIVER_FILE).read_text(encoding="utf-8"))
@@ -341,7 +300,7 @@ def _driver_alive(root: Path) -> dict[str, Any] | None:
 
 def _not_started(root: Path) -> bool:
     """True when the run's last submitted job has no driver yet (still pending)."""
-    from .array_ray import DRIVER_FILE
+    from .replicas_ray import DRIVER_FILE
 
     try:
         job = json.loads((root / "ray-job.json").read_text(encoding="utf-8")).get("job")
@@ -373,23 +332,30 @@ def _folder_bytes(folder: Path, limit: int) -> int:
     return total
 
 
+def ensure_cluster(address: str | None, *, hint: str = "") -> str | None:
+    """*address*, or your cluster's: started first when you have none."""
+    from .dashboard import resolve_dashboard_url
+
+    if address is not None or resolve_dashboard_url(None):
+        return address
+    _say("no Ray cluster running: starting yours (canfar lab cluster start)")
+    try:
+        result = _cli().cluster_start_payload(progress=lambda line: _say(f"  {line}"))
+    except Exception as exc:  # noqa: BLE001 — say why, then how to go on
+        raise _fail(
+            f"could not start a cluster: {exc}\n  On CANFAR, try `canfar lab cluster start`{hint}.",
+            1,
+        ) from exc
+    address = str(result["jobs_address"])
+    _say(f"cluster up: {address}")
+    return address
+
+
 def _executor(address: str | None) -> Any:
     """Your cluster's Ray Jobs client; starts the cluster when you have none."""
-    from .dashboard import resolve_dashboard_url
     from .executor import RayExecutor
 
-    if address is None and not resolve_dashboard_url(None):
-        _say("no Ray cluster running: starting yours (canfar lab cluster start)")
-        try:
-            result = _cli().cluster_start_payload(progress=lambda line: _say(f"  {line}"))
-        except Exception as exc:  # noqa: BLE001 — say why, then how to run without one
-            raise _fail(
-                f"could not start a cluster: {exc}\n"
-                "  On CANFAR, try `canfar lab cluster start`; elsewhere, add --local.",
-                1,
-            ) from exc
-        address = str(result["jobs_address"])
-        _say(f"cluster up: {address}")
+    address = ensure_cluster(address, hint="; elsewhere, add --local")
     try:
         return RayExecutor(address=address)
     except Exception as exc:  # noqa: BLE001 — actionable message from the executor
@@ -406,9 +372,9 @@ def _run(
     poll: float,
     retry_failed: bool,
 ) -> None:
-    from .array_ledger import EventLedger, spec_units
-    from .array_ray import DriverBusy
-    from .array_runtime import RUNTIME_DIR, stage
+    from .replicas_ledger import EventLedger, spec_units
+    from .replicas_ray import DriverBusy
+    from .replicas_runtime import RUNTIME_DIR, stage
 
     ids = [u["id"] for u in spec_units(spec)]
     name = spec["name"]
@@ -416,7 +382,8 @@ def _run(
     if busy:
         raise _fail(
             f"run {name} is already going (Ray job {busy.get('job') or '-'}); "
-            f"`canfar lab array status {name}` to follow it, `cancel` to stop it",
+            f"`canfar lab jobs status {name}` to follow it, "
+            f"`canfar lab jobs stop {name}` to stop it",
             1,
         )
     ship = spec.get("cwd") if spec.get("cwd") and not _on_arc(spec["cwd"]) else None
@@ -430,16 +397,21 @@ def _run(
         if n:
             print(f"requeued {n} failed replica(s)")
     total = len(ids)
+    led = EventLedger(root).load(ids, only=True)
+    if not led.pending(ids):  # a rerun of a finished run: nothing to start
+        print(f"run {name}: nothing left to run ({root})")
+        _finish(led.counts(), led.meta, name)
+        return
     if local:
-        from .array_ray import RayArrayOptions, ray_array
+        from .replicas_ray import RayMapOptions, ray_map
 
-        print(f"array {name} (here, local Ray): {total} to run, in {root}")
+        print(f"run {name} (here, local Ray): {total} to run, in {root}")
         try:
-            counts = ray_array(
+            counts = ray_map(
                 None,
                 ids,
                 ledger=root,
-                options=RayArrayOptions.from_spec(spec),
+                options=RayMapOptions.from_spec(spec),
                 spec=spec,
                 on_progress=lambda c: print(_line(c, total), flush=True),
             )
@@ -475,28 +447,28 @@ def _run(
     else:
         runtime_env["working_dir"] = str(root / RUNTIME_DIR)
     ex = _executor(address)
-    job_id = f"array-{name}-{time.strftime('%Y%m%d-%H%M%S')}"
+    job_id = f"{JOB_PREFIX}{name}-{time.strftime('%Y%m%d-%H%M%S')}"
     # Written first: the driver keeps a cancel sent after this time.
     (root / "ray-job.json").write_text(json.dumps({"job": job_id, "t": time.time()}))
     ex.submit_raw(
         entrypoint=(
-            f"python -m canfar_workload.array_ray --ledger {shlex.quote(str(root))} "
+            f"python -m canfar_workload.replicas_ray --ledger {shlex.quote(str(root))} "
             f"--job-id {shlex.quote(job_id)}"
         ),
         submission_id=job_id,
         runtime_env=runtime_env,
         entrypoint_num_cpus=0,
-        metadata={"canfar_array": name, "ledger": str(root)},
+        metadata={"canfar_replicas": name, "ledger": str(root)},
     )
-    print(f"array {name}: {total} to run, Ray job {job_id}")
-    print(f"  follow: canfar lab array status {name} --watch   logs: canfar lab array logs {name}")
+    print(f"run {name}: {total} to run, Ray job {job_id}")
+    print(f"  follow: canfar lab jobs status {name} --watch   logs: canfar lab jobs logs {name}")
     if detach:
         return
     _follow(ex, job_id, root, ids, poll, name)
 
 
 def _follow(ex: Any, job_id: str, root: Path, ids: list[str], poll: float, name: str) -> None:
-    from .array_ledger import EventLedger
+    from .replicas_ledger import EventLedger
 
     led = EventLedger(root).load(ids, only=True)
     total = len(ids)
@@ -510,8 +482,8 @@ def _follow(ex: Any, job_id: str, root: Path, ids: list[str], poll: float, name:
             time.sleep(poll)
     except KeyboardInterrupt:
         print(
-            f"\nstopped following; the run goes on. `canfar lab array status {name}` "
-            f"to look, `canfar lab array cancel {name}` to stop it.",
+            f"\nstopped following; the run goes on. `canfar lab jobs status {name}` "
+            f"to look, `canfar lab jobs stop {name}` to stop it.",
             file=sys.stderr,
         )
         return
@@ -531,8 +503,8 @@ def _finish(counts: dict[str, int], meta: dict[str, Any], name: str) -> None:
         print(f"stopped: {meta['stopped']}", file=sys.stderr)
     if counts.get("failed"):
         print(
-            f"{counts['failed']} replica(s) failed: `canfar lab array status {name}` lists them, "
-            f"`canfar lab array logs {name} --replica N` shows one, --retry-failed reruns them",
+            f"{counts['failed']} replica(s) failed: `canfar lab jobs status {name}` lists them, "
+            f"`canfar lab jobs logs {name} --replica N` shows one, --retry-failed reruns them",
             file=sys.stderr,
         )
         raise typer.Exit(1)
@@ -547,50 +519,46 @@ def _finish(counts: dict[str, int], meta: dict[str, Any], name: str) -> None:
     print(f"all {counts.get('done', 0)} done{took}")
 
 
-def _list_runs() -> None:
-    from .array_ledger import EventLedger
+def list_runs() -> None:
+    from .replicas_ledger import EventLedger
 
     runs = _all_runs()
     if not runs:
-        print("no runs yet: start one with `canfar lab array run -n N COMMAND`")
+        print("no runs yet: start one with `canfar lab run -n N COMMAND`")
         return
     for root in runs[:20]:
         ids = _ids(root)
         led = EventLedger(root).load(ids, only=bool(ids))
-        state = (
-            "going"
-            if _driver_alive(root)
-            else ("done" if led.meta.get("finished_at") else "stopped")
-        )
+        counts = led.counts()
+        if _driver_alive(root):
+            state = "going"
+        elif counts.get("failed"):
+            state = "failed"
+        else:
+            state = "done" if led.meta.get("finished_at") else "stopped"
         total = int(led.meta.get("total") or len(led.units))
         print(f"{root.name:<32} {state:<8} " + _line(led.counts(), total).split("  ", 1)[1])
     if len(runs) > 20:
         print(f"... {len(runs) - 20} older runs in {_runs_dir()}")
 
 
-@array_app.command("status")
-def array_cmd_status(
+def run_status(
     ctx: typer.Context,
-    run: Annotated[
-        str | None,
-        typer.Argument(help="Run name or manifest file; without it, lists your runs."),
-    ] = None,
-    ledger: LedgerOpt = None,
-    as_json: Annotated[bool, typer.Option("--json")] = False,
-    watch: Annotated[bool, typer.Option("--watch", help="Print a line every --poll s.")] = False,
-    poll: Annotated[float, typer.Option("--poll")] = 10.0,
+    run: str | None,
+    *,
+    ledger: Path | None = None,
+    as_json: bool = False,
+    watch: bool = False,
+    poll: float = 10.0,
 ) -> None:
     """How far a run is, and its failed replicas with their last error.
 
-    Without a run, lists your runs (the latest first). With --ledger it reads
-    any run folder, including one written by the Python API (ray_array).
+    With --ledger it reads any run folder, including one written by the
+    Python API (ray_map).
     """
-    from .array_ledger import EventLedger
+    from .replicas_ledger import EventLedger
 
     as_json = as_json or _cli()._root_opts(ctx).json
-    if run is None and ledger is None and not as_json and not watch:
-        _list_runs()
-        return
     manifest, root = _find(run, ledger)
     ids = _ids(root, manifest)
     led = EventLedger(root).load(ids, only=bool(ids))
@@ -631,23 +599,32 @@ def array_cmd_status(
         print(f"  ... {len(failed) - 50} more failed (--json lists all)")
 
 
+def wait_run(root: Path, *, poll: float = 10.0) -> None:
+    """Follow the replica run at *root* until its driver ends; exit as `run` would."""
+    from .replicas_ledger import EventLedger
+
+    ids = _ids(root)
+    led = EventLedger(root).load(ids, only=bool(ids))
+    total = int(led.meta.get("total") or len(led.units))
+    for _ in range(60):  # a submitted job may wait a few minutes for room
+        if not _not_started(root):
+            break
+        time.sleep(poll)
+    while _driver_alive(root):
+        led.refresh()
+        print(_line(led.counts(), total), flush=True)
+        time.sleep(poll)
+    led = EventLedger(root).load(ids, only=bool(ids))
+    _finish(led.counts(), led.meta, root.name)
+
+
 def _num(uid: str) -> tuple[int, str]:
     return (int(uid), "") if uid.isdigit() else (sys.maxsize, uid)
 
 
-@array_app.command("logs")
-def array_cmd_logs(
-    run: RunArg = None,
-    replica: Annotated[
-        str | None,
-        typer.Option(
-            "--replica", "-r", help="Replica index (or unit id); default: the first failed."
-        ),
-    ] = None,
-    ledger: LedgerOpt = None,
-) -> None:
+def run_logs(run: str | None, *, replica: str | None = None, ledger: Path | None = None) -> None:
     """One replica's output, like `canfar logs SESSION --replica N`."""
-    from .array_ledger import EventLedger, unit_log
+    from .replicas_ledger import EventLedger, unit_log
 
     _, root = _find(run, ledger)
     led = EventLedger(root).load()
@@ -670,19 +647,19 @@ def array_cmd_logs(
         print(f"replica {replica}: {rec.status}, no output kept")
 
 
-@array_app.command("cancel")
-def array_cmd_cancel(
+def stop_run(
     ctx: typer.Context,
-    run: RunArg = None,
-    ledger: LedgerOpt = None,
-    address: Annotated[str | None, typer.Option("--address", help="Ray Jobs URL.")] = None,
+    run: str | None,
+    *,
+    ledger: Path | None = None,
+    address: str | None = None,
 ) -> None:
-    """Stop a run. Replicas not finished go back to waiting; `run` again resumes it."""
-    from .array_ledger import EventLedger
+    """Stop a replica run. Replicas not finished go back to waiting; `run` again resumes it."""
+    from .replicas_ledger import EventLedger
 
     _, root = _find(run, ledger)
     if _cli()._root_opts(ctx).dry_run:
-        _cli()._dry_run(f"cancel array run {root.name}", False)
+        _cli()._dry_run(f"stop run {root.name}", False)
     EventLedger(root).request_cancel()
     if _not_started(root):
         print(

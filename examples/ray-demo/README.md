@@ -10,11 +10,11 @@ For the user it is the same command either way:
 
 ```bash
 canfar create batch astroai/improc:26.12 --replicas 256 -- python3 work.py --out /arc/...  # containers
-canfar lab array run -n 256                             -- python3 work.py --out /arc/...  # Ray
+canfar lab run -n 256 python3 work.py --out /arc/...                         # Ray
 ```
 
 Both give each replica `CANFAR_REPLICA_INDEX` and `CANFAR_REPLICA_COUNT`.
-`canfar lab array` starts your Ray cluster if you have none; the cluster
+`canfar lab run -n` starts your Ray cluster if you have none; the cluster
 adds workers while replicas wait and removes them when idle. Every script runs small on a laptop or a session (a
 local Ray) and full size on CANFAR with `--canfar`. `collect.py` turns the
 outputs into JSON, CSV, plots and a report page.
@@ -34,17 +34,17 @@ ESA Gaia archive.
 - **Total time.** A task starts in a fraction of a second on a warm worker;
   a session per job pays scheduling and container start every time. For
   tasks of seconds, that start-up is most of the job.
-- **Nothing to set up.** `canfar lab array run` starts the cluster if
+- **Nothing to set up.** `canfar lab run -n` starts the cluster if
   needed; pools scale with the queue (`max=auto`): workers are added while
   tasks wait and removed when idle, down to zero.
-- **Python, not just commands.** `@ray.remote` or `ray_array(fn, units)`
+- **Python, not just commands.** `@ray.remote` or `ray_map(fn, units)`
   calls a function and gets its result back; tasks share data through
   Ray's object store instead of files.
 - **Failures handled for you.** A task lost with its worker runs again on
   its own budget, apart from the job's `retries`; the ledger on `/arc`
   resumes a stopped run.
 - **Same script.** A script written for `canfar create batch` runs
-  unchanged under `canfar lab array run`, so trying Ray costs nothing.
+  unchanged under `canfar lab run -n`, so trying Ray costs nothing.
 
 One session per job is still fine for a workflow that already speaks
 HTCondor, PanDA or Parsl (Rubin BPS), or for hour-long jobs whose start-up
@@ -53,13 +53,13 @@ is noise. A Ray cluster needs the same Ray and Python on every node.
 ## Run it small (local Ray)
 
 ```bash
-pip install "canfar-lab>=0.10.3" "ray[default]==2.61.0" astropy sep astroscrappy healpy \
+pip install "canfar-lab>=0.12.0" "ray[default]==2.61.0" astropy sep astroscrappy healpy \
     polars matplotlib "xmatcher==0.7.2"
 cd examples/ray-demo
 python t1_remote.py                  # 1a: @ray.remote with a bounded window
-python t1_array.py                   # 1b: the same through ray_array (ledger, retries)
+python t1_map.py                   # 1b: the same through ray_map (ledger, retries)
 python prepare.py                    # work.py in ./runs, and prints the commands
-canfar lab array run -n 40 --local --ledger runs/t1-h2h-ray -- \
+canfar lab run -n 40 --local --ledger runs/t1-h2h-ray -- \
     python3 runs/work.py --out runs/out/t1h2hray                   # 1c: the CLI
 python t2_megacam.py                 # 2: needs network (CADC)
 python t3_xmatch.py gaia             # 3a: after test 2 (ESA Gaia archive)
@@ -81,18 +81,18 @@ cd "$DEMO/src/examples/ray-demo"
 
 # One pool of improc workers (Ray 2.61, astropy, sep, astroscrappy, healpy),
 # from 0 workers, deleted after 3 idle minutes, no maximum. (Without this,
-# `canfar lab array run` starts a cluster with the default pools.)
+# `canfar lab run -n` starts a cluster with the default pools.)
 canfar lab cluster start --pool demo:cores=8,ram=32,image=improc --idle-timeout-minutes 3
 
 # 1. Many small tasks
 canfar lab run t1_remote.py -- --canfar --root "$DEMO"
-canfar lab run t1_array.py  -- --canfar --root "$DEMO"
+canfar lab run t1_map.py  -- --canfar --root "$DEMO"
 python prepare.py --canfar --root "$DEMO"     # prints the commands below with your paths
 W="$DEMO/work.py"; O="$DEMO/out"
-canfar lab array run -n 100000 --max-in-flight 2000 --no-logs --ledger "$DEMO/t1-cli" \
+canfar lab run -n 100000 --max-in-flight 2000 --no-logs --ledger "$DEMO/t1-cli" \
     -- python3 "$W" --out "$O/t1ray"                                       # 100k
 # the head-to-head: the same 256 replicas (a batch's most), three ways
-canfar lab array run -n 256 --ledger "$DEMO/t1-h2h-ray" -- python3 "$W" --out "$O/t1h2hray"
+canfar lab run -n 256 --ledger "$DEMO/t1-h2h-ray" python3 "$W" --out "$O/t1h2hray"
 # (batch needs a Science Platform release with batch sessions; until then
 #  the fanout run below is the one-container-per-replica side)
 date +%s.%N > "$O/t1h2hbatch.submitted"
@@ -142,7 +142,7 @@ canfar lab cluster stop
 | `common.py` | `--canfar`, `--root`, `--n`; Ray connection; node sampler |
 | `work.py` | the 0.5-2 s numpy/astropy unit of test 1 (function, or command taking `CANFAR_REPLICA_INDEX`) |
 | `t1_remote.py` | `@ray.remote` with a bounded window: the short Python example |
-| `t1_array.py` | the same through `canfar_workload.array_ray.ray_array` |
+| `t1_map.py` | the same through `canfar_workload.replicas_ray.ray_map` |
 | `prepare.py` | copies `work.py`, writes the `fanout` manifest, prints the test 1 commands |
 | `t2_megacam.py` | TAP selection (seeded), per-CCD cutouts, astroscrappy + sep + PSF, seeing maps |
 | `t3_xmatch.py` | MegaCam × Gaia DR3 offsets per CCD; synthetic N × N on HEALPix pixels |
