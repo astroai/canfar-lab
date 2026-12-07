@@ -349,15 +349,24 @@ More: [containers RAY.md](https://github.com/astroai/canfar-containers/blob/main
 
 ### Many independent jobs: `canfar lab array`
 
-`canfar lab array run manifest.yaml` runs one Ray task per unit on your
-cluster. The driver is a Ray job, so it keeps going after your session
-closes; at most `max_in_flight` tasks are submitted at once and the pools
-scale up to the work and back to zero. The ledger on `/arc` is append-only
-(cheap past 100k units): run the same command again to resume, `status` to
-look, `cancel` to stop. A unit lost with its worker runs again on its own
-budget, apart from `retries`. From Python, `ray_array(fn, units, ledger=...)`
-(`canfar_workload.array_ray`) does the same for any function. Details:
-[cli.md](cli.md#canfar-lab-array).
+```bash
+canfar lab array run -n 1000 python fit.py      # 1000 replicas of `python fit.py`
+canfar lab array status                         # your runs; `status NAME` for one
+canfar lab array logs NAME --replica 7          # one replica's output
+```
+
+Like `canfar create batch --replicas 1000`, each replica gets
+`CANFAR_REPLICA_INDEX` (0-999) and `CANFAR_REPLICA_COUNT`, so the same
+script (and the `canfar.helpers.distributed` `stripe`/`chunk` helpers) runs
+either way. Here each replica is a Ray task on your cluster: it starts in
+well under a second on a warm worker, and the cluster is started for you if
+needed and adds and removes workers by itself. Replicas run in the folder
+you are in (outside /arc it is copied to the workers; write results to
+/arc). `--maxfail F` stops the run once that share has failed; a replica
+lost with its worker runs again. The run keeps going when your session
+closes; run the same command again to resume it. From Python,
+`ray_array(fn, units, ledger=...)` (`canfar_workload.array_ray`) does the
+same for any function. Details: [cli.md](cli.md#canfar-lab-array).
 
 ### Many independent jobs without Ray
 
@@ -365,7 +374,7 @@ budget, apart from `retries`. From Python, `ray_array(fn, units, ledger=...)`
 (flexible first, at most `max_active` at once, retries) and keeps a ledger on
 `/arc`, so you can stop it and resume from another session. One supervisor
 runs a ledger at a time. Set `done_marker` when a unit must not run twice.
-The manifest is the one `canfar lab array` takes. Format:
+`canfar lab array run --manifest` takes the same file. Format:
 [cli.md](cli.md#canfar-lab-fanout).
 
 ---
@@ -402,7 +411,7 @@ vls vos:…
 | Is the cluster up? | `canfar lab cluster status` |
 | Run a job | `canfar lab run SCRIPT` |
 | Cluster pools | `canfar lab cluster pools` |
-| Many independent jobs (Ray) | `canfar lab array run MANIFEST` |
+| Many independent jobs (Ray) | `canfar lab array run -n N COMMAND` |
 | Many headless jobs | `canfar lab fanout run MANIFEST` |
 | Studio tab URL | `canfar lab open [chat\|terminal\|jupyter\|marimo\|vscode\|settings\|FILE]` |
 | Studio on a laptop | `canfar lab studio` |

@@ -2,11 +2,13 @@
 
 Two ways in:
 
-- ``canfar lab array run MANIFEST``: the client writes the manifest
-  as ``<ledger>/spec.json`` and submits this module as a Ray job
-  (``python -m canfar_workload.array_ray --ledger DIR``). The driver
-  runs on the cluster's head, so it keeps going after your session closes;
-  each unit's ``cmd args`` runs as one Ray task.
+- ``canfar lab array run --replicas N CMD...`` (or ``--manifest FILE``):
+  the client writes the run as ``<ledger>/spec.json`` and submits this
+  module as a Ray job (``python -m canfar_workload.array_ray --ledger DIR``).
+  The driver runs on the cluster's head, so it keeps going after your
+  session closes; each replica (or manifest unit) runs as one Ray task, with
+  the ``CANFAR_REPLICA_INDEX`` / ``CANFAR_REPLICA_COUNT`` a CANFAR batch
+  replica gets.
 - :func:`ray_array` from Python: any function over any list of unit ids,
   with the same ledger, retries and window::
 
@@ -33,6 +35,9 @@ Semantics (both ways):
   loss is seen, logged and counted here.
 - ``done_marker``: a unit whose marker exists is skipped (``skip`` event).
   A command that exits 0 without writing it is a failed attempt.
+- ``max_fail`` (``--maxfail``), a fraction from 0 to 1 as for a CANFAR
+  batch: the run stops once that share of its units has failed (0: the
+  first failure; unset or 1: every unit runs).
 - Re-running with the same ledger resumes: done units are skipped, units
   that were in flight when a driver died run again.
 
@@ -65,6 +70,7 @@ try:  # the shipped runtime copy is imported as canfar_workload.* too
         spec_units,
         unit_argv,
         unit_env,
+        unit_log,
         unit_marker,
     )
 except ImportError:  # pragma: no cover - flat copy
@@ -75,6 +81,7 @@ except ImportError:  # pragma: no cover - flat copy
         spec_units,
         unit_argv,
         unit_env,
+        unit_log,
         unit_marker,
     )
 
@@ -114,6 +121,7 @@ class RayArrayOptions:
     resources: dict[str, float] = field(default_factory=dict)
     retries: int = 1
     lost_retries: int = 3
+    max_fail: float | None = None
     timeout_s: float | None = None
     snapshot_every_s: float = 30.0
     metrics_every_s: float = 5.0
@@ -145,8 +153,14 @@ def _node() -> str:
         return socket.gethostname()
 
 
-def _command_task(argv: list[str], env: dict[str, str], timeout: float | None) -> dict[str, Any]:
-    out = run_command(argv, env, timeout)
+def _command_task(
+    argv: list[str],
+    env: dict[str, str],
+    timeout: float | None,
+    cwd: str | None = None,
+    log: str | None = None,
+) -> dict[str, Any]:
+    out = run_command(argv, env, timeout, cwd=cwd, log=log)
     out["n"] = _node()
     return out
 
@@ -299,7 +313,10 @@ def ray_array(
         attempt = rec.attempts + 1
         if fn is None:
             unit = by_id.get(uid, {"id": uid})
-            ref = remote.remote(unit_argv(spec, unit), unit_env(spec, unit), options.timeout_s)
+            log = str(unit_log(led.root, uid)) if spec.get("logs", True) else None
+            ref = remote.remote(
+                unit_argv(spec, unit), unit_env(spec, unit), options.timeout_s, spec.get("cwd"), log
+            )
         else:
             ref = remote.remote(fn_ref, payload(uid) if payload else uid)
         flights[ref] = _Flight(uid, attempt, rec.lost, time.time())
@@ -343,11 +360,21 @@ def ray_array(
             led.write(fl.uid, "fail", x=f"rc {rc}: {out.get('tail')}", flush=False, **timing)
             queue.append(fl.uid)
 
+    def too_many_failed() -> bool:
+        if options.max_fail is None or options.max_fail >= 1:
+            return False
+        failed = led.counts().get("failed", 0)
+        return failed > 0 and failed >= options.max_fail * len(order)
+
     cancelled = False
+    stopped: str | None = None
     try:
         while queue or flights:
-            if led.cancel_requested():
-                cancelled = True
+            if not stopped and too_many_failed():
+                failed = led.counts().get("failed", 0)
+                stopped = f"maxfail {options.max_fail:g}: {failed} of {len(order)} failed"
+            if led.cancel_requested() or stopped:
+                cancelled = not stopped
                 for ref, fl in list(flights.items()):
                     with contextlib.suppress(Exception):
                         ray.cancel(ref, force=True)
@@ -387,6 +414,7 @@ def ray_array(
         _sample(led, ray, len(flights), len(queue))
         led.meta["finished_at"] = None if (queue or flights) else round(time.time(), 3)
         led.meta["cancelled"] = cancelled
+        led.meta["stopped"] = stopped
         led.snapshot()
         led.close()
         me["ended"] = time.time()
@@ -465,6 +493,9 @@ def main(argv: list[str] | None = None) -> int:
     led = EventLedger(Path(ns.ledger)).load()
     if led.meta.get("cancelled"):
         print("cancelled; run again to resume", file=sys.stderr)
+        return 1
+    if led.meta.get("stopped"):
+        print(f"stopped: {led.meta['stopped']}", file=sys.stderr)
         return 1
     if counts.get("failed"):
         print(f"{counts['failed']} unit(s) failed", file=sys.stderr)

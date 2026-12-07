@@ -107,3 +107,48 @@ def test_cancel_flag_stops_the_driver(tmp_path: Path) -> None:
     assert time.time() - t0 < 4.5
     assert not counts.get("done")
     assert EventLedger(tmp_path).load().meta["cancelled"] is True
+
+
+def test_replicas_run_like_a_batch_with_logs_and_cwd(tmp_path: Path) -> None:
+    from canfar_workload.array_ledger import unit_log
+    from canfar_workload.array_runtime import replicas_spec
+
+    work = tmp_path / "work"
+    work.mkdir()
+    spec = replicas_spec(
+        [
+            "sh",
+            "-c",
+            'echo "$CANFAR_REPLICA_INDEX/$CANFAR_REPLICA_COUNT" > out-$CANFAR_REPLICA_INDEX',
+        ],
+        5,
+        name="sh-x",
+        cwd=str(work),
+        ray={"num_cpus": 0.5, "max_in_flight": 3},
+    )
+    run = tmp_path / "run"
+    run.mkdir()
+    (run / "spec.json").write_text(json.dumps(spec))
+    assert run_spec(run) == {"done": 5}
+    assert sorted(p.name for p in work.iterdir()) == [f"out-{i}" for i in range(5)]
+    assert (work / "out-4").read_text() == "4/5\n"
+    assert unit_log(run, "4").exists()
+
+
+def test_maxfail_stops_the_run(tmp_path: Path) -> None:
+    from canfar_workload.array_runtime import replicas_spec
+
+    spec = replicas_spec(
+        ["sh", "-c", "exit 1"],
+        40,
+        name="bad",
+        ray={"num_cpus": 0.5, "max_in_flight": 2, "max_fail": 0.1},
+    )
+    (tmp_path / "spec.json").write_text(json.dumps(spec))
+    counts = run_spec(tmp_path)
+    # 4 of 40 is 10%: the run stops there, the rest never start.
+    assert 4 <= counts["failed"] <= 5  # a 5th may settle in the same wait
+    assert counts.get("queued", 0) >= 30
+    meta = EventLedger(tmp_path).load().meta
+    assert meta["stopped"].startswith("maxfail 0.1: ")
+    assert meta["cancelled"] is False

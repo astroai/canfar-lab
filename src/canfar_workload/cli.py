@@ -1207,7 +1207,8 @@ def cluster_cmd_start(
         typer.Option("--min-workers", help="`cpu` pool: workers kept even when idle (0)."),
     ] = None,
     max_workers: Annotated[
-        int | None, typer.Option("--max-workers", help="`cpu` pool: most workers (8).")
+        int | None,
+        typer.Option("--max-workers", help="`cpu` pool: most workers (default: no maximum)."),
     ] = None,
     cores: Annotated[
         int | None, typer.Option("--cores", help="`cpu` pool: CPUs per worker (2).")

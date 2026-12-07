@@ -8,10 +8,10 @@ worker, and node/throughput samples in ``<ledger>/metrics.jsonl``.
     python t1_array.py                       # 400 units on a local Ray
     canfar lab run t1_array.py -- --canfar --root /arc/projects/<p>/ray-demo   # 100k
 
-The CLI does the same from a manifest, with the driver as a Ray job
-(``python prepare.py`` writes the manifests)::
+The CLI does the same for a command, with the driver as a Ray job
+(``python prepare.py`` prints the exact commands)::
 
-    canfar lab array run runs/t1-ray.yaml
+    canfar lab array run -n 400 python3 work.py --out runs/out/t1ray
 """
 
 from __future__ import annotations

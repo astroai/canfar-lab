@@ -10,10 +10,13 @@ Python::
     from work import work
     work("t000042")          # -> {"unit": ..., "d": 1.23, "peaks": 17, ...}
 
-Command (what ``canfar lab array`` runs per unit)::
+Command: give the unit, or let a replica take it from ``CANFAR_REPLICA_INDEX``
+(set by ``canfar lab array run --replicas N`` and by ``canfar create batch
+--replicas N``, so the same command runs on both)::
 
     python3 work.py t000042 --out /arc/projects/me/ray-demo/out/t1
-    # writes <out>/t000042.json, which is also the unit's done marker
+    canfar lab array run -n 256 python3 work.py --out /arc/projects/me/ray-demo/out/t1
+    # each writes <out>/t000042.json, which is also the unit's done marker
 """
 
 from __future__ import annotations
@@ -73,9 +76,14 @@ def work(unit: str) -> dict:
 
 def main(argv: list[str] | None = None) -> int:
     p = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    p.add_argument("unit")
+    p.add_argument("unit", nargs="?", help="default: t<CANFAR_REPLICA_INDEX>, as t000042")
     p.add_argument("--out", type=Path, required=True, help="folder for <unit>.json")
     a = p.parse_args(argv)
+    if a.unit is None:
+        index = os.environ.get("CANFAR_REPLICA_INDEX")
+        if index is None:
+            p.error("give the unit, or run as a replica (CANFAR_REPLICA_INDEX)")
+        a.unit = f"t{int(index):06d}"
     t_proc = time.time()
     out = work(a.unit)
     out["t_start"] = round(t_proc, 4)

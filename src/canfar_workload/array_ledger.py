@@ -8,7 +8,8 @@ tasks.)
 
 Layout of ``<root>``::
 
-    spec.json               the manifest the run uses, as JSON (the driver reads this copy)
+    spec.json               the run, as JSON: replicas + command, or a manifest's units
+    logs/<unit>.log         each unit's output (the last attempt; at most 1 MB)
     snapshot.json           folded unit states + the byte offset it covers per events file
     events-<writer>.jsonl   one JSON line per unit transition, appended by one writer
     metrics.jsonl           driver samples (nodes, CPUs, in flight), optional
@@ -98,13 +99,19 @@ class UnitRecord:
 
 def atomic_write_text(path: Path, text: str) -> None:
     """Write *text* via a sibling temp file and rename, so readers never see it torn."""
+    atomic_write_bytes(path, text.encode("utf-8"))
+
+
+def atomic_write_bytes(path: Path, data: bytes, *, sync: bool = True) -> None:
+    """Write *data* via a sibling temp file and rename (fsync first when *sync*)."""
     path.parent.mkdir(parents=True, exist_ok=True)
     fd, tmp = tempfile.mkstemp(dir=str(path.parent), prefix=f".{path.name}.", suffix=".tmp")
     try:
-        with os.fdopen(fd, "w", encoding="utf-8") as fh:
-            fh.write(text)
-            fh.flush()
-            os.fsync(fh.fileno())
+        with os.fdopen(fd, "wb") as fh:
+            fh.write(data)
+            if sync:
+                fh.flush()
+                os.fsync(fh.fileno())
         os.replace(tmp, path)
     except BaseException:
         with contextlib.suppress(OSError):
@@ -121,6 +128,9 @@ def load_spec(root: Path) -> dict[str, Any]:
 
 
 def spec_units(spec: dict[str, Any]) -> list[dict[str, Any]]:
+    """The units in run order: a manifest's list, or replicas ``0`` .. ``N-1``."""
+    if spec.get("replicas") and not spec.get("units"):
+        return [{"id": str(i)} for i in range(int(spec["replicas"]))]
     return [u if isinstance(u, dict) else {"id": str(u)} for u in spec.get("units") or []]
 
 
@@ -130,8 +140,24 @@ def unit_args(spec: dict[str, Any], unit: dict[str, Any]) -> str | None:
 
 
 def unit_env(spec: dict[str, Any], unit: dict[str, Any]) -> dict[str, str]:
+    """The unit's environment. A replica also gets what a CANFAR batch replica gets.
+
+    ``CANFAR_REPLICA_INDEX`` (0-based) and ``CANFAR_REPLICA_COUNT``, plus the
+    older 1-based ``REPLICA_ID`` and ``REPLICA_COUNT``, so a script written for
+    ``canfar create batch`` (and the ``canfar.helpers.distributed`` helpers)
+    runs unchanged.
+    """
     env = {**(spec.get("env") or {}), **(unit.get("env") or {})}
-    return {str(k): str(v).replace("{unit}", unit["id"]) for k, v in env.items()}
+    out = {str(k): str(v).replace("{unit}", unit["id"]) for k, v in env.items()}
+    if spec.get("replicas") and not spec.get("units"):
+        count = str(int(spec["replicas"]))
+        out.update(
+            CANFAR_REPLICA_INDEX=unit["id"],
+            CANFAR_REPLICA_COUNT=count,
+            REPLICA_ID=str(int(unit["id"]) + 1),
+            REPLICA_COUNT=count,
+        )
+    return out
 
 
 def unit_argv(spec: dict[str, Any], unit: dict[str, Any]) -> list[str]:
@@ -152,30 +178,57 @@ def unit_marker(spec: dict[str, Any], unit: dict[str, Any]) -> Path | None:
     return Path(str(marker).replace("{unit}", unit["id"])) if marker else None
 
 
+LOGS_DIR = "logs"
+MAX_LOG_BYTES = 1 << 20
+
+
+def unit_log(root: Path, uid: str) -> Path:
+    """Where the unit's output goes: ``<root>/logs/<unit>.log``."""
+    safe = re.sub(r"[^A-Za-z0-9_.-]+", "_", uid) or "_"
+    return Path(root) / LOGS_DIR / f"{safe}.log"
+
+
 def run_command(
-    argv: list[str], env: dict[str, str], timeout: float | None = None
+    argv: list[str],
+    env: dict[str, str],
+    timeout: float | None = None,
+    *,
+    cwd: str | None = None,
+    log: str | Path | None = None,
 ) -> dict[str, Any]:
-    """Run one unit's command here. Returns rc, start/end times and the output's tail."""
+    """Run one unit's command here. Returns rc, start/end times and the output's tail.
+
+    *cwd* is used when it exists on this node (a folder on /arc); otherwise
+    the command runs where the worker is (the Ray job's working_dir copy).
+    *log* receives the output (its last :data:`MAX_LOG_BYTES`).
+    """
     import subprocess
 
     t0 = time.time()
+    where = cwd if cwd and os.path.isdir(cwd) else None
     try:
-        proc = subprocess.Popen(  # noqa: S603 — the manifest's own command
+        proc = subprocess.Popen(  # noqa: S603 — the run's own command
             argv,
             env={**os.environ, **env},
+            cwd=where,
             stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT,
         )
     except OSError as exc:
-        return {"rc": 127, "t0": t0, "t1": time.time(), "tail": str(exc)[-500:]}
-    try:
-        out, _ = proc.communicate(timeout=timeout)
-        rc = proc.returncode
-    except subprocess.TimeoutExpired:
-        proc.kill()
-        out, _ = proc.communicate()
-        rc, out = -9, (out or b"") + f"\ntimed out after {timeout}s".encode()
-    tail = (out or b"").decode("utf-8", "replace").strip().splitlines()[-5:]
+        out, rc = str(exc).encode(), 127
+    else:
+        try:
+            out, _ = proc.communicate(timeout=timeout)
+            rc = proc.returncode
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            out, _ = proc.communicate()
+            rc, out = -9, (out or b"") + f"\ntimed out after {timeout}s".encode()
+    out = out or b""
+    if log:
+        with contextlib.suppress(OSError):
+            atomic_write_bytes(Path(log), out[-MAX_LOG_BYTES:], sync=False)
+    tail = out.decode("utf-8", "replace").strip().splitlines()[-5:]
     return {"rc": rc, "t0": t0, "t1": time.time(), "tail": " | ".join(tail)[-500:]}
 
 

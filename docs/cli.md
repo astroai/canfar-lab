@@ -197,17 +197,32 @@ not run twice.
 
 ### `canfar lab array`
 
-One Ray task per unit of a manifest, on your cluster. Bounded window,
-retries, and an append-only ledger on `/arc` that resumes.
+A command run many times as Ray tasks on your cluster, like
+`canfar create batch --replicas N` (the same flags and environment, so the
+same script runs either way), with a ledger on `/arc` that resumes.
+
+```bash
+canfar lab array run -n 1000 python fit.py
+canfar lab array run -n 500 --maxfail 0.1 --cpu 2 --memory 8 -- ./reduce.sh --deep
+canfar lab array status            # your runs, the latest first
+canfar lab array logs              # the first failed replica of the latest run
+```
 
 | Command | What it does |
 |---------|----------------|
-| `array run MANIFEST` | Submit the driver as a Ray job and follow it until every unit is done or failed (`--ledger DIR`, `--max-in-flight N`, `--retry-failed`, `--detach`, `--local` (driver here, not a Ray job), `--address`, `--poll S`, `--dry-run`) |
-| `array status [MANIFEST] [--ledger DIR]` | Counts per state, the driver, failed units with their last error (`--json`, `--watch`). `--ledger` alone reads any array ledger, including one from the Python API |
-| `array cancel [MANIFEST] [--ledger DIR]` | Stop the driver; it cancels its tasks and they go back to queued |
+| `array run -n N COMMAND...` | Run COMMAND N times and follow it to the end. Each replica gets `CANFAR_REPLICA_INDEX` (0..N-1), `CANFAR_REPLICA_COUNT` and the older 1-based `REPLICA_ID`/`REPLICA_COUNT`, and runs in your current folder. Starts your cluster if none is running. Options: `--maxfail F` (0-1: stop once that share failed), `--cpu`, `--memory` (GiB, per replica), `--env K=V`, `--retries N` (reruns of a non-zero exit; default 0, as a batch), `--name`, `--manifest FILE` (a manifest's units instead), `--ledger DIR`, `--max-in-flight N`, `--retry-failed`, `--no-logs`, `--detach`, `--local` (a local Ray here), `--address`, `--poll S`, `--dry-run` |
+| `array status [RUN]` | Without RUN: your runs, one line each. With a run name (or `--ledger DIR`, or the manifest): counts, whether it is going, failed replicas with their last error (`--json`, `--watch`) |
+| `array logs [RUN] [--replica N]` | One replica's output (the last 1 MB; default: the first failed) |
+| `array cancel [RUN]` | Stop it; unfinished replicas go back to waiting, and `run` again resumes |
 
-The manifest is the `fanout` one, with `cmd` required and an optional `ray:`
-block (`image`, `shape` and `max_active` are for `fanout`):
+A run's name is the script's name and a hash of the command, the replica
+count and the folder, so the same command resumes its run and another
+command gets its own. From a folder outside `/arc` (your `/scratch`
+checkout), the folder is copied to the workers (up to 200 MB, without
+`.git`, `.pixi`, `.venv`): write results to `/arc`.
+
+`--manifest FILE` takes the `fanout` manifest, with `cmd` required and an
+optional `ray:` block (`image`, `shape` and `max_active` are for `fanout`):
 
 ```yaml
 name: seeing
@@ -221,15 +236,16 @@ ray:
   memory_gb: 2           # per unit, reserved in Ray
   max_in_flight: 1000    # tasks submitted at once; the rest wait in the driver
   lost_retries: 3        # reruns after a lost worker, apart from `retries`
+  max_fail: 0.1          # as --maxfail
   resources: {pool_cpu_io: 1}
   timeout_s: 600
 ```
 
 The driver (`python -m canfar_workload.array_ray`) runs on the cluster's
-head with no CPU reserved; the client stages the manifest as
+head with no CPU reserved; the client stages the run as
 `<ledger>/spec.json` with a stdlib-only copy of the driver and ledger code,
 so the head and workers need no particular canfar-lab version. Each unit is
-one Ray task (`max_retries=0`) that runs `cmd args`: a non-zero exit is a
+one Ray task (`max_retries=0`) that runs the command: a non-zero exit is a
 failed attempt (up to `retries`); a task lost with its worker (node died,
 worker crashed, out of memory) runs again from `lost_retries`; a unit whose
 `done_marker` exists is skipped, and a command that exits 0 without writing
@@ -240,7 +256,7 @@ Ledger (`~/.canfar/lab/array/<name>/` unless `--ledger`; put it on `/arc`):
 `events-<writer>.jsonl` (one line per unit transition, appended),
 `snapshot.json` (folded states and the offset it covers, rewritten every
 30 s), `metrics.jsonl` (in flight and done, every 5 s), `driver.json`
-(heartbeat), `CANCEL`. 100k units: about 14 MB of events, 0.3 s to read.
+(heartbeat), `logs/<unit>.log`, `CANCEL`. 100k units: about 14 MB of events, 0.3 s to read.
 
 From Python, any function over any unit ids, with the same ledger:
 

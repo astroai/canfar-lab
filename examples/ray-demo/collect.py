@@ -124,6 +124,49 @@ def t1_remote(root: Path) -> dict | None:
     }
 
 
+def _outputs(out_dir: Path) -> dict[str, dict]:
+    """work.py's output per unit: t_start (process start), d (work seconds)."""
+    rows: dict[str, dict] = {}
+    if out_dir.exists():
+        for p in out_dir.glob("*.json"):
+            with contextlib.suppress(ValueError, KeyError):
+                r = json.loads(p.read_text())
+                rows[p.stem] = {"t_start": float(r["t_start"]), "d": float(r["d"])}
+    return rows
+
+
+def _peak(rows: list[dict]) -> int | None:
+    """Most units running at once, from their (t_start, t_start + d) intervals."""
+    edges = sorted([(r["t_start"], 1) for r in rows] + [(r["t_start"] + r["d"], -1) for r in rows])
+    peak = now = 0
+    for _, step in edges:
+        now += step
+        peak = max(peak, now)
+    return peak or None
+
+
+def t1_outputs(root: Path, name: str, mode: str) -> dict | None:
+    """A run known only by its outputs and when it was submitted (a CANFAR batch)."""
+    stamp = root / "out" / f"{name}.submitted"
+    rows = list(_outputs(root / "out" / name).values())
+    if not rows or not stamp.exists():
+        return None
+    t0 = float(stamp.read_text().split()[0])
+    ends = [r["t_start"] + r["d"] for r in rows]
+    t1 = max(ends)
+    return {
+        "mode": mode,
+        "units": len(rows),
+        "wall_s": round(t1 - t0, 1),
+        "first_result_s": round(min(ends) - t0, 2),
+        "tasks_per_s": round(len(rows) / (t1 - t0), 3),
+        "work_s_median": _med([r["d"] for r in rows]),
+        "start_latency_s": round(min(r["t_start"] for r in rows) - t0, 2),
+        "peak_running": _peak(rows),
+        "_rate": _rate(ends, t0),
+    }
+
+
 def t1_ledger(root: Path, name: str, mode: str, out_dir: Path | None = None) -> dict | None:
     """A ray_array / canfar lab array run from its ledger events (+ command outputs)."""
     from canfar_workload.array_ledger import EventLedger
@@ -173,6 +216,8 @@ def t1_ledger(root: Path, name: str, mode: str, out_dir: Path | None = None) -> 
     }
     if inner:
         res["process_s_median"] = _med([e["d"] for e in done])
+    if out_dir:
+        res["peak_running"] = _peak(list(_outputs(out_dir).values()))
     return res
 
 
@@ -218,6 +263,7 @@ def t1_sessions(root: Path) -> dict | None:
         "start_latency_s": _med([r["t_start"] - r["launched"] for r in rows]),
         "return_latency_s": _med([r["finished"] - (r["t_start"] + r["d"]) for r in rows]),
         "overhead_per_task_s": _med([r["finished"] - r["launched"] - r["d"] for r in rows]),
+        "peak_running": _peak(rows),
         "_rate": _rate([r["finished"] for r in rows], t0),
     }
 
@@ -408,15 +454,21 @@ def _img(path: Path) -> str:
 
 
 def _headline(t1: dict) -> str:
-    """The head-to-head in one sentence: total time for the same tasks, both ways."""
-    ray, sess = t1.get("h2h_ray"), t1.get("sessions")
-    if not (ray and sess and ray.get("wall_s") and sess.get("wall_s")):
+    """The head-to-head in one sentence: total time for the same replicas, each way."""
+    ray = t1.get("h2h_ray")
+    if not (ray and ray.get("wall_s")):
         return ""
-    return (
-        f"<p class=headline>The same {sess['units']} tasks, at most 50 at once: "
-        f"<b>{ray['wall_s']:.0f} s</b> as Ray tasks, <b>{sess['wall_s']:.0f} s</b> as one "
-        f"session each ({sess['wall_s'] / ray['wall_s']:.1f}&times;).</p>"
-    )
+    parts = [f"<b>{ray['wall_s']:.0f} s</b> on Ray ({ray.get('peak_running') or '?'} at once)"]
+    for key, what in (("batch", "as a CANFAR batch"), ("sessions", "as one session each")):
+        other = t1.get(key)
+        if other and other.get("wall_s"):
+            parts.append(
+                f"<b>{other['wall_s']:.0f} s</b> {what} ({other.get('peak_running') or '?'} "
+                f"at once, {other['wall_s'] / ray['wall_s']:.1f}&times;)"
+            )
+    if len(parts) == 1:
+        return ""
+    return f"<p class=headline>The same {ray['units']} replicas: " + "; ".join(parts) + ".</p>"
 
 
 def report(res: dict, pngs: dict[str, Path], root: Path, out: Path) -> Path:
@@ -523,9 +575,10 @@ def main() -> None:
             "h2h_ray": t1_ledger(
                 root,
                 "t1-h2h-ray",
-                "canfar lab array, at most 50 at once",
+                "canfar lab array run -n N (Ray tasks)",
                 out_dir=root / "out" / "t1h2hray",
             ),
+            "batch": t1_outputs(root, "t1h2hbatch", "canfar create batch --replicas N"),
             "sessions": t1_sessions(root),
         },
         "t2": t2(root),

@@ -8,8 +8,15 @@ from pathlib import Path
 import pytest
 from typer.testing import CliRunner
 
-from canfar_workload.array_ledger import EventLedger, unit_argv
-from canfar_workload.array_runtime import manifest_spec, stage
+from canfar_workload.array_ledger import (
+    EventLedger,
+    run_command,
+    spec_units,
+    unit_argv,
+    unit_env,
+    unit_log,
+)
+from canfar_workload.array_runtime import manifest_spec, replicas_spec, run_name, stage
 from canfar_workload.fanout import default_array_dir, default_ledger_dir, load_manifest
 
 # -- ledger ---------------------------------------------------------------------------
@@ -151,7 +158,7 @@ def test_same_manifest_runs_on_fanout_and_array(
     result = runner.invoke(app, ["fanout", "run", str(path), "--dry-run"])
     assert result.exit_code == 0, result.output
     assert "fo-demo-a-a1" in result.output
-    result = runner.invoke(app, ["array", "run", str(path), "--dry-run"])
+    result = runner.invoke(app, ["array", "run", "-f", str(path), "--dry-run"])
     assert result.exit_code == 0, result.output
     assert "a: bash /arc/x/run.sh a" in result.output
 
@@ -162,9 +169,9 @@ def test_array_dry_run_and_status(tmp_path: Path, monkeypatch: pytest.MonkeyPatc
     monkeypatch.setenv("HOME", str(tmp_path))
     path = _manifest(tmp_path, BASE + "units: {count: 30}\n")
     runner = CliRunner()
-    result = runner.invoke(app, ["array", "run", str(path), "--dry-run"])
+    result = runner.invoke(app, ["array", "run", "--manifest", str(path), "--dry-run"])
     assert result.exit_code == 0, result.output
-    assert "30 of 30 units" in result.output and "... 10 more" in result.output
+    assert "30 of 30 to run" in result.output and "... 25 more" in result.output
     led = _writer(default_array_dir("demo"), "driver")
     led.write("u1", "failed", x="rc 1: nope")
     led.snapshot()
@@ -173,3 +180,85 @@ def test_array_dry_run_and_status(tmp_path: Path, monkeypatch: pytest.MonkeyPatc
     body = json.loads(result.output)
     assert body["counts"]["failed"] == 1
     assert body["failed"]["u1"]["error"] == "rc 1: nope"
+
+
+# -- replicas: the canfar create batch shape ----------------------------------------------
+
+
+def test_replicas_spec_gives_batch_env(tmp_path: Path) -> None:
+    spec = replicas_spec(["python", "fit.py", "--deep"], 3, name="fit-x", cwd="/arc/p")
+    units = spec_units(spec)
+    assert [u["id"] for u in units] == ["0", "1", "2"]
+    assert unit_argv(spec, units[2]) == ["python", "fit.py", "--deep"]
+    env = unit_env(spec, units[2])
+    assert env["CANFAR_REPLICA_INDEX"] == "2" and env["CANFAR_REPLICA_COUNT"] == "3"
+    assert env["REPLICA_ID"] == "3" and env["REPLICA_COUNT"] == "3"  # the older, 1-based pair
+    assert spec["retries"] == 0  # as a batch replica; lost tasks still run again
+    with pytest.raises(ValueError, match="at least 1"):
+        replicas_spec(["x"], 0, name="x")
+    # A manifest's units get no replica variables.
+    assert "CANFAR_REPLICA_INDEX" not in unit_env({"units": ["a"]}, {"id": "a"})
+
+
+def test_run_name_is_stable_per_command() -> None:
+    a = run_name(["python", "-u", "/arc/p/fit.py", "x"], 10, "/arc/p")
+    assert a.startswith("fit-") and a == run_name(
+        ["python", "-u", "/arc/p/fit.py", "x"], 10, "/arc/p"
+    )
+    assert a != run_name(["python", "-u", "/arc/p/fit.py", "x"], 11, "/arc/p")
+    assert run_name(["./reduce.sh"], 1, None).startswith("reduce-")
+
+
+def test_run_command_uses_cwd_and_keeps_a_log(tmp_path: Path) -> None:
+    log = unit_log(tmp_path / "run", "7")
+    out = run_command(["sh", "-c", "pwd; echo $X"], {"X": "hi"}, cwd=str(tmp_path), log=log)
+    assert out["rc"] == 0
+    assert log.read_text().splitlines() == [str(tmp_path), "hi"]
+    # A folder this node does not have: run where we are instead of failing.
+    out = run_command(["true"], {}, cwd=str(tmp_path / "missing"))
+    assert out["rc"] == 0
+
+
+def test_array_run_replicas_dry_run(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from canfar_lab.cli.main import app
+
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.chdir(tmp_path)
+    runner = CliRunner()
+    result = runner.invoke(
+        app, ["array", "run", "-n", "8", "--dry-run", "python", "fit.py", "--deep", "-v"]
+    )
+    assert result.exit_code == 0, result.output
+    assert "8 of 8 to run" in result.output
+    assert (
+        "0: python fit.py --deep -v  CANFAR_REPLICA_INDEX=0 CANFAR_REPLICA_COUNT=8" in result.output
+    )
+    assert f"folder: {tmp_path}" in result.output
+    result = runner.invoke(app, ["array", "run", "--dry-run"])
+    assert result.exit_code == 2 and "give the command" in result.output
+
+
+def test_array_status_lists_runs_and_logs_show_a_replica(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from canfar_lab.cli.main import app
+
+    monkeypatch.setenv("HOME", str(tmp_path))
+    root = default_array_dir("fit-abc123")
+    led = _writer(root, "driver")
+    led.meta["total"] = 3
+    led.write("0", "done")
+    led.write("2", "failed", x="rc 1: boom")
+    led.snapshot()
+    unit_log(root, "2").parent.mkdir(parents=True, exist_ok=True)
+    unit_log(root, "2").write_text("all of replica 2\n")
+    runner = CliRunner()
+    result = runner.invoke(app, ["array", "status"])
+    assert result.exit_code == 0, result.output
+    assert "fit-abc123" in result.output and "done 1" in result.output
+    result = runner.invoke(app, ["array", "status", "fit-abc123"])
+    assert "rc 1: boom" in result.output
+    result = runner.invoke(app, ["array", "logs", "fit-abc123", "--replica", "2"])
+    assert result.output.endswith("all of replica 2\n")
+    result = runner.invoke(app, ["array", "logs"])  # the latest run, its first failed replica
+    assert "all of replica 2" in result.output
