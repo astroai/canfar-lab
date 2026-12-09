@@ -10,10 +10,13 @@ agents: [mcp-hosts]
 install:
   type: mcp-snippet
   server: sqlite
-  # The reference SQLite server ships on PyPI only (no npm package).
+  # The reference SQLite server ships on PyPI only (no npm package). Its last
+  # release (2025.4.25, archived) fails with the mcp 2.x SDK: keep mcp<2.
   cursor:
     command: uvx
     args:
+    - --with
+    - mcp<2
     - mcp-server-sqlite
     - --db-path
     - ${SCRATCH}/astroai-lab-mcp.sqlite
@@ -21,6 +24,8 @@ install:
     type: local
     command:
     - uvx
+    - --with
+    - mcp<2
     - mcp-server-sqlite
     - --db-path
     - '{env:SCRATCH}/astroai-lab-mcp.sqlite'

@@ -213,8 +213,8 @@ def test_mcp_servers_both_layouts() -> None:
     assert opencode_mcp_servers({}) == {}
 
 
-def test_lab_mcp_merge_sees_opencode2_servers(tmp_path: Path) -> None:
-    """A server `opencode mcp add` wrote under mcp.servers is not added twice."""
+def test_lab_mcp_writes_opencode2_servers(tmp_path: Path) -> None:
+    """Lab servers go to mcp.servers with protocol legacy; nothing is defined twice."""
     import json
 
     from canfar_lab.agent.agent_targets import (
@@ -227,21 +227,75 @@ def test_lab_mcp_merge_sees_opencode2_servers(tmp_path: Path) -> None:
     cfg = tmp_path / ".config" / "opencode" / "opencode.json"
     cfg.parent.mkdir(parents=True)
     cfg.write_text(
-        json.dumps({"mcp": {"servers": {"git": {"type": "local", "command": ["mine"]}}}}),
+        json.dumps(
+            {
+                "mcp": {
+                    "servers": {"git": {"type": "local", "command": ["mine"]}},
+                    "old": {"type": "local", "command": ["o"], "enabled": True},
+                }
+            }
+        ),
         encoding="utf-8",
     )
     entry = cursor_to_opencode({"command": "uvx", "args": ["x", "${SCRATCH}/db"]})
-    assert entry["command"] == ["uvx", "x", "{env:SCRATCH}/db"]
+    assert entry == {"type": "local", "command": ["uvx", "x", "{env:SCRATCH}/db"]}
     assert mcp_server_present(tmp_path, "opencode", "git")
+    assert mcp_server_present(tmp_path, "opencode", "old")
     assert not mcp_server_present(tmp_path, "opencode", "servers")
     assert merge_mcp_server(tmp_path, "opencode", "git", entry) is False
+    assert merge_mcp_server(tmp_path, "opencode", "old", entry) is False
     assert merge_mcp_server(tmp_path, "opencode", "git", entry, force=True)
-    data = read_jsonc(cfg)
-    assert data["mcp"] == {"servers": {"git": entry}}
-    assert merge_mcp_server(tmp_path, "opencode", "time", {"type": "local", "command": ["t"]})
+    assert merge_mcp_server(tmp_path, "opencode", "old", {**entry, "enabled": False}, force=True)
+    v2 = {**entry, "protocol": "legacy"}
+    assert read_jsonc(cfg)["mcp"] == {"servers": {"git": v2, "old": {**v2, "disabled": True}}}
+    assert merge_mcp_server(tmp_path, "opencode", "ctx", {"type": "remote", "url": "https://c"})
+    assert read_jsonc(cfg)["mcp"]["servers"]["ctx"] == {"type": "remote", "url": "https://c"}
     assert remove_mcp_server(tmp_path, "opencode", "git")
     assert remove_mcp_server(tmp_path, "opencode", "servers") is False
-    assert read_jsonc(cfg)["mcp"] == {
-        "servers": {},
-        "time": {"type": "local", "command": ["t"]},
+    assert sorted(read_jsonc(cfg)["mcp"]["servers"]) == ["ctx", "old"]
+
+
+def test_sanitize_moves_only_the_labs_own_uvx_entries() -> None:
+    lab = {"type": "local", "command": ["uvx", "mcp-server-fetch"], "enabled": True}
+    users = {"type": "local", "command": ["uvx", "thing"], "timeout": 5000}
+    npx = {"type": "local", "command": ["npx", "-y", "srv"], "enabled": True}
+    cleaned, changes = sanitize_opencode_config({"mcp": {"fetch": lab, "u": users, "m": npx}})
+    assert cleaned["mcp"] == {
+        "u": users,
+        "m": npx,
+        "servers": {
+            "fetch": {"type": "local", "command": ["uvx", "mcp-server-fetch"], "protocol": "legacy"}
+        },
     }
+    assert changes == ["mcp.fetch → mcp.servers.fetch (protocol: legacy)"]
+    assert sanitize_opencode_config(cleaned)[1] == []
+
+
+def test_seed_merge_writes_mcp_servers(tmp_path: Path) -> None:
+    """The bundled seed lands under mcp.servers; a user's own entries stay."""
+    import json
+
+    from canfar_lab.agent.bundle_path import bundle_root
+    from canfar_lab.agent.setup import merge_opencode_mcp
+
+    dst = tmp_path / "opencode.json"
+    dst.write_text(
+        json.dumps({"model": "x/y", "mcp": {"fetch": {"type": "local", "command": ["mine"]}}}),
+        encoding="utf-8",
+    )
+    merge_opencode_mcp(
+        bundle_root() / "opencode" / "opencode.json", dst, force=False, dry_run=False
+    )
+    data = read_jsonc(dst)
+    assert data["model"] == "x/y"
+    assert data["mcp"]["fetch"] == {"type": "local", "command": ["mine"]}
+    servers = data["mcp"]["servers"]
+    assert "fetch" not in servers and {"context7", "memory", "github"} <= set(servers)
+    assert servers["memory"]["protocol"] == "legacy"
+    assert "protocol" not in servers["context7"]
+    assert data["mcp"]["timeout"] == {"startup": 120000}
+    # A timeout the user set is theirs.
+    data["mcp"]["timeout"] = {"startup": 5000}
+    dst.write_text(json.dumps(data), encoding="utf-8")
+    merge_opencode_mcp(bundle_root() / "opencode" / "opencode.json", dst, force=True, dry_run=False)
+    assert read_jsonc(dst)["mcp"]["timeout"] == {"startup": 5000}
