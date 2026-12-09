@@ -304,11 +304,16 @@ def remove_mcp_server(home: Path, agent: str, server: str) -> bool:
     data = _read_config(path, target.fmt)
     bucket = dict(data.get(target.key) or {})
     nested = bucket.get("servers") if agent == "opencode" else None
+    changed = False
     if isinstance(nested, dict) and server in nested:
+        # OpenCode: both layouts, so a server written twice by hand goes too.
         bucket["servers"] = {k: v for k, v in nested.items() if k != server}
-    elif server in bucket and not (agent == "opencode" and server == "servers"):
+        changed = True
+    reserved = agent == "opencode" and server in ("servers", "timeout")
+    if server in bucket and not reserved:
         del bucket[server]
-    else:
+        changed = True
+    if not changed:
         return False
     data[target.key] = bucket
     _write_config(path, data, target.fmt)

@@ -45,10 +45,30 @@ def opencode_mcp_servers(data: dict[str, Any]) -> dict[str, Any]:
 #: holds them, ``mcp.timeout`` the defaults).
 _MCP_SECTION_KEYS = frozenset({"servers", "timeout"})
 
-#: The 1.x-layout local entry the Lab used to write, and nothing else: only
-#: such an entry is moved to ``mcp.servers`` (OpenCode 2 ignores the whole
-#: file when one ``mcp.servers`` entry has a field it rejects).
-_LAB_V1_LOCAL_KEYS = frozenset({"type", "command", "environment", "enabled"})
+_SQLITE_DB = "{env:SCRATCH}/astroai-lab-mcp.sqlite"
+
+#: The local MCP servers the Lab wrote in the 1.x layout: name → (commands
+#: it shipped, command now). Only an entry with exactly such a name and
+#: command (and no keys but type/command/enabled) is the Lab's, and is moved
+#: to ``mcp.servers``; anything else is the user's and stays as it is
+#: (OpenCode 2 ignores the whole file when one ``mcp.servers`` entry has a
+#: field it rejects). The npm time/sqlite packages never existed.
+LAB_V1_SERVERS: dict[str, tuple[tuple[tuple[str, ...], ...], list[str]]] = {
+    "fetch": ((("uvx", "mcp-server-fetch"),), ["uvx", "mcp-server-fetch"]),
+    "git": ((("uvx", "mcp-server-git"),), ["uvx", "mcp-server-git"]),
+    "time": (
+        (("uvx", "mcp-server-time"), ("npx", "-y", "@modelcontextprotocol/server-time")),
+        ["uvx", "mcp-server-time"],
+    ),
+    "sqlite": (
+        (
+            ("uvx", "mcp-server-sqlite", "--db-path", _SQLITE_DB),
+            ("npx", "-y", "@modelcontextprotocol/server-sqlite", _SQLITE_DB),
+        ),
+        ["uvx", "--with", "mcp<2", "mcp-server-sqlite", "--db-path", _SQLITE_DB],
+    ),
+}
+_LAB_V1_LOCAL_KEYS = frozenset({"type", "command", "enabled"})
 
 
 def opencode_v2_server(entry: dict[str, Any]) -> dict[str, Any]:
@@ -91,7 +111,7 @@ def put_opencode_server(
 
 
 def _migrate_lab_uvx_servers(out: dict[str, Any]) -> list[str]:
-    """Move the Lab's own 1.x ``uvx`` entries to ``mcp.servers`` with ``protocol``."""
+    """Move the Lab's own 1.x local entries to ``mcp.servers`` (see LAB_V1_SERVERS)."""
     mcp = out.get("mcp")
     if not isinstance(mcp, dict):
         return []
@@ -99,20 +119,18 @@ def _migrate_lab_uvx_servers(out: dict[str, Any]) -> list[str]:
     if nested is not None and not isinstance(nested, dict):
         return []
     changes: list[str] = []
-    for name, entry in list(mcp.items()):
-        if name in _MCP_SECTION_KEYS or not isinstance(entry, dict):
-            continue
-        command = entry.get("command")
+    for name, (shipped, current) in LAB_V1_SERVERS.items():
+        entry = mcp.get(name)
         if (
-            entry.get("type") != "local"
+            not isinstance(entry, dict)
+            or entry.get("type") != "local"
             or not set(entry) <= _LAB_V1_LOCAL_KEYS
-            or not isinstance(command, list)
-            or not command
-            or command[0] != "uvx"
+            or not isinstance(entry.get("command"), list)
+            or tuple(entry["command"]) not in shipped
             or name in (nested or {})
         ):
             continue
-        put_opencode_server(out, name, entry, force=True)
+        put_opencode_server(out, name, {**entry, "command": list(current)}, force=True)
         mcp = out["mcp"]
         nested = mcp["servers"]
         changes.append(f"mcp.{name} → mcp.servers.{name} (protocol: legacy)")
@@ -180,8 +198,15 @@ def opencode_config_issues(data: dict[str, Any]) -> list[str]:
     return issues
 
 
-def sanitize_opencode_config(data: dict[str, Any]) -> tuple[dict[str, Any], list[str]]:
-    """Return a schema-safer copy of ``data`` plus change descriptions."""
+def sanitize_opencode_config(
+    data: dict[str, Any], *, lab_upgrades: bool = True
+) -> tuple[dict[str, Any], list[str]]:
+    """Return a schema-safer copy of ``data`` plus change descriptions.
+
+    ``lab_upgrades`` also brings entries the Lab wrote up to date (``${NAME}``
+    references, 1.x MCP layout). Repairs of a file with comments pass False:
+    rewriting would drop the comments, which only an invalid file justifies.
+    """
     out = deepcopy(data)
     changes: list[str] = []
     for section in ("lsp", "formatter"):
@@ -194,6 +219,8 @@ def sanitize_opencode_config(data: dict[str, Any]) -> tuple[dict[str, Any], list
     # Earlier Lab seeds wrote ${HOME}/${GITHUB_TOKEN}, which OpenCode passes on
     # literally: its substitution is {env:NAME}.
     mcp = out.get("mcp")
+    if not lab_upgrades:
+        return out, changes
     if isinstance(mcp, dict):
         buckets = [mcp]
         if isinstance(mcp.get("servers"), dict):

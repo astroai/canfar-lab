@@ -255,13 +255,19 @@ def test_lab_mcp_writes_opencode2_servers(tmp_path: Path) -> None:
     assert sorted(read_jsonc(cfg)["mcp"]["servers"]) == ["ctx", "old"]
 
 
-def test_sanitize_moves_only_the_labs_own_uvx_entries() -> None:
+def test_sanitize_moves_only_the_labs_own_entries() -> None:
+    """Only a name + command the Lab shipped moves; a user's uvx server stays put."""
     lab = {"type": "local", "command": ["uvx", "mcp-server-fetch"], "enabled": True}
-    users = {"type": "local", "command": ["uvx", "thing"], "timeout": 5000}
+    users = {"type": "local", "command": ["uvx", "my-2026-server"], "enabled": True}
+    renamed = {"type": "local", "command": ["uvx", "mcp-server-fetch"], "enabled": True}
+    extra = {"type": "local", "command": ["uvx", "mcp-server-git"], "timeout": 5000}
     npx = {"type": "local", "command": ["npx", "-y", "srv"], "enabled": True}
-    cleaned, changes = sanitize_opencode_config({"mcp": {"fetch": lab, "u": users, "m": npx}})
+    data = {"mcp": {"fetch": lab, "mine": users, "f2": renamed, "git": extra, "m": npx}}
+    cleaned, changes = sanitize_opencode_config(data)
     assert cleaned["mcp"] == {
-        "u": users,
+        "mine": users,
+        "f2": renamed,
+        "git": extra,
         "m": npx,
         "servers": {
             "fetch": {"type": "local", "command": ["uvx", "mcp-server-fetch"], "protocol": "legacy"}
@@ -269,6 +275,82 @@ def test_sanitize_moves_only_the_labs_own_uvx_entries() -> None:
     }
     assert changes == ["mcp.fetch → mcp.servers.fetch (protocol: legacy)"]
     assert sanitize_opencode_config(cleaned)[1] == []
+    # A file with comments: repairs only, the Lab's own upgrades wait.
+    assert sanitize_opencode_config(data, lab_upgrades=False)[1] == []
+
+
+def test_sanitize_replaces_the_labs_broken_commands() -> None:
+    """0.13.0 and earlier shipped sqlite/time commands that cannot start."""
+    from canfar_lab.agent.opencode_config import LAB_V1_SERVERS
+
+    data = {
+        "mcp": {
+            "sqlite": {
+                "type": "local",
+                "command": [
+                    "npx",
+                    "-y",
+                    "@modelcontextprotocol/server-sqlite",
+                    "${SCRATCH}/astroai-lab-mcp.sqlite",
+                ],
+                "enabled": True,
+            },
+            "time": {
+                "type": "local",
+                "command": ["npx", "-y", "@modelcontextprotocol/server-time"],
+                "enabled": True,
+            },
+        }
+    }
+    servers = sanitize_opencode_config(data)[0]["mcp"]["servers"]
+    assert servers["sqlite"]["command"] == LAB_V1_SERVERS["sqlite"][1]
+    assert servers["time"]["command"] == ["uvx", "mcp-server-time"]
+
+
+def test_lab_v1_servers_match_what_the_lab_ships_now() -> None:
+    """The migration's current commands are the add-ons' OpenCode commands."""
+    from canfar_lab.agent.bundle_path import bundle_root
+    from canfar_lab.agent.opencode_config import LAB_V1_SERVERS, opencode_mcp_servers
+    from canfar_lab.agent.plugins import get_plugin
+
+    seed = opencode_mcp_servers(read_jsonc(bundle_root() / "opencode" / "opencode.json"))
+    assert seed["fetch"]["command"] == LAB_V1_SERVERS["fetch"][1]
+    for plugin_id, server in (("time", "time"), ("sqlite", "sqlite"), ("git-mcp", "git")):
+        plugin = get_plugin(plugin_id)
+        assert plugin is not None
+        assert plugin["install"]["opencode"]["command"] == LAB_V1_SERVERS[server][1]
+
+
+def test_fix_keeps_comments_in_a_hand_written_opencode_config(tmp_path: Path) -> None:
+    from canfar_lab.agent.fix import fix_agent_setup
+
+    cfg = tmp_path / ".config" / "opencode" / "opencode.json"
+    cfg.parent.mkdir(parents=True)
+    text = (
+        '{\n  // my servers\n  "mcp": {"fetch": {"type": "local",'
+        ' "command": ["uvx", "mcp-server-fetch"], "enabled": true}}\n}\n'
+    )
+    cfg.write_text(text, encoding="utf-8")
+    fix_agent_setup(home=tmp_path, dry_run=False)
+    assert cfg.read_text(encoding="utf-8") == text
+
+
+def test_remove_takes_a_server_out_of_both_layouts(tmp_path: Path) -> None:
+    import json
+
+    from canfar_lab.agent.agent_targets import mcp_server_present, remove_mcp_server
+
+    cfg = tmp_path / ".config" / "opencode" / "opencode.json"
+    cfg.parent.mkdir(parents=True)
+    git = {"type": "local", "command": ["uvx", "mcp-server-git"]}
+    cfg.write_text(
+        json.dumps({"mcp": {"git": git, "timeout": {"startup": 1}, "servers": {"git": git}}}),
+        encoding="utf-8",
+    )
+    assert remove_mcp_server(tmp_path, "opencode", "git")
+    assert not mcp_server_present(tmp_path, "opencode", "git")
+    assert remove_mcp_server(tmp_path, "opencode", "timeout") is False
+    assert read_jsonc(cfg)["mcp"] == {"timeout": {"startup": 1}, "servers": {}}
 
 
 def test_seed_merge_writes_mcp_servers(tmp_path: Path) -> None:
