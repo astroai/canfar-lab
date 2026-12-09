@@ -406,7 +406,9 @@ def test_cli_config_pi_seeds_settings(tmp_path: Path, monkeypatch: pytest.Monkey
     settings = tmp_path / ".pi" / "agent" / "settings.json"
     assert settings.is_file()
     data = json.loads(settings.read_text(encoding="utf-8"))
-    assert data.get("defaultProvider") == "openrouter"
+    # No pinned model: Pi picks the provider's default for the keys it finds
+    # (a pinned id goes stale when OpenRouter retires it).
+    assert "defaultModel" not in data
     auth = tmp_path / ".pi" / "agent" / "auth.json"
     assert auth.is_file()
     auth_data = json.loads(auth.read_text(encoding="utf-8"))

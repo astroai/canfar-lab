@@ -50,7 +50,20 @@ def _job_kind(job: dict[str, Any] | None) -> str:
 def _studio_step(keys: list[dict[str, Any]]) -> dict[str, Any]:
     step: dict[str, Any] = {"id": "studio", "title": "Chat"}
     usable = [k for k in keys if k.get("studio")]
-    have = [str(k["label"]) for k in usable if k["present"]]
+
+    def rejected(k: dict[str, Any]) -> bool:
+        return (k.get("check") or {}).get("status") == "invalid"
+
+    have = [str(k["label"]) for k in usable if k["present"] and not rejected(k)]
+    bad = [str(k["label"]) for k in usable if k["present"] and rejected(k)]
+    if not have and bad:
+        return {
+            **step,
+            "status": "todo",
+            "detail": f"The provider rejected your {_list(bad)} key. Paste a working key, "
+            "or another provider's key.",
+            "action": {"label": "Fix the key", "focus": "keys"},
+        }
     if have:
         return {
             **step,
@@ -140,14 +153,33 @@ def _signin_step(agents: list[dict[str, Any]]) -> dict[str, Any] | None:
     if not installed:
         return None
     step: dict[str, Any] = {"id": "signin", "title": "Sign in"}
-    waiting = [a for a in installed if not a["ready"]]
+    # "unknown": the agent may hold a login the Lab cannot see (keyring), so
+    # the checklist does not nag about it; its card says how to sign in.
+    waiting = [
+        a
+        for a in installed
+        if (a.get("connection") or ("key" if a["ready"] else "none")) in ("none", "bad-key")
+    ]
     if not waiting:
-        return {**step, "status": "done", "detail": f"{_names(installed)} can reach a model."}
+        return {**step, "status": "done", "detail": f"{_names(installed)} installed."}
     first = waiting[0]
     # The provider names the key list shows (same rows), e.g. "OpenAI or OpenRouter".
     keys = list(dict.fromkeys(k.get("label") or k["key"] for k in first["keys"]))
-    detail = f"Run `{first['login']}` in the Terminal tab and follow the sign-in link"
-    detail += f", or paste an API key ({' or '.join(keys)})." if keys else "."
+    rejected = [k for k in first["keys"] if (k.get("check") or {}).get("status") == "invalid"]
+    if rejected:
+        bad = rejected[0]
+        detail = (
+            f"{bad.get('label') or bad['key']} rejected the saved key: "
+            f"{(bad.get('check') or {}).get('message') or 'invalid key'}. Paste a new one, "
+            f"or run `{first['login']}` in the Terminal tab."
+        )
+    else:
+        detail = f"Paste an API key ({' or '.join(keys)})" if keys else ""
+        detail += (
+            f", or run `{first['login']}` in the Terminal tab and follow the sign-in link."
+            if keys
+            else f"Run `{first['login']}` in the Terminal tab and follow the sign-in link."
+        )
     out = {
         **step,
         "status": "todo",
@@ -155,8 +187,8 @@ def _signin_step(agents: list[dict[str, Any]]) -> dict[str, Any] | None:
         "agent": first["id"],
         "command": first["login"],
     }
-    if keys:  # a sign-in-only agent (Grok Build) has no key to add
-        out["action"] = {"label": "Add a key instead", "focus": "keys", "agent": first["id"]}
+    if keys:
+        out["action"] = {"label": "Add a key", "focus": "agents", "item": first["id"]}
     return out
 
 

@@ -4,7 +4,7 @@
 # id stays `cursor` (saved setups, plugin targets); `grok-build` is an alias.
 id: cursor
 aliases: [grok-build]
-name: Grok Build (Cursor Agent)
+name: Grok Build (Cursor)
 homepage: https://cursor.com
 summary: "Grok Build's terminal coding agent, formerly Cursor Agent (binary name: agent)"
 binary: agent

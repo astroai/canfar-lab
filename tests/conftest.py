@@ -73,6 +73,8 @@ def clean_env(
 
     # Version probes can hang on some installed CLIs; keep unit tests offline.
     monkeypatch.setenv("CANFAR_LAB_PROBE_VERSION", "0")
+    # No provider calls from unit tests: a saved key is not checked online.
+    monkeypatch.setenv("CANFAR_LAB_KEY_CHECK", "0")
     # Per-session state (open tabs, the resume answer) lives on $SCRATCH, or
     # the shared temp dir without one: keep each test's to itself.
     monkeypatch.setenv("CANFAR_LAB_SESSION_DIR", str(tmp_path_factory.mktemp("session")))

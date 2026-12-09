@@ -57,6 +57,7 @@ CLAUDE_RUNTIME_DIRS: tuple[str, ...] = (
     ".claude/plans",
     ".claude/tasks",
     ".claude/session-env",
+    ".claude/cache",
 )
 
 #: Cursor Agent CLI — chats/*/store.db (SQLite) + project transcripts.
@@ -71,6 +72,14 @@ CODEX_RUNTIME_DIRS: tuple[str, ...] = (
     ".codex/sessions",
     ".codex/sqlite",
     ".codex/log",
+    ".codex/.tmp",  # plugin repo clones
+    ".codex/shell_snapshots",  # ~1 MB of shell state per session
+)
+
+#: GitHub Copilot CLI — session state and logs (config/permissions stay).
+COPILOT_RUNTIME_DIRS: tuple[str, ...] = (
+    ".copilot/session-state",
+    ".copilot/logs",
 )
 
 #: Pi (earendil) — session JSONL trees (auth/settings stay under ~/.pi/agent/).
@@ -94,6 +103,7 @@ AGENT_RUNTIME_DIRS: tuple[str, ...] = (
     *CODEX_RUNTIME_DIRS,
     *PI_RUNTIME_DIRS,
     *OPENCLAW_RUNTIME_DIRS,
+    *COPILOT_RUNTIME_DIRS,
 )
 
 #: The conversation stores inside the relocated trees, per agent: what a
@@ -106,6 +116,7 @@ AGENT_CHAT_DIRS: dict[str, tuple[str, ...]] = {
     "pi": (".pi/agent/sessions",),
     "omp": (".omp/agent",),
     "openclaw": (".openclaw/agents",),
+    "copilot": (".copilot/session-state",),
 }
 
 #: Always relocate even when larger than :data:`MIGRATE_LIMIT_MB`.
@@ -116,6 +127,7 @@ AGENT_RUNTIME_FORCE_DIRS: frozenset[str] = frozenset(
         *CODEX_RUNTIME_DIRS,
         *PI_RUNTIME_DIRS,
         *OPENCLAW_RUNTIME_DIRS,
+        *COPILOT_RUNTIME_DIRS,
         ".claude/projects",
         ".claude/file-history",
         ".claude/paste-cache",
@@ -331,21 +343,29 @@ def ensure_agent_runtime_on_scratch(
     actions.extend(repair_dsh_durable_dirs(home, dry_run=dry_run))
     if not boot:
         actions.extend(relocate_agent_runtime(home, env.xdg_data_home, dry_run=dry_run))
-    from canfar_lab.agent.bin_root import align_home_bin_drops, effective_root, sync_fast_io_env
+    from canfar_lab.agent.bin_root import (
+        align_home_bin_drops,
+        align_program_dirs,
+        effective_root,
+        sync_fast_io_env,
+    )
 
     install_scratch = install_scratch_dir()
+    root = effective_root(home, install_scratch)
+    actions.extend(align_home_bin_drops(home, scratch=install_scratch, root=root, dry_run=dry_run))
     actions.extend(
-        align_home_bin_drops(
-            home,
-            scratch=install_scratch,
-            root=effective_root(home, install_scratch),
-            dry_run=dry_run,
-        )
+        align_program_dirs(home, scratch=install_scratch, root=root, light=boot, dry_run=dry_run)
     )
     if not dry_run:
         synced = sync_fast_io_env(home)
         if synced:
             actions.append(f"env:{synced}")
+    if not dry_run and not boot:
+        # Saved keys and session-only agent settings (Codex's update prompt,
+        # MCP cache variables) for configs written since the last start.
+        from canfar_lab.agent import connect
+
+        actions.extend(f"connect:{line}" for line in connect.apply(home))
     return actions
 
 

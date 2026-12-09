@@ -11,50 +11,74 @@
 # An agent that only signs in (no provider key) leaves `keys` empty.
 # `label` is the product name shown in Settings; the id is the registry id
 # (a renamed product keeps its id, see `aliases` in agents/*.yaml).
+# `account`: what signing in uses instead of a key, as the page says it ("a
+# Claude subscription"). `login_after`: what to type once `login` is running,
+# when the CLI signs in from inside (`/login`).
 # `auth_files`: files a finished OAuth login leaves behind (any one present =
-# signed in). `{data}` is $XDG_DATA_HOME or ~/.local/share. Leave it out when
+# signed in); `FILE#table` means a row in that SQLite table. `{data}` is
+# $XDG_DATA_HOME or ~/.local/share. Leave it out when
 # the CLI keeps its login somewhere the Lab cannot see (keyring).
 # `home_installs`: program copies a self-update or a manual install can leave
 # in $HOME. The Lab's copy lives on $SCRATCH; these only shadow it and fill the
-# slow /arc home. Programs only: never a config, login or history path.
+# slow /arc home. Programs only: never a config, login or history path. A `*`
+# matches within one name (agy leaves `agy.<n>.old` after a self-update).
 agents:
   - id: claude
     label: Claude Code
     keys: [ANTHROPIC_API_KEY]
     login: claude
+    account: a Claude subscription
     auth_files: [~/.claude/.credentials.json]
     home_installs: [~/.local/bin/claude, ~/.local/share/claude/versions, ~/.claude/local]
   - id: codex
     label: Codex
     keys: [OPENAI_API_KEY, OPENROUTER_API_KEY]
     login: codex login
+    account: a ChatGPT plan
     auth_files: [~/.codex/auth.json]
-    home_installs: [~/.local/bin/codex, ~/.npm-global/bin/codex, ~/.npm-global/lib/node_modules/@openai/codex]
+    home_installs: [~/.local/bin/codex, ~/.npm-global/bin/codex, ~/.npm-global/lib/node_modules/@openai/codex, ~/.codex/packages]
   - id: agy
     label: Antigravity
     keys: [GEMINI_API_KEY]
     login: agy
+    account: a Google account
     auth_files: [~/.gemini/antigravity-cli/antigravity-oauth-token]
-    home_installs: [~/.local/bin/agy, ~/.agy/bin]
+    home_installs: [~/.local/bin/agy, ~/.local/bin/agy.*.old, ~/.agy/bin, ~/.gemini/antigravity-cli/bin]
   - id: cursor  # registry id kept; `grok-build` is an alias
-    label: Grok Build
-    keys: []
+    label: Grok Build (Cursor)
+    keys: [CURSOR_API_KEY]
     login: agent login
-    home_installs: [~/.local/bin/agent, ~/.local/bin/cursor-agent, ~/.local/share/cursor-agent]
+    account: a Cursor account
+    auth_files: [~/.config/cursor/auth.json]
+    home_installs: [~/.local/bin/agent, ~/.local/bin/cursor-agent, ~/.local/bin/grok, ~/.local/share/cursor-agent, ~/.grok/downloads, ~/.grok/runtime]
   - id: opencode
     label: OpenCode
     keys: [OPENCODE_API_KEY, OPENROUTER_API_KEY]
     login: opencode auth login
-    auth_files: ["{data}/opencode/auth.json"]
+    account: a provider account
+    # OpenCode 2 keeps logins in its database (`credential` for keys,
+    # `account` for an OpenCode sign-in) and imports a 1.x auth.json once.
+    auth_files: ["{data}/opencode/opencode.db#credential", "{data}/opencode/opencode.db#account", "{data}/opencode/auth.json"]
     home_installs: [~/.local/bin/opencode, ~/.opencode/bin]
   - id: pi
     label: Pi
     keys: [OPENROUTER_API_KEY, ANTHROPIC_API_KEY]
     login: pi
+    account: a provider subscription
+    login_after: /login
     auth_files: [~/.pi/agent/auth.json]
     home_installs: [~/.local/bin/pi, ~/.npm-global/bin/pi, ~/.npm-global/lib/node_modules/@earendil-works/pi-coding-agent]
   - id: omp
     label: Oh My Pi
     keys: [OPENROUTER_API_KEY]
     login: omp
+    account: a provider subscription
+    login_after: /login
     home_installs: [~/.local/bin/omp, ~/.omp/bin, ~/.bun/bin/omp]
+  - id: copilot
+    label: GitHub Copilot
+    keys: [COPILOT_GITHUB_TOKEN]
+    login: copilot
+    account: a GitHub Copilot plan
+    login_after: /login
+    home_installs: [~/.local/bin/copilot, ~/.copilot/pkg]

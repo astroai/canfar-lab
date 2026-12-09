@@ -78,7 +78,12 @@ def test_set_dsh_key_writes_both_stores_private_and_keeps_records(home: Path) ->
 
     result = keys.set_key(home, "ANTHROPIC_API_KEY", f"  {SECRET}\n")
 
-    assert result == {"key": "ANTHROPIC_API_KEY", "present": True, "changed": True}
+    assert {k: result[k] for k in ("key", "present", "changed")} == {
+        "key": "ANTHROPIC_API_KEY",
+        "present": True,
+        "changed": True,
+    }
+    assert result["check"] is None  # unit tests never call the provider
     doc = _creds(home)
     assert doc["version"] == 1
     assert doc["refs"] == {"ANTHROPIC_API_KEY": SECRET}
@@ -310,3 +315,74 @@ def test_concurrent_key_writes_keep_both(home: Path, monkeypatch: pytest.MonkeyP
         thread.join()
     text = keys.openrouter_dotenv_path(home).read_text(encoding="utf-8")
     assert "A_KEY=" in text and "B_KEY=" in text
+
+
+def _fake_check(monkeypatch: pytest.MonkeyPatch, status: str, message: str = "") -> list[str]:
+    from canfar_lab.agent import key_check
+
+    seen: list[str] = []
+
+    def check(name: str, value: str, **_: object) -> dict:
+        seen.append(name)
+        return {"status": status, "provider": "Anthropic", "message": message}
+
+    monkeypatch.setenv("CANFAR_LAB_KEY_CHECK", "1")
+    monkeypatch.setattr(key_check, "check", check)
+    return seen
+
+
+def test_rejected_key_is_not_saved_and_error_has_provider_text(
+    home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _fake_check(monkeypatch, "invalid", "invalid x-api-key")
+    with pytest.raises(LabError) as err:
+        keys.set_key(home, "ANTHROPIC_API_KEY", SECRET)
+    assert err.value.message == "Anthropic rejected this key: invalid x-api-key"
+    assert "Nothing was saved" in (err.value.hint or "")
+    assert not (home / ".canfar" / "lab" / ".env").exists()
+    assert not (home / ".dsh" / ".credentials.yaml").exists()
+
+
+def test_accepted_key_is_saved_with_its_check(home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _fake_check(monkeypatch, "ok", "Anthropic accepted it.")
+    result = keys.set_key(home, "ANTHROPIC_API_KEY", SECRET)
+    assert result["check"]["status"] == "ok"
+    assert f"ANTHROPIC_API_KEY={SECRET}" in _dotenv(home)
+    row = {r["key"]: r for r in keys.status(home)}["ANTHROPIC_API_KEY"]
+    assert row["present"]
+
+
+def test_unreachable_provider_still_saves(home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _fake_check(monkeypatch, "unknown", "Could not reach Anthropic (timeout).")
+    assert keys.set_key(home, "ANTHROPIC_API_KEY", SECRET)["check"]["status"] == "unknown"
+    assert f"ANTHROPIC_API_KEY={SECRET}" in _dotenv(home)
+
+
+def test_no_check_flag_skips_the_provider(home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    seen = _fake_check(monkeypatch, "invalid", "no")
+    assert keys.set_key(home, "ANTHROPIC_API_KEY", SECRET, check=False)["check"] is None
+    assert seen == []
+
+
+def test_check_saved_key_remembers_the_answer(home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from canfar_lab.agent import key_check
+
+    keys.set_key(home, "ANTHROPIC_API_KEY", SECRET, check=False)
+    _fake_check(monkeypatch, "invalid", "revoked")
+    assert keys.check_saved_key(home, "ANTHROPIC_API_KEY")["check"]["status"] == "invalid"
+    assert key_check.last_results(home)["ANTHROPIC_API_KEY"]["message"] == "revoked"
+    keys.unset_key(home, "ANTHROPIC_API_KEY")
+    assert key_check.last_results(home) == {}
+    with pytest.raises(LabError):
+        keys.check_saved_key(home, "ANTHROPIC_API_KEY")
+
+
+def test_old_shell_hook_is_upgraded_once(home: Path) -> None:
+    hook = home / ".canfar" / "lab" / "agent-env.sh"
+    hook.parent.mkdir(parents=True)
+    hook.write_text(keys.LEGACY_DOTENV_HOOK + "\nexport KEEP=1\n", encoding="utf-8")
+    keys.ensure_shell_hook(home)
+    text = hook.read_text(encoding="utf-8")
+    assert "_astroai_keys_refresh" in text and "export KEEP=1" in text
+    keys.ensure_shell_hook(home)
+    assert hook.read_text(encoding="utf-8") == text

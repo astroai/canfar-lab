@@ -108,8 +108,8 @@ def test_state_has_onboarding_and_agents(lab: server_mod.LabServer) -> None:
     status, state, _ = _req(lab, "GET", "/api/state")
     assert status == 200
     ids = [a["id"] for a in state["agents"]]
-    assert ids == ["claude", "codex", "agy", "cursor", "opencode", "pi", "omp"]
-    assert {a["id"]: a["label"] for a in state["agents"]}["cursor"] == "Grok Build"
+    assert ids == ["claude", "codex", "agy", "cursor", "opencode", "pi", "omp", "copilot"]
+    assert {a["id"]: a["label"] for a in state["agents"]}["cursor"] == "Grok Build (Cursor)"
     assert state["onboarding"]["steps"][0]["id"] == "studio"
     status, summary, _ = _req(lab, "GET", "/api/onboarding")
     assert "steps" not in summary and "pending" in summary
@@ -610,3 +610,34 @@ def test_page_has_the_worker_image_picker(lab: server_mod.LabServer) -> None:
     assert isinstance(page, str)
     assert 'id="cluster-workers"' in page and 'api("POST", "cluster/image"' in page
     assert "Custom image…" in page and 'aria-label="Custom worker image for pool' in page
+
+
+def test_key_check_route_and_rejected_save(
+    lab: server_mod.LabServer, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from canfar_lab.agent import key_check
+
+    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+    monkeypatch.setenv("CANFAR_LAB_KEY_CHECK", "1")
+    answer = {"status": "invalid", "provider": "OpenAI", "message": "Incorrect API key provided"}
+    monkeypatch.setattr(key_check, "check", lambda name, value, **_: dict(answer))
+    status, body, _ = _req(
+        lab, "POST", "/api/keys/OPENAI_API_KEY", {"value": "sk-proj-nope-0123456789"}
+    )
+    assert status == 400
+    assert body["error"] == "OpenAI rejected this key: Incorrect API key provided"
+    assert "Nothing was saved" in body["hint"]
+    assert _req(lab, "POST", "/api/keys/OPENAI_API_KEY/check")[0] == 400  # nothing saved
+    answer.update(status="ok", message="OpenAI accepted it.")
+    assert (
+        _req(lab, "POST", "/api/keys/OPENAI_API_KEY", {"value": "sk-proj-good-0123456789"})[0]
+        == 200
+    )
+    answer.update(status="invalid", message="revoked")
+    status, body, _ = _req(lab, "POST", "/api/keys/OPENAI_API_KEY/check")
+    assert status == 200 and body["check"]["status"] == "invalid"
+    _, state, _ = _req(lab, "GET", "/api/state")
+    row = {k["key"]: k for k in state["keys"]}["OPENAI_API_KEY"]
+    assert row["check"]["status"] == "invalid" and "sk-proj-good" not in json.dumps(state)
+    codex = {a["id"]: a for a in state["agents"]}["codex"]
+    assert codex["account"] == "a ChatGPT plan"

@@ -59,8 +59,15 @@ def keys_list_cmd(ctx: typer.Context) -> None:
 def keys_set_cmd(
     ctx: typer.Context,
     name: Annotated[str, typer.Argument(help="Key name, e.g. OPENROUTER_API_KEY.")],
+    no_check: Annotated[
+        bool,
+        typer.Option("--no-check", help="Save without asking the provider first."),
+    ] = False,
 ) -> None:
     """Store a key; the value comes from stdin (or a hidden prompt on a TTY).
+
+    The provider is asked first: a key it rejects is not saved, and its own
+    error message is shown.
 
     Examples:
         canfar lab agent keys set OPENROUTER_API_KEY
@@ -73,13 +80,15 @@ def keys_set_cmd(
     opts = get_opts(ctx)
     value = typer.prompt(name, hide_input=True) if sys.stdin.isatty() else sys.stdin.readline()
     try:
-        result = agent_keys.set_key(None, name, value)
+        result = agent_keys.set_key(None, name, value, check=not no_check)
     except LabError as exc:
         raise _keys_failed(opts, exc) from exc
     if opts.json:
         ui.print_json(result)
         return
-    ui.print_ok(f"{name} saved (Chat and new terminals pick it up)")
+    check = result.get("check") or {}
+    note = f" · {check['message']}" if check.get("message") else ""
+    ui.print_ok(f"{name} saved (Chat and new terminals pick it up){note}")
 
 
 @keys_app.command("unset")

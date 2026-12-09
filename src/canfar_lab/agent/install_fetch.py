@@ -425,7 +425,12 @@ def _link_into_local_bin(src: Path, name: str) -> None:
         return
     _unlink_landing(dst)
     try:
-        shutil.copy2(src, dst)
+        if _single_file_drop(src):
+            # A self-contained program the installer left in its throwaway
+            # HOME: move it, or $SCRATCH holds it twice (OpenCode: 2 x 260 MB).
+            os.replace(src, dst)
+        else:
+            shutil.copy2(src, dst)
         with contextlib.suppress(OSError):
             dst.chmod(dst.stat().st_mode | 0o111)
     except OSError:
@@ -434,6 +439,19 @@ def _link_into_local_bin(src: Path, name: str) -> None:
         return
     _copy_installer_siblings(src)
     clear_legacy_scratch_binary(name)
+
+
+def _single_file_drop(src: Path) -> bool:
+    """An ELF program (not a link or a script) inside the installer sandbox."""
+    if src.is_symlink() or not src.is_file():
+        return False
+    if not _path_under(src, installer_sandbox_home()):
+        return False
+    try:
+        with src.open("rb") as fh:
+            return fh.read(4) == b"\x7fELF"
+    except OSError:
+        return False
 
 
 def _copy_installer_siblings(src: Path) -> None:

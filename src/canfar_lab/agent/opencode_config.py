@@ -10,8 +10,40 @@ OpenCode rejects as:
 
 from __future__ import annotations
 
+import re
 from copy import deepcopy
 from typing import Any
+
+#: ``${NAME}``: shell syntax OpenCode leaves as text in its config strings.
+_SHELL_VAR = re.compile(r"\$\{([A-Za-z_][A-Za-z0-9_]*)\}")
+
+
+def opencode_env_refs(value: Any) -> Any:
+    """``${NAME}`` → ``{env:NAME}`` in strings, lists and maps (OpenCode's form)."""
+    if isinstance(value, str):
+        return _SHELL_VAR.sub(r"{env:\1}", value)
+    if isinstance(value, list):
+        return [opencode_env_refs(v) for v in value]
+    if isinstance(value, dict):
+        return {k: opencode_env_refs(v) for k, v in value.items()}
+    return value
+
+
+def opencode_mcp_servers(data: dict[str, Any]) -> dict[str, Any]:
+    """Every MCP server in a config: 1.x ``mcp.<name>`` and 2.x ``mcp.servers``."""
+    mcp = data.get("mcp")
+    if not isinstance(mcp, dict):
+        return {}
+    out = {k: v for k, v in mcp.items() if k not in _MCP_SECTION_KEYS and isinstance(v, dict)}
+    nested = mcp.get("servers")
+    if isinstance(nested, dict):
+        out.update({k: v for k, v in nested.items() if isinstance(v, dict)})
+    return out
+
+
+#: Keys under ``mcp`` that are not servers in OpenCode 2 (``mcp.servers``
+#: holds them, ``mcp.timeout`` the defaults).
+_MCP_SECTION_KEYS = frozenset({"servers", "timeout"})
 
 
 def _normalize_named_map(
@@ -86,4 +118,19 @@ def sanitize_opencode_config(data: dict[str, Any]) -> tuple[dict[str, Any], list
         if section_changes:
             out[section] = new_val
             changes.extend(section_changes)
+    # Earlier Lab seeds wrote ${HOME}/${GITHUB_TOKEN}, which OpenCode passes on
+    # literally: its substitution is {env:NAME}.
+    mcp = out.get("mcp")
+    if isinstance(mcp, dict):
+        buckets = [mcp]
+        if isinstance(mcp.get("servers"), dict):
+            buckets.append(mcp["servers"])
+        for bucket in buckets:
+            for name, entry in list(bucket.items()):
+                if (bucket is mcp and name in _MCP_SECTION_KEYS) or not isinstance(entry, dict):
+                    continue
+                fixed = opencode_env_refs(entry)
+                if fixed != entry:
+                    bucket[name] = fixed
+                    changes.append(f"mcp.{name}: ${{NAME}} → {{env:NAME}}")
     return out, changes

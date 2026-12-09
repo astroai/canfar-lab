@@ -10,7 +10,7 @@
       "description": "Claude Code MCP + settings (~/.claude.json, ~/.claude/settings.json)"
     },
     "opencode": {
-      "description": "OpenCode config + LSP (~/.config/opencode/)"
+      "description": "OpenCode config + MCP (~/.config/opencode/)"
     },
     "goose": {
       "description": "Goose MCP extensions (~/.config/goose/config.yaml)"

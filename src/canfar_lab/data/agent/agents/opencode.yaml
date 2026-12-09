@@ -1,17 +1,19 @@
-# OpenCode (sst/opencode) — registry entry.
+# OpenCode 2 (anomalyco/opencode, npm @opencode/cli) — registry entry.
+# opencode.ai/install and npm `opencode-ai` stay on OpenCode 1; /v2/install is 2.
+# OpenCode 2 reads the 1.x config file (mcp.<name>, enabled) and normalizes it
+# in memory; it no longer runs language servers and keeps logins in
+# $XDG_DATA_HOME/opencode/opencode.db.
 id: opencode
 name: OpenCode
-homepage: https://github.com/sst/opencode
-summary: Open-source coding agent CLI (opencode); free models available
+homepage: https://opencode.ai
+summary: Open-source coding agent CLI (opencode 2); free models available
 binary: opencode
 tags: [agent, cli, open]
 install:
   method: curl
-  source: https://opencode.ai/install
-  env:
-    XDG_BIN_DIR: "{bin_dir}" # hint; installer still hardcodes $HOME/.opencode/bin
+  source: https://opencode.ai/v2/install
   args:
-    - --no-modify-path # do not append ~/.opencode/bin to .bashrc
+    - --no-modify-path # do not append ~/.opencode/bin to .bashrc (it is hardcoded)
   post_binary_paths:
     - "~/.opencode/bin/opencode"
 config:

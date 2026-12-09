@@ -10,8 +10,8 @@
 manager = "pixi"
 
 [ai.models]
-chat_model = "openrouter/google/gemini-2.5-flash"
-edit_model = "openrouter/anthropic/claude-3.7-sonnet"
+chat_model = "openrouter/deepseek/deepseek-v4.1-flash"
+edit_model = "openrouter/anthropic/claude-sonnet-4.6"
 
 [ai.openrouter]
 base_url = "https://openrouter.ai/api/v1"

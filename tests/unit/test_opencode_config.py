@@ -173,3 +173,75 @@ def test_repair_installed_includes_opencode_sanitize(
     repair = repair_installed_agents(home=home, dry_run=False)
     assert repair["ok"]
     assert read_jsonc(cfg)["lsp"] is True
+
+
+def test_sanitize_turns_shell_vars_into_opencode_env_refs() -> None:
+    """Older seeds wrote ${HOME}; OpenCode only substitutes {env:NAME}."""
+    data = {
+        "mcp": {
+            "memory": {
+                "type": "local",
+                "command": ["npx", "-y", "server-memory"],
+                "environment": {"MEMORY_FILE_PATH": "${HOME}/m.jsonl", "KEEP": "$HOME"},
+            },
+            "servers": {"db": {"type": "local", "command": ["uvx", "x", "${SCRATCH}/a"]}},
+            "timeout": {"startup": 1000},
+        }
+    }
+    cleaned, changes = sanitize_opencode_config(data)
+    assert cleaned["mcp"]["memory"]["environment"] == {
+        "MEMORY_FILE_PATH": "{env:HOME}/m.jsonl",
+        "KEEP": "$HOME",
+    }
+    assert cleaned["mcp"]["servers"]["db"]["command"][-1] == "{env:SCRATCH}/a"
+    assert cleaned["mcp"]["timeout"] == {"startup": 1000}
+    assert len(changes) == 2
+    assert sanitize_opencode_config(cleaned)[1] == []
+
+
+def test_mcp_servers_both_layouts() -> None:
+    from canfar_lab.agent.opencode_config import opencode_mcp_servers
+
+    data = {
+        "mcp": {
+            "a": {"type": "remote", "url": "https://a"},
+            "servers": {"b": {"type": "local", "command": ["b"]}},
+            "timeout": {"startup": 1},
+        }
+    }
+    assert sorted(opencode_mcp_servers(data)) == ["a", "b"]
+    assert opencode_mcp_servers({}) == {}
+
+
+def test_lab_mcp_merge_sees_opencode2_servers(tmp_path: Path) -> None:
+    """A server `opencode mcp add` wrote under mcp.servers is not added twice."""
+    import json
+
+    from canfar_lab.agent.agent_targets import (
+        cursor_to_opencode,
+        mcp_server_present,
+        merge_mcp_server,
+        remove_mcp_server,
+    )
+
+    cfg = tmp_path / ".config" / "opencode" / "opencode.json"
+    cfg.parent.mkdir(parents=True)
+    cfg.write_text(
+        json.dumps({"mcp": {"servers": {"git": {"type": "local", "command": ["mine"]}}}}),
+        encoding="utf-8",
+    )
+    entry = cursor_to_opencode({"command": "uvx", "args": ["x", "${SCRATCH}/db"]})
+    assert entry["command"] == ["uvx", "x", "{env:SCRATCH}/db"]
+    assert mcp_server_present(tmp_path, "opencode", "git")
+    assert not mcp_server_present(tmp_path, "opencode", "servers")
+    assert merge_mcp_server(tmp_path, "opencode", "git", entry) is False
+    assert merge_mcp_server(tmp_path, "opencode", "git", entry, force=True)
+    data = read_jsonc(cfg)
+    assert data["mcp"] == {"servers": {"git": entry}}
+    assert merge_mcp_server(tmp_path, "opencode", "time", {"type": "local", "command": ["t"]})
+    assert remove_mcp_server(tmp_path, "opencode", "git")
+    assert remove_mcp_server(tmp_path, "opencode", "servers") is False
+    assert read_jsonc(cfg)["mcp"] == {
+        "servers": {},
+        "time": {"type": "local", "command": ["t"]},
+    }

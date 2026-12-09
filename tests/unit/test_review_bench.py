@@ -80,6 +80,33 @@ def test_discover_reads_opencode_auth(tmp_path: Path, monkeypatch: pytest.Monkey
     assert keys["OPENCODE_API_KEY"] == "zen-key"
 
 
+def test_discover_reads_opencode2_database(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import contextlib
+    import sqlite3
+
+    monkeypatch.delenv("OPENCODE_API_KEY", raising=False)
+    data = tmp_path / ".local" / "share"
+    (data / "opencode").mkdir(parents=True)
+    monkeypatch.setenv("XDG_DATA_HOME", str(data))
+    with contextlib.closing(sqlite3.connect(data / "opencode" / "opencode.db")) as db:
+        db.execute(
+            "CREATE TABLE credential (integration_id TEXT, value TEXT, active INT,"
+            " time_updated INT)"
+        )
+        db.execute(
+            "INSERT INTO credential VALUES ('openrouter', ?, 1, 2)",
+            (json.dumps({"type": "key", "key": "or-key"}),),
+        )
+        db.execute(
+            "INSERT INTO credential VALUES ('opencode-go', ?, 1, 1)",
+            (json.dumps({"type": "key", "key": "go-key"}),),
+        )
+        db.commit()
+    assert rb.discover_dsh_keys(tmp_path)["OPENCODE_API_KEY"] == "go-key"
+    (data / "opencode" / "opencode.db").write_bytes(b"garbage")
+    assert "OPENCODE_API_KEY" not in rb.discover_dsh_keys(tmp_path)
+
+
 def test_ensure_settings_never_touches_user_model(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

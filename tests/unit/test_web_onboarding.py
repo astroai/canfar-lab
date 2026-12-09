@@ -155,7 +155,7 @@ def test_sign_in_step_names_login_command() -> None:
     signin = _step(_build(agents), "signin")
     assert signin["status"] == "todo" and signin["command"] == "claude"
     assert "`claude`" in signin["detail"] and "OPENROUTER_API_KEY" in signin["detail"]
-    assert signin["action"]["focus"] == "keys"
+    assert signin["action"]["focus"] == "agents"
 
 
 def test_sign_in_step_uses_provider_labels_and_skips_key_for_login_only_agent() -> None:
