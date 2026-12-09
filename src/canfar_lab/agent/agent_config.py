@@ -526,7 +526,9 @@ def _toml_scalar(value: Any) -> str:
         return str(value)
     if isinstance(value, str):
         return json.dumps(value)
-    raise LabError("TOML edits support scalar values only (str/int/float/bool)")
+    if isinstance(value, (list, tuple)) and all(isinstance(v, str) for v in value):
+        return "[" + ", ".join(json.dumps(v) for v in value) + "]"
+    raise LabError("TOML edits support scalar values (str/int/float/bool) and lists of strings")
 
 
 def _toml_set(lines: list[str], dotted: str, value: Any) -> list[str]:
@@ -535,11 +537,19 @@ def _toml_set(lines: list[str], dotted: str, value: Any) -> list[str]:
     if len(parts) == 1:
         key = parts[0]
         pattern = re.compile(rf"^\s*{re.escape(key)}\s*=")
+        first_table = len(lines)
         for i, line in enumerate(lines):
-            if pattern.match(line):
+            if re.match(r"^\s*\[", line):
+                first_table = min(first_table, i)
+                continue
+            if i < first_table and pattern.match(line):
                 lines[i] = f"{key} = {scalar}"
                 return lines
-        return lines + [f"{key} = {scalar}"]
+        # A top-level key must come before the first [table], or TOML reads it
+        # as part of that table.
+        if first_table == len(lines):
+            return lines + [f"{key} = {scalar}"]
+        return [*lines[:first_table], f"{key} = {scalar}", "", *lines[first_table:]]
     table = ".".join(parts[:-1])
     key = parts[-1]
     # tolerate an inline comment on the table header: `[chat] # note`

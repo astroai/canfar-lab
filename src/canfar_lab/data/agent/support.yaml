@@ -85,6 +85,14 @@ shared_keys:
     label: OpenRouter
     signup_url: https://openrouter.ai/keys
     notes: "One key for marimo AI and most agent CLIs (opencode, kilo, cline, codex, pi…)."
+  - key: CURSOR_API_KEY
+    label: Cursor
+    signup_url: https://cursor.com/dashboard?tab=integrations
+    notes: "A Cursor user API key (Dashboard → Integrations). Grok Build (Cursor) reads it instead of `agent login`."
+  - key: COPILOT_GITHUB_TOKEN
+    label: GitHub Copilot token
+    signup_url: https://github.com/settings/personal-access-tokens/new
+    notes: "A fine-grained personal access token with the Copilot Requests permission (classic ghp_ tokens do not work). Copilot CLI reads it instead of /login."
 
 agents:
   # Install/setup these for a full AstroAI laptop/session toolkit.

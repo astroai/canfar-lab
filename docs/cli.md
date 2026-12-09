@@ -499,10 +499,22 @@ pull manually.
 
 ### `canfar lab web`
 
-The ⚙ Settings tab of the `astroai/studio` image. **AI Agents** lists the
-coding agents (install, update, remove, configure: sign-in, the provider keys
-each reads, CANFAR MCP + skills) and the provider API keys (by presence only;
-one list, so an agent's keys and the key list always agree). **Code** has
+The ⚙ Settings tab of the `astroai/studio` image. **AI Agents** has one card
+per coding agent (Claude Code, Codex, Antigravity, Grok Build (Cursor),
+OpenCode, Pi, Oh My Pi, GitHub Copilot): Install, then either paste the
+agent's API key on its card or sign in with the command it shows. A key is
+checked with its provider before it is saved (one cheap authenticated
+request); when the provider rejects it, the provider's own message is shown
+and nothing is saved. Saving a key also sets up each installed agent to use it
+without a login step (Claude's key approval, Codex's API-key login,
+Antigravity's Gemini provider, a model for OpenCode when OpenRouter is the only
+key), and open Terminal tabs pick it up at their next prompt. In a session,
+Codex also gets no update prompt, no background app-server daemon (it
+downloads ~450 MB and often missed the first start) and the `$SCRATCH` caches
+for its MCP servers; a value the user set in `~/.codex/config.toml` is kept.
+Installing an agent first removes old copies of it from `$HOME`. **Options** on a card has
+Update, CANFAR setup and Remove; **All API keys** lists every key with its last
+check (presence only, never the value). **Code** has
 where code lives, save/restore of the code folder and the Chat history
 to `/arc`, privacy of agent logins and the cache location; **Cluster** the Ray
 cluster: start/stop, recent jobs, and each pool's worker image (Ray worker,
@@ -669,6 +681,9 @@ under `data/agent/agents/<id>.yaml` (`id`, `name`, `homepage`, `binary`,
 | `agent wipe` | Factory reset: remove every agent settings file, binary, and state; confirmation or `--yes` |
 | `agent setup [NAME…]` | First-run scaffold for an agent id or setup name; `--all` / `--project` |
 | `agent config ID` | Show/edit an agent's `$HOME` settings file (`--key`, `key=value`, `--unset`) |
+| `agent keys list` | Supported API keys, where each is set, which agents read it |
+| `agent keys set NAME` | Save a key (value from stdin or a hidden prompt). The provider is asked first and a rejected key is not saved; `--no-check` skips that (offline). `CANFAR_LAB_KEY_CHECK=0` turns checks off everywhere |
+| `agent keys unset NAME` | Remove a key from the shared dotenv and dsh credentials |
 | `agent update [ID]` | Refresh agent configs; with ID refreshes one agent |
 | `agent verify` | Health check + drift report (legacy `.astroai-managed` skills, stale plugins, dead MCP paths); `--fix` repairs configs **and** reconciles legacy skills/plugins/paths; `--fix ID` for one agent; `--clean` stale state |
 | `agent plugins …` | list / install / update / remove MCP, rules, and tools. `plugins list` is Kind / On / Def / Agents; `--description` for summaries |

@@ -114,8 +114,26 @@
   .cfg[hidden] { display: none; }
   .cfg .k { color: var(--muted); font-size: 12px; font-weight: 600; text-transform: uppercase; letter-spacing: .04em; }
   .chips { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; }
-  .key-form { display: flex; gap: 6px; margin-left: auto; }
-  .key-form input { width: 15rem; }
+  .key-form { display: flex; gap: 6px; }
+  .key-form input { width: 17rem; }
+  .ok-text { color: var(--ok); }
+  .bad-text { color: var(--bad); }
+  .key-msg:empty { display: none; }
+  .connect { margin-top: 10px; padding: 10px 12px; border-radius: 8px; background: var(--accent-bg); display: grid; gap: 8px; font-size: 13px; }
+  .connect.done { background: none; padding: 6px 0 0; gap: 2px; }
+  .connect .lead { font-weight: 600; }
+  .connect .or { display: flex; align-items: center; gap: 8px; color: var(--muted); font-size: 12px; }
+  .connect .or::before, .connect .or::after { content: ""; flex: 1; border-top: 1px solid var(--line); }
+  .connect-row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin-top: 6px; padding: 8px 10px;
+                 border-radius: 8px; background: var(--panel-2); }
+  .connect-row .label { font-weight: 600; }
+  .item.agent .item-head .muted.small { margin-left: -2px; }
+  details.keys-all { margin-top: 18px; }
+  details.keys-all > summary { cursor: pointer; list-style: none; display: flex; align-items: baseline; gap: 8px; }
+  details.keys-all > summary::-webkit-details-marker { display: none; }
+  details.keys-all > summary::before { content: "▸"; color: var(--muted); font-size: 12px; }
+  details.keys-all[open] > summary::before { content: "▾"; }
+  details.keys-all > summary h3 { display: inline; margin: 0; }
 
   /* code */
   table.projects { width: 100%; border-collapse: collapse; font-size: 13px; }
@@ -169,7 +187,7 @@
     .step { grid-template-columns: 26px 1fr; }
     .step .acts { grid-column: 2; justify-content: flex-start; }
     .item .acts { margin-left: 0; width: 100%; }
-    .key-form { margin-left: 0; width: 100%; }
+    .key-form { width: 100%; }
     .key-form input { flex: 1 1 auto; width: auto; }
     table.projects th:nth-child(2), table.projects td:nth-child(2) { display: none; }
   }
@@ -194,16 +212,17 @@
   </nav>
 
   <section id="panel-ai" data-panel="ai" role="tabpanel" aria-labelledby="tab-ai" hidden>
-    <p class="intro">Coding agents for the Terminal tab, and the provider API keys they and Chat use.
-      Agents install on <code>$SCRATCH</code> (wiped at session end); the ones you installed come back at the
-      latest version each session. Logins, settings and keys stay in your home.</p>
-    <h3 id="agents-heading">Coding agents</h3>
+    <p class="intro">Coding agents for the Terminal tab. Install one, then paste its API key here or sign in
+      with your own account. Agents run from <code>$SCRATCH</code> and come back at the newest version every
+      session; logins, keys and settings stay in your home.</p>
     <div class="list" id="agents"></div>
-    <h3 id="keys-heading">Provider API keys</h3>
-    <p class="intro">Chat needs one of the keys marked “Chat”. Agents use these too, or their own sign-in.
-      Stored owner-only in <code>~/.canfar/lab/.env</code> and <code>~/.dsh/.credentials.yaml</code>; a saved
-      key is never shown again.</p>
-    <div class="list" id="keys" data-editable></div>
+    <details class="keys-all" id="keys-box">
+      <summary><h3 id="keys-heading">All API keys</h3> <span class="muted small" id="keys-summary"></span></summary>
+      <p class="intro">Chat needs one of the keys marked “Chat”; agents use them too. Each key is checked with its
+        provider when you save it. Stored owner-only in <code>~/.canfar/lab/.env</code> and
+        <code>~/.dsh/.credentials.yaml</code>; a saved key is never shown again.</p>
+      <div class="list" id="keys"></div>
+    </details>
   </section>
 
   <section id="panel-code" data-panel="code" role="tabpanel" aria-labelledby="tab-code" hidden>
@@ -395,18 +414,18 @@ const tabId = (tab) => TAB_ALIASES[tab] || tab;
 
 function focus(tab, id) {
   selectTab(tabId(tab));
-  if (tab === "keys" && state) {
-    const agent = id && state.agents.find((a) => a.id === id);
-    if (agent) {  // an agent id: jump to its first missing key
-      const key = agent.keys.find((k) => !k.present) || agent.keys[0];
-      id = key ? key.key : null;
-    } else if (!id) {  // no id: the first missing Chat key, else the first key
-      const key = state.keys.find((k) => k.studio && !k.present) || state.keys[0];
+  if (tab === "keys" && state && !(id && state.agents.some((a) => a.id === id))) {
+    if (!id) {  // no id: the first missing Chat key, else the first key
+      const key = state.keys.find((k) => k.studio && (k.check || {}).status === "invalid")
+        || state.keys.find((k) => k.studio && !k.present) || state.keys[0];
       id = key ? key.key : null;
     }
   }
+  // An agent id lands on its card, which holds its key fields.
   // Buttons carry data-item too (checklist actions): the target is never one.
   const el = id && document.querySelector(`[data-item="${CSS.escape(id)}"]:not(button)`);
+  const fold = el && el.closest("details");
+  if (fold) fold.open = true;
   if (el) {
     el.classList.add("focus"); el.scrollIntoView({ block: "center", behavior: "smooth" });
     $("input", el)?.focus();
@@ -432,7 +451,7 @@ document.addEventListener("click", (ev) => {
   if (b.dataset.focus) return focus(b.dataset.focus, b.dataset.item || b.dataset.agent);
   const d = b.dataset;
   if (d.op === "agent" && d.verb === "remove" && !confirm(`Remove ${d.label} from this session? Your login and settings stay in your home.`)) return;
-  if (d.op === "agent" && (d.verb === "clean-home" || d.verb === "rehome") && !confirm(`Delete these ${d.label} program copies from your home?\n\n${d.paths}\n\nYour login, settings and history are not touched.`)) return;
+  if (d.op === "agent" && (d.verb === "clean-home" || d.verb === "rehome") && !confirm(`Delete this old ${d.label} program from your home?\n\n${d.paths}\n\nYour login, settings and history are not touched.`)) return;
   if (d.op === "cluster_stop" && !confirm("Stop the cluster? Running jobs are cancelled.")) return;
   if (d.op === "restart_tools" && !confirm("Restart all tabs now?\n\nOpen terminals close and unsaved editor changes are lost. Chats are kept.")) return;
   run(d.op, { ...d });
@@ -488,23 +507,91 @@ function renderStatus(o, busy) {
   if (!o.ready) $$("#steps .detail").forEach((d) => (d.style.display = "block"));
 }
 
-function agentStatus(a) {
-  if (a.installed) return a.ready ? '<span class="pill ok">Ready</span>' : '<span class="pill warn">Sign in</span>';
-  if (a.needs_restore) return '<span class="pill warn">Not ready this session</span>';
-  return '<span class="pill">Not installed</span>';
+// ---- AI agents --------------------------------------------------------------
+// One card per agent with one obvious next step: Install, then either paste a
+// key (checked with the provider on save) or sign in in the Terminal tab.
+
+const checkLine = (k) => {
+  const c = k.check;
+  if (!k.present) return "";
+  if (!c) return `<span class="muted">Saved. Not checked yet.</span>`;
+  const when = c.checked_at ? ` <span class="muted">· ${esc(ago(c.checked_at))}</span>` : "";
+  if (c.status === "ok") return `<span class="ok-text">✓ ${esc(c.message || "Accepted.")}</span>${when}`;
+  if (c.status === "invalid") return `<span class="bad-text">✗ ${esc(c.provider || "The provider")} rejected it: ${esc(c.message)}</span>${when}`;
+  return `<span class="muted">Saved, not checked: ${esc(c.message)}</span>${when}`;
+};
+
+function agentPill(a) {
+  if (!a.installed) return a.needs_restore ? '<span class="pill warn">Not ready this session</span>' : '<span class="pill">Not installed</span>';
+  const key = a.keys.find((k) => k.present && (k.check || {}).status !== "invalid");
+  return {
+    key: `<span class="pill ok">Ready</span><span class="muted small">with your ${esc(key ? key.label : "")} key</span>`,
+    login: '<span class="pill ok">Ready</span><span class="muted small">signed in</span>',
+    "bad-key": '<span class="pill bad">Key rejected</span>',
+    unknown: '<span class="pill ok">Installed</span>',
+    none: '<span class="pill warn">Add a key or sign in</span>',
+  }[a.connection] || '<span class="pill ok">Installed</span>';
 }
 
-// Agents whose Configure area is open (kept across the periodic refresh).
+// Agents whose Options area is open (kept across the periodic refresh).
 const openCfg = new Set();
 
-function keyChips(a) {
-  if (!a.keys.length) return '<span class="muted">None: it signs in with its own account.</span>';
-  return a.keys.map((k) => `<span class="chips"><button class="link" data-focus="keys" data-item="${esc(k.key)}"
-      title="Go to the ${esc(k.label)} key (${esc(k.key)})">${esc(k.label)}</button>${k.present
-      ? '<span class="pill ok">Set</span>' : '<span class="pill">Not set</span>'}</span>`).join("");
+// "Anthropic key", but "GitHub Copilot token".
+const keyNoun = (k) => (/token$/i.test(k.label) ? k.label : `${k.label} key`);
+const loginHow = (a) => {
+  const cmd = `<code class="copy" tabindex="0" role="button" title="Click to copy">${esc(a.login)}</code>`;
+  return a.login_after ? `run ${cmd}, then type <code>${esc(a.login_after)}</code>,` : `run ${cmd}`;
+};
+
+function keyForm(k, placeholder) {
+  return `<form class="key-form" data-key="${esc(k.key)}">
+      <input type="password" autocomplete="off" spellcheck="false" placeholder="${esc(placeholder)}"
+        aria-label="${esc(k.label)} key (${esc(k.key)})">
+      <button class="primary" type="submit">Save</button></form>`;
+}
+
+function keyRow(k, agentId) {
+  const link = safeUrl(k.signup_url) ? ` · <a href="${esc(safeUrl(k.signup_url))}" target="_blank" rel="noopener">get a key ↗</a>` : "";
+  return `<div class="connect-row">
+      <div class="grow"><span class="label">${esc(keyNoun(k))}</span>${link}
+        ${k.notes && k.key.startsWith("COPILOT") ? `<div class="muted small">${esc(k.notes)}</div>` : ""}
+        <div class="small key-msg" data-msg-for="${esc(k.key)}">${checkLine(k)}</div></div>
+      ${keyForm(k, k.present ? "Paste a new key to replace it" : "Paste your key")}
+      ${k.present ? `<button class="link" data-check="${esc(k.key)}">Check</button>` : ""}
+    </div>`;
+}
+
+function connectBox(a) {
+  const login = `<code class="copy" tabindex="0" role="button" title="Click to copy">${esc(a.login)}</code>`;
+  if (a.connection === "key" || a.connection === "login") {
+    const k = a.keys.find((x) => x.present && (x.check || {}).status !== "invalid");
+    const how = a.connection === "key" && k ? `<div class="small">${checkLine(k)}</div>` : "";
+    return `<div class="connect done">${how}<div>Run ${login} in the Terminal tab to start it.</div></div>`;
+  }
+  const keys = a.keys.map((k) => keyRow(k, a.id)).join("");
+  const lead = a.connection === "unknown"
+    ? `Already signed in with ${esc(a.account)}? Then run ${login} in the Terminal tab. If not:`
+    : `${esc(a.label)} needs a key or a sign-in:`;
+  return `<div class="connect">
+      <div class="lead">${lead}</div>
+      ${keys ? `<div class="way"><div class="small muted">Paste an API key. It is checked with the provider, and
+        every Terminal tab, new or open, uses it right away.</div>${keys}</div>
+        <div class="or"><span>or</span></div>` : ""}
+      <div class="way">Sign in with ${esc(a.account)}: ${loginHow(a)} in the Terminal tab and follow the link.
+        The login stays in your home.</div>
+    </div>`;
+}
+
+// Key lists hold back the refresh only while a key field has focus or text:
+// a rejected key left in its field must not freeze the install status.
+function typingKey(el) {
+  const a = document.activeElement;
+  return (a && el.contains(a) && a.matches("input")) || $$("form[data-key] input", el).some((i) => i.value);
 }
 
 function renderAgents(agents, busy) {
+  $("#attn-ai").classList.toggle("on", agents.some((a) => a.connection === "none" || a.connection === "bad-key" || a.needs_restore || (a.home_copies || []).length));
+  if (typingKey($("#agents"))) return;
   const dis = busy ? " disabled" : "";
   $("#agents").innerHTML = agents.map((a) => {
     const btn = (verb, label, cls = "") =>
@@ -512,44 +599,29 @@ function renderAgents(agents, busy) {
     const copies = a.home_copies || [];
     const total = copies.reduce((n, c) => n + (c.bytes || 0), 0);
     const open = openCfg.has(a.id), cfgId = `cfg-${esc(a.id)}`;
-    const configure = `<button data-cfg="${esc(a.id)}" aria-expanded="${open}" aria-controls="${cfgId}">Configure</button>`;
-    // Not installed but copies in home: the installer refuses until they are gone,
-    // so the one action is "move": remove them and install on $SCRATCH.
-    const acts = a.installed ? btn("update", "Update") + configure + btn("remove", "Remove", "link danger")
-      : (copies.length ? "" : btn("install", a.needs_restore ? "Get ready" : "Install", "primary")) + configure;
-    const keyNames = a.keys.map((k) => esc(k.label)).join(" or ");
-    const signin = a.installed && !a.ready ? `
-      <div class="callout info"><span class="grow">Run <code class="copy" tabindex="0" role="button" title="Click to copy">${esc(a.login)}</code>
-        in the Terminal tab and follow the sign-in link${a.keys.length ? `, or add a ${keyNames} key` : ""}.</span>
-        ${a.keys.length ? `<button data-focus="keys" data-agent="${esc(a.id)}">Add a key</button>` : ""}</div>` : "";
-    const paths = copies.map((c) => `<code>${esc(c.path)}</code>`).join(", ");
-    const home = !copies.length ? "" : a.installed ? `
-      <div class="callout warn"><span class="grow">Older copies in your home${total ? ` (${esc(size(total))})` : ""}:
-        ${paths}. They come from self-updates or manual installs, can shadow the <code>$SCRATCH</code> copy, and use home quota.</span>
+    const acts = !a.installed
+      ? btn("install", a.needs_restore ? "Get ready" : "Install", "primary")
+      : `<button class="link" data-cfg="${esc(a.id)}" aria-expanded="${open}" aria-controls="${cfgId}">Options ${open ? "▴" : "▾"}</button>`;
+    const needs = (a.keys.length ? `${/^[aeiou]/i.test(keyNoun(a.keys[0])) ? "an " : "a "}${a.keys.map((k) => esc(keyNoun(k))).join(" or ")}, or ` : "") + esc(a.account);
+    const before = a.installed ? "" : `<div class="muted small">Works with ${needs}.</div>`;
+    const home = !copies.length ? "" : `
+      <div class="callout warn"><span class="grow">An older copy in your home${total ? ` (${esc(size(total))})` : ""}:
+        ${copies.map((c) => `<code>${esc(c.path)}</code>`).join(", ")}. Studio runs ${esc(a.label)} from <code>$SCRATCH</code>,
+        so this copy only fills your home quota.</span>
         <button data-op="agent" data-agent="${esc(a.id)}" data-verb="clean-home" data-label="${esc(a.label)}"
-          data-paths="${esc(copies.map((c) => c.path).join("\n"))}"${dis}>Remove them</button></div>` : `
-      <div class="callout warn"><span class="grow">Found in your home${total ? ` (${esc(size(total))})` : ""}: ${paths}.
-        In Studio, agents run from <code>$SCRATCH</code>, which is fast and reinstalled every session; copies in your
-        home are slow and are not used.</span>
-        <button class="primary" data-op="agent" data-agent="${esc(a.id)}" data-verb="rehome" data-label="${esc(a.label)}"
-          data-paths="${esc(copies.map((c) => c.path).join("\n"))}"${dis}>Move to $SCRATCH</button></div>`;
-    const login = a.signed_in === true ? '<span class="pill ok">Signed in</span> '
-      : a.signed_in === false ? '<span class="pill">Not signed in</span> ' : "";
-    const cfg = `<div class="cfg" id="${cfgId}"${open ? "" : " hidden"}>
-        <div><div class="k">Sign in</div>${login}Run <code class="copy" tabindex="0" role="button" title="Click to copy">${esc(a.login)}</code>
-          in the Terminal tab and follow the link. Your login stays in your home.</div>
-        <div><div class="k">Provider keys it reads</div><div class="chips">${keyChips(a)}</div></div>
-        ${a.installed ? `<div><div class="k">CANFAR setup</div><div class="row"><span class="grow">CANFAR MCP server, skills and
-          settings${a.version ? ` · version ${esc(a.version)}` : ""}${a.binary_path ? ` · <code>${esc(a.binary_path)}</code>` : ""}</span>
-          ${btn("setup", "Set up again")}</div></div>` : ""}
+          data-paths="${esc(copies.map((c) => c.path).join("\n"))}"${dis}>Remove it</button></div>`;
+    const cfg = !a.installed ? "" : `<div class="cfg" id="${cfgId}"${open ? "" : " hidden"}>
+        <div class="row"><span class="grow muted small">${a.version ? `Version ${esc(a.version)} · ` : ""}${a.binary_path ? `<code>${esc(a.binary_path)}</code> · ` : ""}reinstalled at the newest version every session</span></div>
+        <div class="row">${btn("update", "Update now")}${btn("setup", "Redo CANFAR setup")}
+          <span class="muted small grow">CANFAR tools (MCP server, skills) for ${esc(a.label)}</span>
+          ${btn("remove", "Remove", "link danger")}</div>
       </div>`;
-    return `<div class="item" data-item="${esc(a.id)}">
-      <div class="item-head"><span class="name">${esc(a.label)}</span>${agentStatus(a)}
+    return `<div class="item agent" data-item="${esc(a.id)}">
+      <div class="item-head"><span class="name">${esc(a.label)}</span>${agentPill(a)}
         <span class="acts">${acts}</span></div>
       <div class="muted small">${esc(a.summary)}${safeUrl(a.homepage) ? ` · <a href="${esc(safeUrl(a.homepage))}" target="_blank" rel="noopener">docs ↗</a>` : ""}</div>
-      ${signin}${home}${cfg}</div>`;
+      ${before}${a.installed ? connectBox(a) : ""}${home}${cfg}</div>`;
   }).join("");
-  $("#attn-ai").classList.toggle("on", agents.some((a) => (a.installed && !a.ready) || a.needs_restore || (a.home_copies || []).length));
 }
 document.addEventListener("click", (ev) => {
   const b = ev.target.closest("button[data-cfg]");
@@ -557,36 +629,68 @@ document.addEventListener("click", (ev) => {
   const id = b.dataset.cfg, open = !openCfg.has(id);
   if (open) openCfg.add(id); else openCfg.delete(id);
   b.setAttribute("aria-expanded", String(open));
+  b.textContent = `Options ${open ? "▴" : "▾"}`;
   const box = document.getElementById(b.getAttribute("aria-controls"));
   if (box) box.hidden = !open;
 });
 
 function renderKeys(keys) {
-  if (editing($("#keys"))) return;
-  $("#keys").innerHTML = keys.map((k) => `
+  if (typingKey($("#keys"))) return;
+  $("#keys").innerHTML = keys.map((k) => {
+    const c = k.check || {};
+    const pill = !k.present ? '<span class="pill">Not set</span>'
+      : c.status === "invalid" ? '<span class="pill bad">Rejected</span>'
+      : c.status === "ok" ? '<span class="pill ok">Works</span>' : '<span class="pill ok">Set</span>';
+    return `
     <div class="item" data-item="${esc(k.key)}">
-      <div class="item-head"><span class="name">${esc(k.label)}</span>
-        ${k.present ? '<span class="pill ok">Set</span>' : '<span class="pill">Not set</span>'}
+      <div class="item-head"><span class="name">${esc(k.label)}</span>${pill}
         ${k.studio ? '<span class="pill run" title="Chat can use this key">Chat</span>' : ""}
-        <form class="key-form" data-key="${esc(k.key)}">
-          <input type="password" autocomplete="off" placeholder="${k.present ? "Paste a new key to replace" : "Paste key"}" aria-label="${esc(k.label)} key (${esc(k.key)})">
-          <button class="primary" type="submit">Save</button>
-          ${k.present ? `<button class="link danger" type="button" data-clear="${esc(k.key)}">Clear</button>` : ""}
-        </form></div>
+        <span class="acts">${k.present ? `<button class="link" data-check="${esc(k.key)}">Check</button>
+          <button class="link danger" type="button" data-clear="${esc(k.key)}">Clear</button>` : ""}</span></div>
+      <div class="row">${keyForm(k, k.present ? "Paste a new key to replace it" : "Paste key")}
+        <div class="small key-msg grow" data-msg-for="${esc(k.key)}">${checkLine(k)}</div></div>
       <div class="muted small"><code>${esc(k.key)}</code> · used by ${esc(k.used_by.join(", ") || "no agent here")}${safeUrl(k.signup_url) ? ` · <a href="${esc(safeUrl(k.signup_url))}" target="_blank" rel="noopener">get a key ↗</a>` : ""}${k.sources.includes("environment") ? " · also set in the environment" : ""}</div>
-    </div>`).join("");
+    </div>`;
+  }).join("");
+}
+
+function keyMessage(name, html) {
+  $$(`[data-msg-for="${CSS.escape(name)}"]`).forEach((el) => (el.innerHTML = html));
 }
 
 document.addEventListener("submit", async (ev) => {
   const form = ev.target.closest("form[data-key]");
   if (!form) return;
   ev.preventDefault();
-  const input = $("input", form), value = input.value.trim();
+  const input = $("input", form), value = input.value.trim(), name = form.dataset.key;
   if (!value) return input.focus();
+  keyMessage(name, '<span class="muted">Checking with the provider…</span>');
   await pending($("button[type=submit]", form), async () => {
     try {
-      await api("POST", `keys/${form.dataset.key}`, { value });
-      input.value = ""; delete $("#keys").dataset.dirty; input.blur(); toast("Key saved.");
+      const r = await api("POST", `keys/${name}`, { value });
+      input.value = "";
+      input.blur();
+      const c = r.check;
+      toast(c && c.status === "ok" ? `Saved. ${c.message}` : c ? `Saved. ${c.message}` : "Key saved.",
+        "New and open Terminal tabs use it now.");
+    } catch (e) {
+      keyMessage(name, `<span class="bad-text">✗ ${esc(e.message)}</span>`);
+      toast(e.message, e.hint);
+      return;  // keep the form as it is: the message stays next to it
+    }
+    refresh();
+  });
+});
+document.addEventListener("click", async (ev) => {
+  const b = ev.target.closest("button[data-check]");
+  if (!b) return;
+  const name = b.dataset.check;
+  keyMessage(name, '<span class="muted">Checking with the provider…</span>');
+  await pending(b, async () => {
+    try {
+      const r = await api("POST", `keys/${name}/check`);
+      const c = r.check || {};
+      toast(c.status === "invalid" ? `${c.provider || "The provider"} rejected it: ${c.message}` : c.message || "Checked.");
     } catch (e) { toast(e.message, e.hint); }
   });
   refresh();
@@ -594,7 +698,7 @@ document.addEventListener("submit", async (ev) => {
 document.addEventListener("click", async (ev) => {
   const b = ev.target.closest("button[data-clear]");
   if (!b) return;
-  if (!confirm(`Clear ${b.dataset.clear}?`)) return;
+  if (!confirm(`Clear ${b.dataset.clear}? Agents and Chat stop using it.`)) return;
   try { await api("DELETE", `keys/${b.dataset.clear}`); toast("Key cleared."); } catch (e) { toast(e.message, e.hint); }
   refresh();
 });
@@ -1074,6 +1178,8 @@ async function refresh() {
   renderStatus(state.onboarding, busy);
   renderAgents(state.agents, busy);
   renderKeys(state.keys);
+  const set = state.keys.filter((k) => k.present), bad = set.filter((k) => (k.check || {}).status === "invalid");
+  $("#keys-summary").textContent = `${set.length} of ${state.keys.length} set` + (bad.length ? ` · ${bad.length} rejected` : "");
   renderCode(state, busy);
   renderWorkspace(state, busy);
   if (state.job) follow(state.job); else $("#activity").hidden = true;

@@ -166,13 +166,22 @@ def classify_binary(
                 managed_hit = alt
                 break
 
+    # The Lab's payloads (Claude's versions, Codex's package, Cursor's bundle)
+    # live next to the managed bin under ``…/.local/share``; $SCRATCH as a
+    # whole is never the user's home copy either.
+    lab_roots = [*managed_roots]
+    lab_roots += [root.parent for root in managed_roots if not _same_dir(root.parent, home)]
+    scratch_env = os.environ.get("SCRATCH", "").strip()
+    if scratch_env and Path(scratch_env).is_dir() and not _path_under(Path(scratch_env), home):
+        lab_roots.append(Path(scratch_env))
+
     def _follows_managed(path: Path) -> bool:
-        """A home drop symlink that lands in the managed bin is one binary."""
+        """A home path that resolves into the Lab's copy (a linked ~/.local/bin) is one binary."""
         try:
             resolved = path.resolve()
         except OSError:
             return False
-        return any(_path_under(resolved, root) for root in managed_roots)
+        return any(_path_under(resolved, root) for root in lab_roots)
 
     home_hit = next(
         (
@@ -232,6 +241,13 @@ def classify_binary(
         "legacy": False,
         "legacy_path": None,
     }
+
+
+def _same_dir(a: Path, b: Path) -> bool:
+    try:
+        return a.resolve() == b.resolve()
+    except OSError:
+        return a == b
 
 
 def _is_system_sg_impostor(path: Path) -> bool:

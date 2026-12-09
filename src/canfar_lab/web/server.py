@@ -9,7 +9,10 @@ Routes (all JSON unless noted)::
     GET    /api/cluster              Ray status + recent jobs (slow; polled separately)
     POST   /api/agents/restore       job: reinstall remembered agents
     POST   /api/agents/<id>/<verb>   job: install | update | remove | setup
-    POST   /api/keys/<NAME>          {"value": "..."}; empty value clears
+    POST   /api/keys/<NAME>          {"value": "..."}; checked with the provider first (a
+                                      rejected key is not saved: 400 with its message);
+                                      empty value clears
+    POST   /api/keys/<NAME>/check    ask the provider about the saved key again
     DELETE /api/keys/<NAME>
     POST   /api/snapshots            job: save  {"name"?, "include_dsh"?, "include_envs"?}
     POST   /api/snapshots/<n>/restore  job: restore {"overwrite"?, "install_envs"?}
@@ -503,6 +506,7 @@ _ROUTES: list[tuple[str, re.Pattern[str], str]] = [
     ("GET", re.compile(r"/api/jobs/(?P<job>\d+)/events"), "events"),
     ("POST", re.compile(r"/api/agents/restore"), "agents_restore"),
     ("POST", re.compile(r"/api/agents/(?P<agent>[a-z0-9-]+)/(?P<verb>[a-z-]+)"), "agent"),
+    ("POST", re.compile(r"/api/keys/(?P<key>[A-Z][A-Z0-9_]+)/check"), "key_check"),
     ("POST", re.compile(r"/api/keys/(?P<key>[A-Z][A-Z0-9_]+)"), "key_set"),
     ("DELETE", re.compile(r"/api/keys/(?P<key>[A-Z][A-Z0-9_]+)"), "key_unset"),
     ("POST", re.compile(r"/api/snapshots"), "snapshot_save"),
@@ -782,6 +786,11 @@ class LabHandler(BaseHTTPRequestHandler):
         value = str(self._body().get("value") or "").strip()
         result = agents.set_key(key, value) if value else agents.unset_key(key)
         self._json(HTTPStatus.OK, result)
+
+    def _r_key_check(self, *, key: str, query: dict[str, list[str]]) -> None:
+        from canfar_lab.session import agents
+
+        self._json(HTTPStatus.OK, agents.check_key(key))
 
     def _r_key_unset(self, *, key: str, query: dict[str, list[str]]) -> None:
         from canfar_lab.session import agents

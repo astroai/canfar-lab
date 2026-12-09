@@ -160,16 +160,9 @@ def ensure_openrouter_dotenv(home: Path, *, dry_run: bool = False) -> str | None
     os.environ[OPENROUTER_KEY_ENV] = key
 
     hook = home / ".canfar" / "lab" / "agent-env.sh"
-    source_block = (
-        f"{_OPENROUTER_DOTENV_MARKER}\n"
-        '_astroai_dotenv="${HOME}/.canfar/lab/.env"\n'
-        'if [[ -f "${_astroai_dotenv}" ]]; then\n'
-        "  set -a\n"
-        "  # shellcheck disable=SC1090\n"
-        '  source "${_astroai_dotenv}"\n'
-        "  set +a\n"
-        "fi\n"
-    )
+    from canfar_lab.agent.keys import DOTENV_HOOK, ensure_shell_hook
+
+    source_block = DOTENV_HOOK
     if not dry_run:
         hook.parent.mkdir(parents=True, exist_ok=True)
         if hook.is_file():
@@ -179,6 +172,8 @@ def ensure_openrouter_dotenv(home: Path, *, dry_run: bool = False) -> str | None
 
                 sep = "\n" if text and not text.startswith("\n") else ""
                 atomic_write_text(hook, source_block + sep + text)
+            else:
+                ensure_shell_hook(home)  # upgrade a load-once hook to reload-on-change
         else:
             from canfar_lab.utils.json_utils import atomic_write_text
 
@@ -568,17 +563,11 @@ def run_bundle(
             # ensure_openrouter_dotenv may have already created the hook with
             # the dotenv source block; only write the gh stub when still missing.
             if not hook.is_file():
+                from canfar_lab.agent.keys import DOTENV_HOOK
+
                 atomic_write_text(
                     hook,
-                    f"{_OPENROUTER_DOTENV_MARKER}\n"
-                    '_astroai_dotenv="${HOME}/.canfar/lab/.env"\n'
-                    'if [[ -f "${_astroai_dotenv}" ]]; then\n'
-                    "  set -a\n"
-                    "  # shellcheck disable=SC1090\n"
-                    '  source "${_astroai_dotenv}"\n'
-                    "  set +a\n"
-                    "fi\n"
-                    "\n# AstroAI lab agent setup: GitHub token for gh + GitHub MCP\n"
+                    DOTENV_HOOK + "\n# AstroAI lab agent setup: GitHub token for gh + GitHub MCP\n"
                     "if command -v gh >/dev/null 2>&1 && gh auth status >/dev/null 2>&1; then\n"
                     '  export GITHUB_TOKEN="$(gh auth token 2>/dev/null || true)"\n'
                     "fi\n",

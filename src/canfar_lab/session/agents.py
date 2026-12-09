@@ -36,6 +36,8 @@ class LabAgent:
     login: str
     auth_files: tuple[str, ...] = ()
     home_installs: tuple[str, ...] = ()
+    account: str = ""
+    login_after: str = ""
 
 
 def _auth_path(raw: str, home: Path) -> Path:
@@ -67,41 +69,105 @@ def _tree_bytes(path: Path) -> int:
     return total
 
 
-def home_copies(agent: LabAgent, home: Path | None = None) -> list[dict[str, Any]]:
-    """Program copies of *agent* under $HOME (not the Lab's $SCRATCH one).
+def _resolves_into(path: Path, roots: list[Path]) -> bool:
+    """True when *path*, with every symlink on the way resolved, is under a root.
 
-    Only in a session with ``$SCRATCH``: on a laptop the home *is* where the
-    Lab installs, so nothing there is a stray copy.
+    ``Path.is_symlink`` only sees the last component: on CANFAR the Lab links
+    ``~/.local/bin`` itself to ``$SCRATCH/.local/bin``, so ``~/.local/bin/agy``
+    is the Lab's own scratch copy although no link is named ``agy``.
     """
-    home = _home(home)
-    scratch = scratch_root()
-    if scratch is None:
-        return []
-    rows: list[dict[str, Any]] = []
+    try:
+        real = Path(os.path.realpath(path))
+    except OSError:
+        return False
+    for root in roots:
+        with contextlib.suppress(OSError):
+            if real == root or real.is_relative_to(root):
+                return True
+    return False
+
+
+def _home_root(home: Path, scratch: Path) -> bool:
+    """The user chose to install agents in $HOME: copies there are the real ones."""
+    from canfar_lab.agent.bin_root import ROOT_HOME, effective_root
+
+    try:
+        return effective_root(home, scratch) == ROOT_HOME
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def _lab_roots(scratch: Path) -> list[Path]:
+    """Where the Lab's own agent copies live: $SCRATCH and the managed bin dirs."""
+    roots = [scratch]
+    with contextlib.suppress(Exception):
+        from canfar_lab.agent.install_bins import managed_bin_roots
+
+        roots.extend(Path(os.path.realpath(p)) for p in managed_bin_roots())
+    return roots
+
+
+def _home_install_paths(agent: LabAgent, home: Path) -> list[tuple[str, Path]]:
+    """``(display, path)`` for each existing ``home_installs`` entry; ``*`` globs one name."""
+    out: list[tuple[str, Path]] = []
     for raw in agent.home_installs:
         if not raw.startswith("~/"):
             continue
-        path = home / raw[2:]
-        if not (path.exists() or path.is_symlink()):
-            continue
-        if path.is_symlink() and scratch is not None:
-            # A link into the Lab's own copy is how some installers expose it.
+        rel = raw[2:]
+        if "*" in rel:
+            parent = home / rel.rpartition("/")[0]
             with contextlib.suppress(OSError):
-                if path.resolve().is_relative_to(scratch):
-                    continue
+                for path in sorted(parent.glob(rel.rpartition("/")[2])):
+                    out.append(("~/" + str(path.relative_to(home)), path))
+            continue
+        path = home / rel
+        if path.exists() or path.is_symlink():
+            out.append((raw, path))
+    return out
+
+
+def home_copies(agent: LabAgent, home: Path | None = None) -> list[dict[str, Any]]:
+    """Program copies of *agent* that really sit on $HOME (not the Lab's $SCRATCH one).
+
+    Only in a session with ``$SCRATCH``: on a laptop the home *is* where the
+    Lab installs, so nothing there is a stray copy. A path that resolves into
+    $SCRATCH (directly, or through a linked parent such as ``~/.local/bin``)
+    is the Lab's copy and is never reported.
+    """
+    home = _home(home)
+    scratch = scratch_root()
+    if scratch is None or _home_root(home, scratch):
+        return []
+    roots = _lab_roots(scratch)
+    rows: list[dict[str, Any]] = []
+    for raw, path in _home_install_paths(agent, home):
+        if _resolves_into(path, roots):
+            continue
+        if path.is_symlink() and not path.exists():
+            # A dangling link left by a removed self-update: harmless but stray.
+            rows.append({"path": raw, "bytes": 0})
+            continue
         rows.append({"path": raw, "bytes": _tree_bytes(path)})
     return rows
 
 
 def remove_home_copies(agent_id: str, home: Path | None = None) -> dict[str, Any]:
-    """Delete *agent_id*'s program copies from $HOME. Config and logins stay."""
+    """Delete *agent_id*'s program copies from $HOME. Config and logins stay.
+
+    Re-checks each path right before deleting it: anything that resolves into
+    $SCRATCH is the Lab's own copy and is left alone.
+    """
     agent = get_lab_agent(agent_id)
     home = _home(home)
+    scratch = scratch_root()
+    roots = _lab_roots(scratch) if scratch is not None else []
     removed: list[str] = []
     errors: list[str] = []
     freed = 0
     for row in home_copies(agent, home):
         path = home / row["path"][2:]
+        if roots and _resolves_into(path, roots):
+            continue
         print(f"Removing {row['path']}", flush=True)
         try:
             if path.is_dir() and not path.is_symlink():
@@ -173,6 +239,8 @@ def lab_agents(root: Path | None = None) -> list[LabAgent]:
                 login=str(entry.get("login") or ""),
                 auth_files=tuple(str(p) for p in entry.get("auth_files") or ()),
                 home_installs=tuple(str(p) for p in entry.get("home_installs") or ()),
+                account=str(entry.get("account") or "your account"),
+                login_after=str(entry.get("login_after") or ""),
             )
         )
     if len({a.id for a in agents}) != len(agents):
@@ -239,7 +307,14 @@ def providers(home: Path | None = None) -> list[dict[str, Any]]:
     the key catalog; ``used_by`` from the same agent list the page shows.
     Presence only, never a value.
     """
-    rows = _key_rows(_home(home))
+    from canfar_lab.agent import key_check
+
+    home = _home(home)
+    rows = _key_rows(home)
+    try:
+        checks = key_check.last_results(home)
+    except Exception:  # noqa: BLE001 — the page renders without check results
+        checks = {}
     studio = studio_keys()
     agents = lab_agents()
     names = dict.fromkeys([*studio, *(k for agent in agents for k in agent.keys)])
@@ -254,6 +329,9 @@ def providers(home: Path | None = None) -> list[dict[str, Any]]:
             "used_by": (["Chat"] if name in studio else [])
             + [a.label for a in agents if name in a.keys],
             "agents": [a.id for a in agents if name in a.keys],
+            "notes": rows[name].get("notes") or "",
+            # The provider's last answer about the key saved now (or None).
+            "check": checks.get(name) if rows[name]["present"] else None,
         }
         for name in names
         if name in rows
@@ -280,16 +358,25 @@ def status(home: Path | None = None, *, probe_version: bool = False) -> dict[str
         assert reg is not None  # lab_agents() checked the registry
         probe = registry_agent_status(reg, home, probe_ver=probe_version)
         # The same rows as the provider list: one label, one presence.
-        agent_keys = [
+        agent_keys: list[dict[str, Any]] = [
             {
                 "key": k,
                 "label": by_key[k]["label"] if k in by_key else k,
                 "present": bool(by_key.get(k, {}).get("present")),
+                "check": (by_key.get(k) or {}).get("check"),
+                "signup_url": (by_key.get(k) or {}).get("signup_url") or "",
+                "notes": (by_key.get(k) or {}).get("notes") or "",
             }
             for k in agent.keys
         ]
         login_ok = signed_in(agent, home)
-        has_key = any(k["present"] for k in agent_keys)
+        # A key the provider rejected does not count.
+        has_key = any(
+            k["present"] and (k["check"] or {}).get("status") != "invalid" for k in agent_keys
+        )
+        bad_key = any(
+            k["present"] and (k["check"] or {}).get("status") == "invalid" for k in agent_keys
+        )
         copies = home_copies(agent, home)
         # A copy the Lab flags as stray (home, off PATH in the image) does not
         # count: the Lab installs its own on $SCRATCH.
@@ -311,15 +398,39 @@ def status(home: Path | None = None, *, probe_version: bool = False) -> dict[str
                 "remembered": agent.id in remembered,
                 "needs_restore": agent.id in remembered and not installed,
                 "login": agent.login,
+                "login_after": agent.login_after,
+                "account": agent.account,
                 "home_copies": copies,
                 "signed_in": login_ok,
                 "keys": agent_keys,
-                # Installed and able to call a model: a login file or a key.
-                # When the login is undetectable (keyring), trust an install.
-                "ready": installed and (has_key or login_ok is True or login_ok is None),
+                "has_key": has_key,
+                "bad_key": bad_key,
+                # Installed and able to call a model: a working key or a login
+                # file. A login the Lab cannot see (keyring) is "maybe": the
+                # page says how to sign in instead of claiming it is ready.
+                "ready": installed and (has_key or login_ok is True),
+                "connection": _connection(installed, has_key, bad_key, login_ok),
             }
         )
     return {"ok": True, "agents": rows, "keys": provider_rows}
+
+
+def _connection(installed: bool, has_key: bool, bad_key: bool, login: bool | None) -> str:
+    """One word for the page: what the agent will use to reach a model.
+
+    ``key`` / ``login`` (ready), ``bad-key`` (the provider rejected the saved
+    key and there is no login), ``unknown`` (a login the Lab cannot see may
+    exist), ``none`` (nothing yet), ``-`` (not installed).
+    """
+    if not installed:
+        return "-"
+    if has_key:
+        return "key"
+    if login is True:
+        return "login"
+    if bad_key:
+        return "bad-key"
+    return "unknown" if login is None else "none"
 
 
 def install(agent_id: str, *, setup: bool = True, dry_run: bool = False) -> dict[str, Any]:
@@ -330,18 +441,33 @@ def install(agent_id: str, *, setup: bool = True, dry_run: bool = False) -> dict
     )
     from canfar_lab.agent.setup_state import remember_agent
 
-    agent_id = get_lab_agent(agent_id).id  # an alias (grok-build) is stored by id
-    install_registry_agent(agent_id, dry_run=dry_run)
-    actions = [f"install:{agent_id}"]
+    agent = get_lab_agent(agent_id)  # an alias (grok-build) is stored by id
+    agent_id = agent.id
+    actions: list[str] = []
     errors: list[str] = []
+    if not dry_run:
+        # Older copies in $HOME would make the installer refuse and shadow the
+        # new $SCRATCH copy: they are programs only, so they simply go.
+        cleaned = remove_home_copies(agent_id)
+        actions.extend(f"removed from home:{path}" for path in cleaned["removed"])
+    install_registry_agent(agent_id, dry_run=dry_run)
+    actions.append(f"install:{agent_id}")
     if setup:
         result = setup_registry_agent(agent_id, dry_run=dry_run)
         actions.extend(str(a) for a in result.get("actions") or [])
         errors.extend(str(e) for e in result.get("errors") or [])
     if not dry_run:
         remember_agent(None, agent_id, installed=True)
+        _connect(agent_id, actions)
         _lock_down(actions)
     return {"ok": not errors, "agent": agent_id, "actions": actions, "errors": errors}
+
+
+def _connect(agent_id: str, actions: list[str]) -> None:
+    """Wire the saved keys into this agent's own files (see :mod:`canfar_lab.agent.connect`)."""
+    from canfar_lab.agent import connect
+
+    actions.extend(f"key:{line}" for line in connect.apply(None, [agent_id]))
 
 
 def _lock_down(actions: list[str]) -> None:
@@ -362,6 +488,7 @@ def update(agent_id: str, *, dry_run: bool = False) -> dict[str, Any]:
     actions = [str(a) for a in result.get("actions") or []]
     if not dry_run and result.get("ok"):
         remember_agent(None, agent_id, installed=True)
+        _connect(agent_id, actions)
         _lock_down(actions)
     return {
         "ok": bool(result.get("ok")),
@@ -391,12 +518,10 @@ def setup(agent_id: str, *, force: bool = False, dry_run: bool = False) -> dict[
     agent_id = get_lab_agent(agent_id).id  # an alias (grok-build) is stored by id
     result = setup_registry_agent(agent_id, force=force, dry_run=dry_run)
     errors = [str(e) for e in result.get("errors") or []]
-    return {
-        "ok": not errors,
-        "agent": agent_id,
-        "actions": [str(a) for a in result.get("actions") or []],
-        "errors": errors,
-    }
+    actions = [str(a) for a in result.get("actions") or []]
+    if not dry_run:
+        _connect(agent_id, actions)
+    return {"ok": not errors, "agent": agent_id, "actions": actions, "errors": errors}
 
 
 def pending_restore(home: Path | None = None) -> list[str]:
@@ -443,6 +568,14 @@ def set_key(name: str, value: str, home: Path | None = None) -> dict[str, Any]:
 
     _check_lab_key(name)
     return {"ok": True, **keys.set_key(_home(home), name, value)}
+
+
+def check_key(name: str, home: Path | None = None) -> dict[str, Any]:
+    """Ask the provider about the saved key again."""
+    from canfar_lab.agent import keys
+
+    _check_lab_key(name)
+    return {"ok": True, **keys.check_saved_key(_home(home), name)}
 
 
 def unset_key(name: str, home: Path | None = None) -> dict[str, Any]:

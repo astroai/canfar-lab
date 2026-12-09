@@ -295,3 +295,90 @@ def test_scratch_root_moves_agent_binaries_out_of_local_bin(
     assert "link:.local/bin" in actions
     assert drop.is_symlink()
     assert (scratch / ".local" / "bin" / "claude").is_file()
+
+
+def test_program_dirs_live_on_scratch_and_self_updates_follow(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from canfar_lab.agent.bin_root import align_program_dirs
+
+    home, scratch = _session(tmp_path, monkeypatch, scratch=True)
+    assert scratch is not None
+    # A Claude self-update left 200 MB of versions on the home disk.
+    versions = home / ".local" / "share" / "claude" / "versions"
+    versions.mkdir(parents=True)
+    (versions / "2.1.0").write_bytes(b"x" * 10)
+    (home / ".copilot").mkdir()  # Copilot used before: its pkg folder is linked too
+
+    # Session boot does not delete (that waits for the full layout).
+    assert "clear:.local/share/claude" not in align_program_dirs(
+        home, scratch=scratch, root=ROOT_SCRATCH, light=True
+    )
+    assert versions.is_dir() and not (home / ".local" / "share" / "claude").is_symlink()
+
+    actions = align_program_dirs(home, scratch=scratch, root=ROOT_SCRATCH)
+    claude = home / ".local" / "share" / "claude"
+    assert "link:.local/share/claude" in actions
+    assert claude.is_symlink() and claude.resolve().is_relative_to(scratch.resolve())
+    assert not (claude / "versions").exists()  # dropped, the Lab reinstalls
+    assert (home / ".copilot" / "pkg").is_symlink()
+    assert not (home / ".grok").exists()  # never used: nothing created
+    assert align_program_dirs(home, scratch=scratch, root=ROOT_SCRATCH) == []  # idempotent
+
+    # A new session: scratch is empty, the link dangles and is pointed again.
+    store = claude.resolve()
+    store.rmdir()
+    assert "link:.local/share/claude" in align_program_dirs(
+        home, scratch=scratch, root=ROOT_SCRATCH, light=True
+    )
+    assert claude.resolve().is_dir()
+
+    # Back to the home root: plain folders again.
+    align_program_dirs(home, scratch=scratch, root=ROOT_HOME)
+    assert claude.is_dir() and not claude.is_symlink()
+
+
+def test_program_dirs_untouched_on_a_laptop(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from canfar_lab.agent.bin_root import align_program_dirs
+
+    home, _ = _session(tmp_path, monkeypatch, scratch=False)
+    assert align_program_dirs(home, scratch=None, root=ROOT_SCRATCH) == []
+
+
+def test_session_env_turns_off_agent_self_updates(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from canfar_lab.agent.bin_root import AGENT_SESSION_ENV
+
+    home, _ = _session(tmp_path, monkeypatch, scratch=True)
+    sync_fast_io_env(home)
+    text = next(p for p in home.rglob("*.sh") if "DISABLE_AUTOUPDATER" in p.read_text()).read_text()
+    for name, value in AGENT_SESSION_ENV.items():
+        assert f"{name}={value}" in text or f"{name}='{value}'" in text, name
+    assert "AGY_CLI_DISABLE_AUTO_UPDATE" in text
+
+
+def test_generated_opencode_dir_is_retired_and_never_created(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """OpenCode fills any ~/.opencode with node_modules: the Lab makes none."""
+    home, scratch = _session(tmp_path, monkeypatch, scratch=True)
+    assert scratch is not None
+    sbin = scratch / ".local" / "bin"
+    base = home / ".opencode"
+    (base / "node_modules" / "effect").mkdir(parents=True)
+    (base / ".gitignore").write_text("node_modules\n")
+    sbin.mkdir(parents=True)
+    (base / "bin").symlink_to(sbin, target_is_directory=True)
+    actions = align_home_bin_drops(home, scratch=scratch, root=ROOT_SCRATCH)
+    assert "retire:.opencode" in actions and not base.exists()
+    align_home_bin_drops(home, scratch=scratch, root=ROOT_SCRATCH)
+    assert not base.exists()  # not created again for the drop link
+
+    # The user's own OpenCode agents keep the folder (and its drop link).
+    (base / "agent").mkdir(parents=True)
+    (base / "agent" / "mine.md").write_text("x")
+    align_home_bin_drops(home, scratch=scratch, root=ROOT_SCRATCH)
+    assert (base / "agent" / "mine.md").is_file() and (base / "bin").is_symlink()

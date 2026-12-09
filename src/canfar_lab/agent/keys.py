@@ -290,26 +290,64 @@ def _write_dotenv_locked(path: Path, name: str, value: str | None) -> bool:
     return True
 
 
+#: The old hook: loads the keys once, when the shell starts.
+LEGACY_DOTENV_HOOK = (
+    "# astroai openrouter dotenv\n"
+    '_astroai_dotenv="${HOME}/.canfar/lab/.env"\n'
+    'if [[ -f "${_astroai_dotenv}" ]]; then\n'
+    "  set -a\n"
+    "  # shellcheck disable=SC1090\n"
+    '  source "${_astroai_dotenv}"\n'
+    "  set +a\n"
+    "fi\n"
+)
+
+#: Sourced by every shell (``agent-env.sh``). Loads the saved keys, and in an
+#: interactive shell reloads them before each prompt when Settings changed the
+#: file, so a key saved in Settings works in a Terminal tab that is already
+#: open (a cleared key is unset). Costs one file-date test per prompt.
+DOTENV_HOOK = (
+    "# astroai openrouter dotenv\n"
+    '_astroai_dotenv="${HOME}/.canfar/lab/.env"\n'
+    "_astroai_keys_load() {\n"
+    '  local _n _stamp="${TMPDIR:-/tmp}/.astroai-keys.${USER:-u}.$$"\n'
+    '  for _n in ${_astroai_key_names-}; do unset "${_n}"; done\n'
+    "  _astroai_key_names=\n"
+    '  [[ -f "${_astroai_dotenv}" ]] || return 0\n'
+    '  _astroai_key_names="$(sed -n \'s/^\\([A-Z][A-Z0-9_]*\\)=.*/\\1/p\' "${_astroai_dotenv}"'
+    " 2>/dev/null | tr '\\n' ' ')\"\n"
+    "  set -a\n"
+    "  # shellcheck disable=SC1090\n"
+    '  source "${_astroai_dotenv}"\n'
+    "  set +a\n"
+    '  : > "${_stamp}" 2>/dev/null || true\n'
+    "}\n"
+    "_astroai_keys_refresh() {\n"
+    '  local _stamp="${TMPDIR:-/tmp}/.astroai-keys.${USER:-u}.$$"\n'
+    '  if [[ -f "${_astroai_dotenv}" && "${_astroai_dotenv}" -nt "${_stamp}" ]] \\\n'
+    '     || [[ ! -f "${_astroai_dotenv}" && -n "${_astroai_key_names-}" ]]; then\n'
+    "    _astroai_keys_load\n"
+    "  fi\n"
+    "}\n"
+    "_astroai_keys_load\n"
+    'if [[ $- == *i* && ";${PROMPT_COMMAND-};" != *";_astroai_keys_refresh;"* ]]; then\n'
+    '  PROMPT_COMMAND="_astroai_keys_refresh${PROMPT_COMMAND:+;${PROMPT_COMMAND}}"\n'
+    "fi\n"
+)
+
+
 def ensure_shell_hook(home: Path) -> None:
-    """Make interactive shells that read ``.bashrc`` source the shared dotenv too."""
-    from canfar_lab.agent.setup import _OPENROUTER_DOTENV_MARKER
+    """Make shells that read ``.bashrc`` load the saved keys, and reload them on change."""
     from canfar_lab.utils.json_utils import atomic_write_text
 
     hook = home / ".canfar" / "lab" / "agent-env.sh"
     text = hook.read_text(encoding="utf-8") if hook.is_file() else ""
-    if "_astroai_dotenv" in text:
+    if "_astroai_keys_refresh" in text:
         return
-    block = (
-        f"{_OPENROUTER_DOTENV_MARKER}\n"
-        '_astroai_dotenv="${HOME}/.canfar/lab/.env"\n'
-        'if [[ -f "${_astroai_dotenv}" ]]; then\n'
-        "  set -a\n"
-        "  # shellcheck disable=SC1090\n"
-        '  source "${_astroai_dotenv}"\n'
-        "  set +a\n"
-        "fi\n"
-    )
-    atomic_write_text(hook, block + (("\n" + text) if text else ""))
+    if LEGACY_DOTENV_HOOK in text:
+        atomic_write_text(hook, text.replace(LEGACY_DOTENV_HOOK, DOTENV_HOOK, 1))
+        return
+    atomic_write_text(hook, DOTENV_HOOK + (("\n" + text) if text else ""))
 
 
 def status(home: Path | None = None) -> list[dict[str, Any]]:
@@ -334,16 +372,62 @@ def status(home: Path | None = None) -> list[dict[str, Any]]:
     return rows
 
 
-def set_key(home: Path | None, name: str, value: str) -> dict[str, Any]:
+def _checks_on() -> bool:
+    return os.environ.get("CANFAR_LAB_KEY_CHECK", "1").strip().lower() not in ("0", "false", "no")
+
+
+def set_key(home: Path | None, name: str, value: str, *, check: bool = True) -> dict[str, Any]:
+    """Save one key; first ask its provider, and save nothing when it says no.
+
+    The provider's own error text comes back in the :class:`LabError`. When
+    the provider cannot be reached the key is saved and the result says so.
+    """
+    from canfar_lab.agent import key_check
+
     home = home or Path.home()
     value = value.strip()
     _validate(name, value)
+    result: dict[str, Any] | None = None
+    if check and _checks_on():
+        result = key_check.check(name, value)
+        if result["status"] == key_check.INVALID:
+            provider = result.get("provider") or "The provider"
+            raise LabError(
+                f"{provider} rejected this key: {result['message']}",
+                hint="Nothing was saved. Copy the whole key again from the provider, "
+                "or create a new one.",
+            )
     changed = _write_dotenv(home, name, value)
     if name in _dsh_keys():
         changed = _write_credential_ref(home, name, value) or changed
         _remember_synced(home, name, value)
     ensure_shell_hook(home)
-    return {"key": name, "present": True, "changed": changed}
+    from canfar_lab.agent import connect
+
+    with contextlib.suppress(Exception):  # the check record is a nicety
+        key_check.remember(home, name, value, result)
+    return {
+        "key": name,
+        "present": True,
+        "changed": changed,
+        "check": result,
+        "connected": connect.apply(home),
+    }
+
+
+def check_saved_key(home: Path | None, name: str) -> dict[str, Any]:
+    """Ask the provider about the key saved now (Settings "Check" button)."""
+    from canfar_lab.agent import key_check
+
+    home = home or Path.home()
+    _validate(name)
+    value = key_check.saved_value(home, name)
+    if not value:
+        raise LabError(f"{name} is not saved.", hint="Paste the key first.")
+    result = key_check.check(name, value)
+    with contextlib.suppress(Exception):
+        key_check.remember(home, name, value, result)
+    return {"key": name, "check": result}
 
 
 def unset_key(home: Path | None, name: str) -> dict[str, Any]:
@@ -353,7 +437,12 @@ def unset_key(home: Path | None, name: str) -> dict[str, Any]:
     if name in _dsh_keys():
         changed = _write_credential_ref(home, name, None) or changed
         _remember_synced(home, name, None)
-    return {"key": name, "present": False, "changed": changed}
+    from canfar_lab.agent import connect, key_check
+
+    with contextlib.suppress(Exception):
+        key_check.remember(home, name, None, None)
+
+    return {"key": name, "present": False, "changed": changed, "connected": connect.apply(home)}
 
 
 def _sync_record_path(home: Path) -> Path:

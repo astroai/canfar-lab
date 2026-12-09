@@ -13,7 +13,7 @@ from canfar_lab.agent.setup_state import remember_agent, remembered_agents
 from canfar_lab.errors import LabError
 from canfar_lab.session import agents
 
-LAB_IDS = ["claude", "codex", "agy", "cursor", "opencode", "pi", "omp"]
+LAB_IDS = ["claude", "codex", "agy", "cursor", "opencode", "pi", "omp", "copilot"]
 SECRET = "sk-test-0123456789abcdef"
 
 
@@ -59,14 +59,18 @@ def test_spec_lists_agents_in_order() -> None:
     specs = agents.lab_agents()
     assert [a.id for a in specs] == LAB_IDS
     assert all(a.label for a in specs)
-    # Every agent but the sign-in-only Grok Build reads a provider key.
-    assert [a.id for a in specs if not a.keys] == ["cursor"]
+    # Every agent reads a key, so a saved key alone makes it work.
+    assert [a.id for a in specs if not a.keys] == []
+    assert agents.get_lab_agent("cursor").keys == ("CURSOR_API_KEY",)
+    assert agents.get_lab_agent("copilot").keys == ("COPILOT_GITHUB_TOKEN",)
 
 
 def test_grok_build_is_offered_under_its_new_name() -> None:
     """Registry id stays `cursor`; Settings labels it Grok Build; the alias resolves."""
     grok = agents.get_lab_agent("grok-build")
-    assert grok.id == "cursor" and grok.label == "Grok Build" and grok.login == "agent login"
+    assert (
+        grok.id == "cursor" and grok.label == "Grok Build (Cursor)" and grok.login == "agent login"
+    )
     assert agents.get_lab_agent("cursor") == grok
 
 
@@ -108,7 +112,9 @@ def test_status_reports_keys_by_presence_only(home: Path, fake_probe: set[str]) 
     rows = {r["id"]: r for r in snap["agents"]}
     assert list(rows) == LAB_IDS
     assert rows["codex"]["installed"] and not rows["claude"]["installed"]
-    assert {"key": "OPENAI_API_KEY", "label": "OpenAI", "present": True} in rows["codex"]["keys"]
+    openai = next(k for k in rows["codex"]["keys"] if k["key"] == "OPENAI_API_KEY")
+    assert openai["label"] == "OpenAI" and openai["present"] and openai["check"] is None
+    assert rows["codex"]["ready"] and rows["codex"]["connection"] == "key"
     by_key = {k["key"]: k for k in snap["keys"]}
     assert by_key["OPENAI_API_KEY"]["present"]
     assert not by_key["ANTHROPIC_API_KEY"]["present"]
@@ -229,7 +235,9 @@ def test_signed_in_from_login_files(
     (home / "data" / "opencode" / "auth.json").write_text("{}", encoding="utf-8")
     assert {r["id"]: r for r in agents.status(home)["agents"]}["opencode"]["ready"]
     # omp keeps its login where the Lab cannot see it: trust the install.
-    assert rows["omp"]["signed_in"] is None and rows["omp"]["ready"]
+    assert rows["omp"]["signed_in"] is None and not rows["omp"]["ready"]
+    # A login the Lab cannot see: the page explains, the checklist does not nag.
+    assert rows["omp"]["connection"] == "unknown"
 
 
 def test_home_copies_found_and_removed_without_touching_config(
@@ -298,3 +306,41 @@ def test_rehome_removes_home_copies_then_installs(
 def test_agent_names_use_labels() -> None:
     assert agents.agent_names(["claude"]) == "Claude Code"
     assert agents.agent_names(["claude", "codex", "opencode"]) == "Claude Code, Codex and OpenCode"
+
+
+def test_home_bin_linked_to_scratch_is_not_an_older_copy(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Regression: ~/.local/bin is itself a link to $SCRATCH/.local/bin.
+
+    The page called the Lab's own scratch copy "an older copy in your home",
+    and "Remove" deleted it, so the next install brought the warning back.
+    """
+    home = tmp_path / "home"
+    scratch = tmp_path / "scratch"
+    sbin = scratch / ".local" / "bin"
+    sbin.mkdir(parents=True)
+    monkeypatch.setenv("SCRATCH", str(scratch))
+    (home / ".local").mkdir(parents=True)
+    (home / ".local" / "bin").symlink_to(sbin, target_is_directory=True)
+    (sbin / "agy").write_bytes(b"x" * 100)
+    (sbin / "agent").write_bytes(b"x" * 100)
+    assert agents.home_copies(agents.get_lab_agent("agy"), home) == []
+    assert agents.home_copies(agents.get_lab_agent("cursor"), home) == []
+    result = agents.remove_home_copies("agy", home)
+    assert result["ok"]
+    assert (sbin / "agy").is_file()
+
+
+def test_dangling_home_link_is_reported_without_size(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    home = tmp_path / "home"
+    (tmp_path / "scratch").mkdir()
+    monkeypatch.setenv("SCRATCH", str(tmp_path / "scratch"))
+    (home / ".local" / "bin").mkdir(parents=True)
+    (home / ".local" / "bin" / "copilot").symlink_to(tmp_path / "gone" / "copilot")
+    rows = agents.home_copies(agents.get_lab_agent("copilot"), home)
+    assert [(r["path"], r["bytes"]) for r in rows] == [("~/.local/bin/copilot", 0)]
+    agents.remove_home_copies("copilot", home)
+    assert not (home / ".local" / "bin" / "copilot").is_symlink()

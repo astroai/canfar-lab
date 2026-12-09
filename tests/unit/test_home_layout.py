@@ -12,6 +12,7 @@ from canfar_lab.core.home_layout import (
     AGENT_RUNTIME_FORCE_DIRS,
     CLAUDE_RUNTIME_DIRS,
     CODEX_RUNTIME_DIRS,
+    COPILOT_RUNTIME_DIRS,
     CURSOR_RUNTIME_DIRS,
     DSH_RUNTIME_DIRS,
     OMP_RUNTIME_DIRS,
@@ -313,6 +314,7 @@ def test_harness_dirs_come_after_the_claude_ones(env: Path) -> None:
         *CODEX_RUNTIME_DIRS,
         *PI_RUNTIME_DIRS,
         *OPENCLAW_RUNTIME_DIRS,
+        *COPILOT_RUNTIME_DIRS,
     )
     # dsh is durable on home — not in the relocate list.
     assert not any(rel.startswith(".dsh/") for rel in AGENT_RUNTIME_DIRS)
