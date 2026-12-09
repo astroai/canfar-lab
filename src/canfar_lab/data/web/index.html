@@ -563,14 +563,16 @@ function keyRow(k, agentId) {
 
 function connectBox(a) {
   const login = `<code class="copy" tabindex="0" role="button" title="Click to copy">${esc(a.login)}</code>`;
+  // The command that starts the agent (`opencode`), not its sign-in (`opencode auth login`).
+  const run = `<code class="copy" tabindex="0" role="button" title="Click to copy">${esc(a.binary || a.login)}</code>`;
   if (a.connection === "key" || a.connection === "login") {
     const k = a.keys.find((x) => x.present && (x.check || {}).status !== "invalid");
     const how = a.connection === "key" && k ? `<div class="small">${checkLine(k)}</div>` : "";
-    return `<div class="connect done">${how}<div>Run ${login} in the Terminal tab to start it.</div></div>`;
+    return `<div class="connect done">${how}<div>Run ${run} in the Terminal tab to start it.</div></div>`;
   }
   const keys = a.keys.map((k) => keyRow(k, a.id)).join("");
   const lead = a.connection === "unknown"
-    ? `Already signed in with ${esc(a.account)}? Then run ${login} in the Terminal tab. If not:`
+    ? `Already signed in with ${esc(a.account)}? Then run ${run} in the Terminal tab. If not:`
     : `${esc(a.label)} needs a key or a sign-in:`;
   return `<div class="connect">
       <div class="lead">${lead}</div>

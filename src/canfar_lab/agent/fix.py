@@ -107,8 +107,12 @@ def fix_agent_setup(*, home: Path | None = None, dry_run: bool = False) -> list[
         # 3b. OpenCode semantic sanitize (lsp/formatter booleans → schema objects)
         if cfg.name == "opencode.json":
             from canfar_lab.agent.opencode_config import sanitize_opencode_config
+            from canfar_lab.utils.json_utils import strip_jsonc
 
-            cleaned, changes = sanitize_opencode_config(parsed)
+            text = cfg.read_text(encoding="utf-8", errors="replace")
+            cleaned, changes = sanitize_opencode_config(
+                parsed, lab_upgrades=strip_jsonc(text) == text
+            )
             if changes:
                 if dry_run:
                     results.append(

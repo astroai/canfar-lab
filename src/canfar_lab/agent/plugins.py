@@ -35,8 +35,8 @@ legacy matrix entries but plugins no longer copy SKILL.md.
 
 Removal is recursive: dropping an agent removes its plugin-applied files
 (see ``remove_agent_plugin_files``). Dynamic URLs only: an mcp ``entry``
-must reference env vars (e.g. ``$CANFAR_RAY_JOBS_ADDRESS``), never a
-hardcoded per-session manager URL.
+must not carry a hardcoded per-session manager URL (the server reads
+``$CANFAR_RAY_JOBS_ADDRESS`` from the environment it inherits).
 """
 
 from __future__ import annotations

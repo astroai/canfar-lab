@@ -668,11 +668,13 @@ def fix_registry_agent(
                 # Parseable — still may need semantic sanitize (OpenCode lsp maps).
                 if agent_id == "opencode":
                     from canfar_lab.agent.opencode_config import sanitize_opencode_config
-                    from canfar_lab.utils.json_utils import parse_jsonc, write_json
+                    from canfar_lab.utils.json_utils import parse_jsonc, strip_jsonc, write_json
 
                     parsed = parse_jsonc(text)
                     if isinstance(parsed, dict):
-                        cleaned, changes = sanitize_opencode_config(parsed)
+                        cleaned, changes = sanitize_opencode_config(
+                            parsed, lab_upgrades=strip_jsonc(text) == text
+                        )
                         if changes:
                             if dry_run:
                                 actions.append(

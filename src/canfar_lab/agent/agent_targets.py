@@ -129,7 +129,6 @@ def cursor_to_opencode(cfg: dict[str, Any]) -> dict[str, Any]:
     out: dict[str, Any] = {
         "type": "local",
         "command": opencode_env_refs([cmd, *args]),
-        "enabled": True,
     }
     if cfg.get("env"):
         out["environment"] = opencode_env_refs(cfg["env"])
@@ -187,18 +186,21 @@ def merge_mcp_server(
         return False
     path = home / target.relpath
     data = _read_config(path, target.fmt)
+    if agent == "opencode":
+        from canfar_lab.agent.opencode_config import put_opencode_server
+
+        if not put_opencode_server(data, server, entry, force=force):
+            return False
+        path.parent.mkdir(parents=True, exist_ok=True)
+        _write_config(path, data, target.fmt)
+        return True
     # Muse Code rejects settings.json without schema_version: 1.
     if agent == "muse":
         data.setdefault("schema_version", 1)
     bucket = dict(data.get(target.key) or {})
-    if not force and server in _servers(agent, data, target.key):
+    if not force and server in bucket:
         return False
-    nested = bucket.get("servers") if agent == "opencode" else None
-    if isinstance(nested, dict) and server in nested:
-        # OpenCode 2 (`opencode mcp add`) keeps it under mcp.servers: replace there.
-        bucket["servers"] = {**nested, server: entry}
-    else:
-        bucket[server] = entry
+    bucket[server] = entry
     data[target.key] = bucket
     path.parent.mkdir(parents=True, exist_ok=True)
     _write_config(path, data, target.fmt)
@@ -227,15 +229,37 @@ def merge_mcp_file(
         return
     overlay = _read_config(src, fmt)
     data = _read_config(dst, fmt) if dst.is_file() else {}
+    opencode = key == "mcp" and fmt == "json5"
     src_servers = overlay.get(key) or {}
-    if isinstance(src_servers, dict) and src_servers:
+    if opencode:
+        # OpenCode 2: servers go to mcp.servers, whichever layout either side uses.
+        from canfar_lab.agent.opencode_config import opencode_mcp_servers, put_opencode_server
+
+        for name, entry in opencode_mcp_servers(overlay).items():
+            put_opencode_server(data, name, entry, force=force)
+        # mcp.timeout (startup: uvx/npx fetch the servers on an empty session
+        # cache, well past OpenCode's 30 s): only where the user set none.
+        ov_timeout = (overlay.get("mcp") or {}).get("timeout")
+        mcp = data.get("mcp")
+        if isinstance(ov_timeout, dict) and isinstance(mcp, dict) and "timeout" not in mcp:
+            mcp["timeout"] = ov_timeout
+    elif isinstance(src_servers, dict) and src_servers:
         base = dict(data.get(key) or {})
         if force:
             data[key] = merge_dicts(base, src_servers)
         else:
-            have = _servers("opencode", data, key) if key == "mcp" and fmt == "json5" else base
             for name, entry in src_servers.items():
-                if name not in have:
+                have = base.get(name)
+                # An earlier Lab entry that only lacks the transport `type`
+                # the bundle now states (Claude skips a url without one) is
+                # brought up to date; any other difference is the user's.
+                if name not in base or (
+                    isinstance(have, dict)
+                    and isinstance(entry, dict)
+                    and "type" in entry
+                    and "type" not in have
+                    and {k: v for k, v in entry.items() if k != "type"} == have
+                ):
                     base[name] = entry
             data[key] = base
     # OpenCode-style extras (lsp / formatter): merge mappings, else take overlay.
@@ -248,7 +272,7 @@ def merge_mcp_file(
             data[extra] = ov
         elif isinstance(ov, dict):
             data[extra] = merge_dicts(base_extra, ov)
-    if key == "mcp" and fmt == "json5":
+    if opencode:
         from canfar_lab.agent.opencode_config import sanitize_opencode_config
 
         data, _ = sanitize_opencode_config(data)
@@ -290,11 +314,16 @@ def remove_mcp_server(home: Path, agent: str, server: str) -> bool:
     data = _read_config(path, target.fmt)
     bucket = dict(data.get(target.key) or {})
     nested = bucket.get("servers") if agent == "opencode" else None
+    changed = False
     if isinstance(nested, dict) and server in nested:
+        # OpenCode: both layouts, so a server written twice by hand goes too.
         bucket["servers"] = {k: v for k, v in nested.items() if k != server}
-    elif server in bucket and not (agent == "opencode" and server == "servers"):
+        changed = True
+    reserved = agent == "opencode" and server in ("servers", "timeout")
+    if server in bucket and not reserved:
         del bucket[server]
-    else:
+        changed = True
+    if not changed:
         return False
     data[target.key] = bucket
     _write_config(path, data, target.fmt)

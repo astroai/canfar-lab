@@ -161,7 +161,7 @@ def _signin_step(agents: list[dict[str, Any]]) -> dict[str, Any] | None:
         if (a.get("connection") or ("key" if a["ready"] else "none")) in ("none", "bad-key")
     ]
     if not waiting:
-        return {**step, "status": "done", "detail": f"{_names(installed)} installed."}
+        return {**step, "status": "done", "detail": "Every installed agent has a key or a sign-in."}
     first = waiting[0]
     # The provider names the key list shows (same rows), e.g. "OpenAI or OpenRouter".
     keys = list(dict.fromkeys(k.get("label") or k["key"] for k in first["keys"]))

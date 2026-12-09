@@ -3,6 +3,9 @@
 # entry into each host agent's config. Dynamic URL ONLY: the Jobs API address
 # is resolved from $CANFAR_RAY_JOBS_ADDRESS at runtime (exported by the
 # ray-manager startup script), never a hardcoded per-session manager URL.
+# The server inherits it from the agent's environment: no `env` here, since
+# the hosts expand `${NAME}` (or `{env:NAME}`) at best, and a literal
+# "$CANFAR_RAY_JOBS_ADDRESS" would replace the real address.
 id: ray-manager-mcp
 kind: mcp
 tags: [science, ray, compute, canfar, mcp]
@@ -12,9 +15,7 @@ agents: [mcp-hosts]    # support matrix (MCP-capable hosts)
 install:
   server: ray-manager
   entry:
-    command: astroai
+    command: canfar-lab   # `canfar lab mcp serve`; there is no `astroai` command
     args:
     - mcp
     - serve
-    env:
-      CANFAR_RAY_JOBS_ADDRESS: "$CANFAR_RAY_JOBS_ADDRESS"

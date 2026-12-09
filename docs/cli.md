@@ -515,7 +515,10 @@ for its MCP servers; a value the user set in `~/.codex/config.toml` is kept.
 Installing an agent first removes old copies of it from `$HOME`. OpenCode is
 OpenCode 2 (`opencode.ai/v2/install`): it reads the 1.x config file, keeps its
 logins in `$XDG_DATA_HOME/opencode/opencode.db` (the card reads that to show
-"signed in") and no longer runs language servers. **Options** on a card has
+"signed in") and no longer runs language servers. The Lab writes its MCP
+servers under `mcp.servers` with `protocol: legacy` for local servers (OpenCode
+2's protocol probe drops a slow-starting server) and a 120 s
+`mcp.timeout.startup` (servers are fetched into an empty cache each session). **Options** on a card has
 Update, CANFAR setup and Remove; **All API keys** lists every key with its last
 check (presence only, never the value). **Code** has
 where code lives, save/restore of the code folder and the Chat history
