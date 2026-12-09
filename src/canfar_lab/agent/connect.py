@@ -302,16 +302,18 @@ def _agy(home: Path, keys: dict[str, str], state: dict[str, Any]) -> list[str]:
 
 
 def _opencode(home: Path, keys: dict[str, str], state: dict[str, Any]) -> list[str]:
-    from canfar_lab.utils.json_utils import parse_jsonc, write_json
+    from canfar_lab.utils.json_utils import parse_jsonc, strip_jsonc, write_json
 
     path = home / ".config" / "opencode" / "opencode.json"
     if not path.is_file():
         return []
     try:
-        data = parse_jsonc(path.read_text(encoding="utf-8"))
+        text = path.read_text(encoding="utf-8")
+        data = parse_jsonc(text)
     except (OSError, ValueError):
         return []
-    if not isinstance(data, dict):
+    # A file with comments was written by hand: rewriting it would drop them.
+    if not isinstance(data, dict) or strip_jsonc(text) != text:
         return []
     only_openrouter = bool(keys.get("OPENROUTER_API_KEY")) and not any(
         keys.get(k) for k in OPENCODE_OTHER_KEYS
@@ -345,15 +347,24 @@ def _pi(home: Path, keys: dict[str, str], state: dict[str, Any]) -> list[str]:
     entry = auth.get("openrouter") if auth else None
     if auth is None or not (isinstance(entry, dict) and entry.get("type") == "api_key"):
         return actions
+    # Only an entry holding a key the Lab saved is the Lab's to change: a key
+    # the user gave Pi's own /login (or an exported one) stays as it is.
     key = keys.get("OPENROUTER_API_KEY")
-    if key and entry.get("key") != key:
+    have = str(entry.get("key") or "")
+    if key and have == key:
+        state["pi_openrouter"] = _digest(key)
+        return actions
+    if not have or state.get("pi_openrouter") != _digest(have):
+        return actions
+    if key:
         auth["openrouter"] = {"type": "api_key", "key": key}
-        _write_json(auth_path, auth, private=True)
+        state["pi_openrouter"] = _digest(key)
         actions.append("pi: OpenRouter key updated")
-    elif not key:
+    else:
         del auth["openrouter"]
-        _write_json(auth_path, auth, private=True)
+        state.pop("pi_openrouter", None)
         actions.append("pi: OpenRouter key removed")
+    _write_json(auth_path, auth, private=True)
     return actions
 
 

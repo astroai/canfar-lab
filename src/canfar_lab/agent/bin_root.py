@@ -7,6 +7,7 @@ offered when a scratch disk is mounted. A laptop keeps each agent's own paths.
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import shlex
@@ -192,7 +193,10 @@ def _make_real_dir(src: Path, rel: str, *, dry_run: bool) -> list[str]:
                 dest = src / child.name
                 if dest.exists() or dest.is_symlink():
                     continue
-                shutil.copy2(child, dest, follow_symlinks=True)
+                # A dangling link or unreadable file is skipped, not fatal:
+                # ~/.local/bin has already been made a real folder.
+                with contextlib.suppress(OSError):
+                    shutil.copy2(child, dest, follow_symlinks=True)
         return [f"unlink:{rel}"]
     if src.is_dir():
         return []
