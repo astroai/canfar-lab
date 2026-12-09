@@ -41,18 +41,52 @@ class LabAgent:
 
 
 def _auth_path(raw: str, home: Path) -> Path:
+    """The file an ``auth_files`` entry names (a ``#table`` suffix dropped)."""
     data = os.environ.get("XDG_DATA_HOME", "").strip() or str(home / ".local" / "share")
-    text = raw.replace("{data}", data)
+    text = raw.partition("#")[0].replace("{data}", data)
     if text.startswith("~/"):
         return home / text[2:]
     return Path(text)
 
 
+def _db_has_rows(path: Path, table: str) -> bool | None:
+    """Whether an SQLite table has a row: None when the file cannot be read."""
+    import sqlite3
+
+    if not table.isidentifier():
+        return None
+    try:
+        # Read-only, so a running agent keeps its lock; the WAL is still read.
+        with contextlib.closing(
+            sqlite3.connect(f"{path.as_uri()}?mode=ro", uri=True, timeout=1)
+        ) as db:
+            return db.execute(f"SELECT 1 FROM {table} LIMIT 1").fetchone() is not None
+    except sqlite3.Error:
+        return None
+
+
 def signed_in(agent: LabAgent, home: Path) -> bool | None:
-    """True when a login file exists, False when none does, None when undetectable."""
+    """True when a login is saved, False when none is, None when undetectable.
+
+    An ``auth_files`` entry is a file whose presence means signed in, or
+    ``FILE#table``: an SQLite database where any row in ``table`` does
+    (OpenCode 2 keeps logins in its database).
+    """
     if not agent.auth_files:
         return None
-    return any(_auth_path(raw, home).exists() for raw in agent.auth_files)
+    unreadable = False
+    for raw in agent.auth_files:
+        path = _auth_path(raw, home)
+        if not path.exists():
+            continue
+        _file, sep, table = raw.partition("#")
+        if not sep:
+            return True
+        rows = _db_has_rows(path, table)
+        if rows:
+            return True
+        unreadable = unreadable or rows is None
+    return None if unreadable else False
 
 
 def _tree_bytes(path: Path) -> int:

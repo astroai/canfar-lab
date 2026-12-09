@@ -4,23 +4,24 @@ addon: true
 tags:
 - data
 - science
-summary: SQLite MCP on scratch DB path — no API key
+summary: SQLite MCP (uvx mcp-server-sqlite) on a scratch DB — no API key
 homepage: ''
 agents: [mcp-hosts]
 install:
   type: mcp-snippet
   server: sqlite
+  # The reference SQLite server ships on PyPI only (no npm package).
   cursor:
-    command: npx
+    command: uvx
     args:
-    - -y
-    - '@modelcontextprotocol/server-sqlite'
+    - mcp-server-sqlite
+    - --db-path
     - ${SCRATCH}/astroai-lab-mcp.sqlite
   opencode:
     type: local
     command:
-    - npx
-    - -y
-    - '@modelcontextprotocol/server-sqlite'
-    - ${SCRATCH}/astroai-lab-mcp.sqlite
+    - uvx
+    - mcp-server-sqlite
+    - --db-path
+    - '{env:SCRATCH}/astroai-lab-mcp.sqlite'
     enabled: true

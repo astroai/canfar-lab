@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 from pathlib import Path
 from typing import Any
 
@@ -231,9 +232,28 @@ def test_signed_in_from_login_files(
     rows = {r["id"]: r for r in agents.status(home)["agents"]}
     assert rows["claude"]["signed_in"] is True and rows["claude"]["ready"]
     assert rows["opencode"]["signed_in"] is False and not rows["opencode"]["ready"]
+    # OpenCode 2 keeps logins in its database: a row in `credential` counts.
+    import sqlite3
+
     (home / "data" / "opencode").mkdir(parents=True)
+    db_path = home / "data" / "opencode" / "opencode.db"
+    with contextlib.closing(sqlite3.connect(db_path)) as db:
+        db.execute("CREATE TABLE credential (id TEXT, integration_id TEXT)")
+        db.execute("CREATE TABLE account (id TEXT)")
+        db.commit()
+    assert {r["id"]: r for r in agents.status(home)["agents"]}["opencode"]["signed_in"] is False
+    with contextlib.closing(sqlite3.connect(db_path)) as db:
+        db.execute("INSERT INTO credential VALUES ('c1', 'openrouter')")
+        db.commit()
+    assert {r["id"]: r for r in agents.status(home)["agents"]}["opencode"]["ready"]
+    # A 1.x auth.json (imported by OpenCode 2 at its first start) still counts.
+    db_path.unlink()
     (home / "data" / "opencode" / "auth.json").write_text("{}", encoding="utf-8")
     assert {r["id"]: r for r in agents.status(home)["agents"]}["opencode"]["ready"]
+    # A database the Lab cannot read: unknown, not "signed out".
+    (home / "data" / "opencode" / "auth.json").unlink()
+    db_path.write_bytes(b"not a database")
+    assert {r["id"]: r for r in agents.status(home)["agents"]}["opencode"]["signed_in"] is None
     # omp keeps its login where the Lab cannot see it: trust the install.
     assert rows["omp"]["signed_in"] is None and not rows["omp"]["ready"]
     # A login the Lab cannot see: the page explains, the checklist does not nag.

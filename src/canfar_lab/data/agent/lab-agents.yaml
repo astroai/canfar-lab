@@ -15,7 +15,8 @@
 # Claude subscription"). `login_after`: what to type once `login` is running,
 # when the CLI signs in from inside (`/login`).
 # `auth_files`: files a finished OAuth login leaves behind (any one present =
-# signed in). `{data}` is $XDG_DATA_HOME or ~/.local/share. Leave it out when
+# signed in); `FILE#table` means a row in that SQLite table. `{data}` is
+# $XDG_DATA_HOME or ~/.local/share. Leave it out when
 # the CLI keeps its login somewhere the Lab cannot see (keyring).
 # `home_installs`: program copies a self-update or a manual install can leave
 # in $HOME. The Lab's copy lives on $SCRATCH; these only shadow it and fill the
@@ -55,7 +56,9 @@ agents:
     keys: [OPENCODE_API_KEY, OPENROUTER_API_KEY]
     login: opencode auth login
     account: a provider account
-    auth_files: ["{data}/opencode/auth.json"]
+    # OpenCode 2 keeps logins in its database (`credential` for keys,
+    # `account` for an OpenCode sign-in) and imports a 1.x auth.json once.
+    auth_files: ["{data}/opencode/opencode.db#credential", "{data}/opencode/opencode.db#account", "{data}/opencode/auth.json"]
     home_installs: [~/.local/bin/opencode, ~/.opencode/bin]
   - id: pi
     label: Pi

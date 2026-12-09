@@ -269,6 +269,33 @@ def _auth_json_key(path: Path) -> str | None:
     return None
 
 
+def _opencode_db_key(path: Path) -> str | None:
+    """The OpenCode Go key OpenCode 2 saved in its database (``opencode auth login``)."""
+    import contextlib
+    import sqlite3
+
+    if not path.is_file():
+        return None
+    try:
+        with contextlib.closing(
+            sqlite3.connect(f"{path.as_uri()}?mode=ro", uri=True, timeout=1)
+        ) as db:
+            rows = db.execute(
+                "SELECT value FROM credential WHERE integration_id = 'opencode-go'"
+                " ORDER BY active DESC, time_updated DESC"
+            ).fetchall()
+    except sqlite3.Error:
+        return None
+    for (raw,) in rows:
+        try:
+            node = json.loads(raw)
+        except (TypeError, ValueError):
+            continue
+        if isinstance(node, dict) and node.get("key"):
+            return str(node["key"]).strip() or None
+    return None
+
+
 def discover_dsh_keys(home: Path | None = None) -> dict[str, str]:
     """Find dsh provider keys: env → shared .env → opencode/Codex auth files."""
     home = home or Path.home()
@@ -283,6 +310,7 @@ def discover_dsh_keys(home: Path | None = None) -> dict[str, str]:
             _read_dotenv_value(dotenv, name),
         ]
         if name == "OPENCODE_API_KEY":
+            candidates.append(_opencode_db_key(xdg / "opencode" / "opencode.db"))
             candidates.append(_auth_json_key(xdg / "opencode" / "auth.json"))
             candidates.append(_auth_json_key(home / ".local" / "share" / "opencode" / "auth.json"))
         for candidate in candidates:

@@ -3,21 +3,20 @@ kind: mcp
 addon: true
 tags:
 - lean
-summary: Timezone / time MCP — no API key
+summary: Timezone / time MCP (uvx mcp-server-time) — no API key
 homepage: ''
 agents: [mcp-hosts]
 install:
   type: mcp-snippet
   server: time
+  # The reference time server ships on PyPI only (no npm package).
   cursor:
-    command: npx
+    command: uvx
     args:
-    - -y
-    - '@modelcontextprotocol/server-time'
+    - mcp-server-time
   opencode:
     type: local
     command:
-    - npx
-    - -y
-    - '@modelcontextprotocol/server-time'
+    - uvx
+    - mcp-server-time
     enabled: true

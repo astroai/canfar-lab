@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import os
 from pathlib import Path
 
 import pytest
@@ -488,6 +489,32 @@ def test_link_copies_kilo_tree_sitter_sibling(
     install_mod._link_into_local_bin(kilo, "kilo")
     assert (scratch_bin / "kilo").is_file()
     assert (scratch_bin / "tree-sitter" / "lib.so").is_file()
+
+
+def test_link_moves_a_single_file_program_out_of_the_sandbox(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """OpenCode's 260 MB binary must not sit twice on $SCRATCH; scripts are copied."""
+    from canfar_lab.agent import install as install_mod
+
+    scratch_bin = tmp_path / "scratch" / "bin"
+    src_dir = tmp_path / "scratch" / "installer-home" / ".opencode" / "bin"
+    scratch_bin.mkdir(parents=True)
+    src_dir.mkdir(parents=True)
+    program = src_dir / "opencode"
+    program.write_bytes(b"\x7fELF" + b"\0" * 64)
+    program.chmod(0o755)
+    (src_dir / "opencode2").write_text('#!/bin/sh\nexec "$(dirname "$0")/opencode"\n')
+    script = src_dir / "helper"
+    script.write_text("#!/bin/sh\n", encoding="utf-8")
+    monkeypatch.setattr(install_mod, "_bin_dir", lambda: scratch_bin)
+    install_mod._link_into_local_bin(program, "opencode")
+    assert (scratch_bin / "opencode").read_bytes().startswith(b"\x7fELF")
+    assert os.access(scratch_bin / "opencode", os.X_OK)
+    assert not program.exists()
+    assert (scratch_bin / "opencode2").is_file()
+    install_mod._link_into_local_bin(script, "helper")
+    assert script.is_file() and (scratch_bin / "helper").is_file()
 
 
 def test_link_keeps_cursor_payload_next_to_wrapper(

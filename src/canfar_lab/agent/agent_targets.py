@@ -116,18 +116,23 @@ def _write_config(path: Path, data: dict[str, Any], fmt: McpFormat) -> None:
 
 
 def cursor_to_opencode(cfg: dict[str, Any]) -> dict[str, Any]:
-    """Translate a cursor-shaped MCP entry to OpenCode's local command shape."""
+    """Translate a cursor-shaped MCP entry to OpenCode's local command shape.
+
+    ``${NAME}`` becomes ``{env:NAME}``: OpenCode leaves shell syntax as text.
+    """
+    from canfar_lab.agent.opencode_config import opencode_env_refs
+
     cmd = cfg.get("command")
     args = cfg.get("args") or []
     if not cmd:
         return {}
     out: dict[str, Any] = {
         "type": "local",
-        "command": [cmd, *args],
+        "command": opencode_env_refs([cmd, *args]),
         "enabled": True,
     }
     if cfg.get("env"):
-        out["environment"] = cfg["env"]
+        out["environment"] = opencode_env_refs(cfg["env"])
     return out
 
 
@@ -186,9 +191,14 @@ def merge_mcp_server(
     if agent == "muse":
         data.setdefault("schema_version", 1)
     bucket = dict(data.get(target.key) or {})
-    if server in bucket and not force:
+    if not force and server in _servers(agent, data, target.key):
         return False
-    bucket[server] = entry
+    nested = bucket.get("servers") if agent == "opencode" else None
+    if isinstance(nested, dict) and server in nested:
+        # OpenCode 2 (`opencode mcp add`) keeps it under mcp.servers: replace there.
+        bucket["servers"] = {**nested, server: entry}
+    else:
+        bucket[server] = entry
     data[target.key] = bucket
     path.parent.mkdir(parents=True, exist_ok=True)
     _write_config(path, data, target.fmt)
@@ -223,8 +233,9 @@ def merge_mcp_file(
         if force:
             data[key] = merge_dicts(base, src_servers)
         else:
+            have = _servers("opencode", data, key) if key == "mcp" and fmt == "json5" else base
             for name, entry in src_servers.items():
-                if name not in base:
+                if name not in have:
                     base[name] = entry
             data[key] = base
     # OpenCode-style extras (lsp / formatter): merge mappings, else take overlay.
@@ -255,8 +266,17 @@ def mcp_server_present(home: Path, agent: str, server: str) -> bool:
         data = _read_config(path, target.fmt)
     except LabError:
         return False
-    bucket = data.get(target.key) or {}
-    return isinstance(bucket, dict) and server in bucket
+    return server in _servers(agent, data, target.key)
+
+
+def _servers(agent: str, data: dict[str, Any], key: str) -> dict[str, Any]:
+    """The MCP servers in an agent's config (OpenCode: both 1.x and 2.x layouts)."""
+    if agent == "opencode":
+        from canfar_lab.agent.opencode_config import opencode_mcp_servers
+
+        return opencode_mcp_servers(data)
+    bucket = data.get(key)
+    return bucket if isinstance(bucket, dict) else {}
 
 
 def remove_mcp_server(home: Path, agent: str, server: str) -> bool:
@@ -269,9 +289,13 @@ def remove_mcp_server(home: Path, agent: str, server: str) -> bool:
         return False
     data = _read_config(path, target.fmt)
     bucket = dict(data.get(target.key) or {})
-    if server not in bucket:
+    nested = bucket.get("servers") if agent == "opencode" else None
+    if isinstance(nested, dict) and server in nested:
+        bucket["servers"] = {k: v for k, v in nested.items() if k != server}
+    elif server in bucket and not (agent == "opencode" and server == "servers"):
+        del bucket[server]
+    else:
         return False
-    del bucket[server]
     data[target.key] = bucket
     _write_config(path, data, target.fmt)
     return True
