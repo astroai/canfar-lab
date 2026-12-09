@@ -249,7 +249,17 @@ def merge_mcp_file(
             data[key] = merge_dicts(base, src_servers)
         else:
             for name, entry in src_servers.items():
-                if name not in base:
+                have = base.get(name)
+                # An earlier Lab entry that only lacks the transport `type`
+                # the bundle now states (Claude skips a url without one) is
+                # brought up to date; any other difference is the user's.
+                if name not in base or (
+                    isinstance(have, dict)
+                    and isinstance(entry, dict)
+                    and "type" in entry
+                    and "type" not in have
+                    and {k: v for k, v in entry.items() if k != "type"} == have
+                ):
                     base[name] = entry
             data[key] = base
     # OpenCode-style extras (lsp / formatter): merge mappings, else take overlay.

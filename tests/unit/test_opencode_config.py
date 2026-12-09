@@ -381,3 +381,37 @@ def test_seed_merge_writes_mcp_servers(tmp_path: Path) -> None:
     dst.write_text(json.dumps(data), encoding="utf-8")
     merge_opencode_mcp(bundle_root() / "opencode" / "opencode.json", dst, force=True, dry_run=False)
     assert read_jsonc(dst)["mcp"]["timeout"] == {"startup": 5000}
+
+
+def test_claude_context7_gains_its_type(tmp_path: Path) -> None:
+    """Claude skips a url server without `type`; an older Lab entry is upgraded."""
+    import json
+
+    from canfar_lab.agent.bundle_path import bundle_root
+    from canfar_lab.agent.setup import merge_claude_json
+
+    dst = tmp_path / ".claude.json"
+    mine = {"command": "npx", "args": ["-y", "my-memory"]}
+    dst.write_text(
+        json.dumps(
+            {
+                "mcpServers": {
+                    "context7": {"url": "https://mcp.context7.com/mcp"},
+                    "memory": mine,
+                    "github": {
+                        "command": "npx",
+                        "args": ["-y", "@modelcontextprotocol/server-github"],
+                    },
+                },
+                "theme": "dark",
+            }
+        ),
+        encoding="utf-8",
+    )
+    merge_claude_json(bundle_root() / "claude" / "mcp.json", dst, force=False, dry_run=False)
+    data = json.loads(dst.read_text(encoding="utf-8"))
+    assert data["mcpServers"]["context7"] == {"type": "http", "url": "https://mcp.context7.com/mcp"}
+    assert data["mcpServers"]["memory"] == mine
+    # A user who removed the Lab's token env keeps it removed.
+    assert "env" not in data["mcpServers"]["github"]
+    assert data["theme"] == "dark"
